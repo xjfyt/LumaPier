@@ -1,233 +1,42 @@
-<p align="center">
-  <img src="../res/logo-header.svg" alt="RustDesk - Your remote desktop"><br>
-  <a href="#免费的公共服务器">服务器</a> •
-  <a href="#基本构建步骤">编译</a> •
-  <a href="#使用-Docker-编译">Docker</a> •
-  <a href="#文件结构">结构</a> •
-  <a href="#截图">截图</a><br>
-  [<a href="../README.md">English</a>] | [<a href="README-UA.md">Українська</a>] | [<a href="README-CS.md">česky</a>] | [<a href="README-HU.md">Magyar</a>] | [<a href="README-ES.md">Español</a>] | [<a href="README-FA.md">فارسی</a>] | [<a href="README-FR.md">Français</a>] | [<a href="README-DE.md">Deutsch</a>] | [<a href="README-PL.md">Polski</a>] | [<a href="README-ID.md">Indonesian</a>] | [<a href="README-FI.md">Suomi</a>] | [<a href="README-ML.md">മലയാളം</a>] | [<a href="README-JP.md">日本語</a>] | [<a href="README-NL.md">Nederlands</a>] | [<a href="README-IT.md">Italiano</a>] | [<a href="README-RU.md">Русский</a>] | [<a href="README-PTBR.md">Português (Brasil)</a>] | [<a href="README-EO.md">Esperanto</a>] | [<a href="README-KR.md">한국어</a>] | [<a href="README-AR.md">العربي</a>] | [<a href="README-VN.md">Tiếng Việt</a>] | [<a href="README-GR.md">Ελληνικά</a>]<br>
-</p>
+# 光渡 LumaPier 中文使用指南
 
-> [!CAUTION]
-> **免责声明:** <br>
-> RustDesk 的开发人员不纵容或支持任何不道德或非法的软件使用行为。滥用行为，例如未经授权的访问、控制或侵犯隐私，严格违反我们的准则。作者对应用程序的任何滥用行为概不负责。
+> **状态** — CURRENT · Windows x64 接入工具<br>
+> **对应代码** — [配置和导出](../tools/lumapier-windows/Profile.cs)、[启动流程](../tools/lumapier-windows/Client.cs)、[检测 API](../tools/lumapier-windows/ApiHealth.cs)<br>
+> **维护提示** — 升级原版、调整启动选项或服务器配置格式后，重新核对本页步骤。<br>
+> **最后验证** — 2026-12-12
 
-与我们交流: [知乎](https://www.zhihu.com/people/rustdesk) | [Discord](https://discord.gg/nDceKgxnkV) | [Reddit](https://www.reddit.com/r/rustdesk) | [YouTube](https://www.youtube.com/@rustdesk)
+光渡在 Windows 上提供独立的中文接入工具。选择服务器后，登录、地址簿和远程桌面仍在官方 RustDesk 1.5.5 窗口中使用。服务端和管理台由 [LumaPier Server](https://github.com/xjfyt/lumapier-server) 提供。
 
-[![RustDesk Server Pro](https://img.shields.io/badge/RustDesk%20Server%20Pro-%E9%AB%98%E7%BA%A7%E5%8A%9F%E8%83%BD-blue)](https://rustdesk.com/pricing.html)
+## 一、第一次使用
 
-远程桌面软件，开箱即用，无需任何配置。您完全掌控数据，不用担心安全问题。您可以使用我们的注册/中继服务器，
-或者[自己设置](https://rustdesk.com/server)，
-亦或者[开发您的版本](https://github.com/rustdesk/rustdesk-server-demo)。
+1. 解压完整软件包，保持 `LumaPier.exe` 和 `runtime` 同级。使用普通用户双击 `LumaPier.exe`。如果手中只有源码，可先按[构建说明](06-build/01-windows.md)生成软件包。
+2. 点击「打开文件」选择管理员提供的 JSON 或 TXT，也可以点击「粘贴配置串」，或手动填写。请通过可信渠道核对 ID 服务器、API 根地址和公钥。
+3. 如果 API 指向本机，先启动对应本地服务或建立管理员提供的转发。点击「检测 API」，正常时会看到服务和数据库状态及本次请求耗时。
+4. 点击「启动 RustDesk」，再次核对地址并确认。在原版窗口打开「地址簿」，完成账户登录。管理员添加联系人后，可点击刷新图标查看更新。
+5. 管理账户与设备时，点击「打开管理台」，确认浏览器访问的是预期管理入口。
 
-![image](https://user-images.githubusercontent.com/71636191/171661982-430285f0-2e12-4b1d-9957-4a58e375304d.png)
+## 二、根据用途选择启动方式
 
-RustDesk 期待各位的贡献. 如何参与开发? 详情请看 [CONTRIBUTING-ZH.md](CONTRIBUTING-ZH.md).
+| 需要 | 操作 |
+|---|---|
+| 从本机发起连接 | 保持默认选项。原版以 `--no-server` 启动，底部可能显示「未就绪，请检查网络连接」。登录与地址簿可独立使用 |
+| 让本机接收连接请求 | 完全退出原版，勾选「同时注册本机为可连接设备」再启动。仅接受已核实且获授权的请求 |
+| 使用已安装的 RustDesk | 先导出并保管原有网络设置。在光渡点击「复制配置串」，打开原版「设置 › 网络 › ID/中继服务器」，点击粘贴图标「导入服务器配置」，核对后保存 |
+| 切换服务器 | 完全退出原版，在光渡选择另一份配置。使用已安装客户端时，需要在原版中重新导入 |
+| 指定中继地址 | 将四项配置导入原版并确认。直接便携启动时，中继由 ID 服务器下发 |
 
-[**FAQ**](https://github.com/rustdesk/rustdesk/wiki/FAQ)
+## 三、保存和分享配置
 
-[**BINARY DOWNLOAD**](https://github.com/rustdesk/rustdesk/releases)
+将私有预设放在 `LumaPier.exe` 同级的 `profiles` 目录。`local.json` 会自动填入表单，其余 JSON 或 TXT 文件显示为编号。光渡不会因读入文件而启动原版或自动检测服务器。
 
-[**NIGHTLY BUILD**](https://github.com/rustdesk/rustdesk/releases/tag/nightly)
+「导出文件」将标准配置串保存为新文件。「复制配置串」会替换系统剪贴板内容。两者都能还原服务器信息。请勿在公开仓库、问题报告、截图或聊天记录中粘贴真实配置、账号、设备 ID、公钥和口令。
 
-[<img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png"
-    alt="Get it on F-Droid"
-    height="80">](https://f-droid.org/en/packages/com.carriez.flutter_hbb)
+## 四、遇到问题
 
-## 依赖
+- **仅可管理配置**。检查是否解压了完整运行目录，或按[构建说明](06-build/01-windows.md)重新生成。光渡会拒绝启动文件缺少或校验失败的原版。
+- **管理服务不可用**。核对 API 根地址、证书和本机转发。健康检查只覆盖管理 API 和数据库，不能证明设备注册、中继或文件传输正常。
+- **已检测到 RustDesk**。请完全退出已运行的原版，或使用上表的手动导入流程。无需重复安装。
 
-桌面版本使用 Flutter 或 Sciter（已弃用）作为 GUI，本教程仅适用于 Sciter，因为它更简单且更易于上手。查看我们的[CI](https://github.com/rustdesk/rustdesk/blob/master/.github/workflows/flutter-build.yml)以构建 Flutter 版本。
+参阅[配置字段和兼容说明](../tools/lumapier-windows/README.md)、[完整验证记录](08-progress/01-changelog.md)和[原版中文文档](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/docs/README-ZH.md)。请遵守[项目许可](../LICENCE)，只管理已获授权的设备。
 
-请自行下载Sciter动态库。
-
-[Windows](https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.win/x64/sciter.dll) |
-[Linux](https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.lnx/x64/libsciter-gtk.so) |
-[macOS](https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.osx/libsciter.dylib)
-
-## 基本构建步骤
-
-- 请准备好 Rust 开发环境和 C++ 编译环境
-
-- 安装 [vcpkg](https://github.com/microsoft/vcpkg), 正确设置 `VCPKG_ROOT` 环境变量
-
-  - Windows: vcpkg install libvpx:x64-windows-static libyuv:x64-windows-static opus:x64-windows-static aom:x64-windows-static
-  - Linux/macOS: vcpkg install libvpx libyuv opus aom
-
-- 运行 `cargo run`
-
-## [构建](https://rustdesk.com/docs/en/dev/build/)
-
-## 在 Linux 上编译
-
-### Ubuntu 18 (Debian 10)
-
-```sh
-sudo apt install -y zip g++ gcc git curl wget nasm yasm libgtk-3-dev clang libxcb-randr0-dev libxdo-dev \
-        libxfixes-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev libpulse-dev cmake make \
-        libclang-dev ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-```
-
-### openSUSE Tumbleweed 
-
-```sh
-sudo zypper install gcc-c++ git curl wget nasm yasm gcc gtk3-devel clang libxcb-devel libXfixes-devel cmake alsa-lib-devel gstreamer-devel gstreamer-plugins-base-devel xdotool-devel
-```
-
-### Fedora 28 (CentOS 8)
-
-```sh
-sudo yum -y install gcc-c++ git curl wget nasm yasm gcc gtk3-devel clang libxcb-devel libxdo-devel libXfixes-devel pulseaudio-libs-devel cmake alsa-lib-devel
-```
-
-### Arch (Manjaro)
-
-```sh
-sudo pacman -Syu --needed unzip git cmake gcc curl wget yasm nasm zip make pkg-config clang gtk3 xdotool libxcb libxfixes alsa-lib pipewire
-```
-
-### 安装 vcpkg
-
-```sh
-git clone https://github.com/microsoft/vcpkg
-cd vcpkg
-git checkout 2023.04.15
-cd ..
-vcpkg/bootstrap-vcpkg.sh
-export VCPKG_ROOT=$HOME/vcpkg
-vcpkg/vcpkg install libvpx libyuv opus aom
-```
-
-### 修复 libvpx (仅仅针对 Fedora)
-
-```sh
-cd vcpkg/buildtrees/libvpx/src
-cd *
-./configure
-sed -i 's/CFLAGS+=-I/CFLAGS+=-fPIC -I/g' Makefile
-sed -i 's/CXXFLAGS+=-I/CXXFLAGS+=-fPIC -I/g' Makefile
-make
-cp libvpx.a $HOME/vcpkg/installed/x64-linux/lib/
-cd
-```
-
-### 构建
-
-```sh
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source $HOME/.cargo/env
-git clone https://github.com/rustdesk/rustdesk
-cd rustdesk
-mkdir -p target/debug
-wget https://raw.githubusercontent.com/c-smile/sciter-sdk/master/bin.lnx/x64/libsciter-gtk.so
-mv libsciter-gtk.so target/debug
-VCPKG_ROOT=$HOME/vcpkg cargo run
-```
-
-## 使用 Docker 编译
-
-克隆版本库并构建 Docker 容器:
-
-```sh
-git clone https://github.com/rustdesk/rustdesk # 克隆Github存储库
-cd rustdesk # 进入文件夹
-docker build -t "rustdesk-builder" . # 构建容器
-```
-
-请注意：
-* 针对国内网络访问问题，可以做以下几点优化：  
-   1. Dockerfile 中修改系统的源到国内镜像
-      ```
-      在Dockerfile的RUN apt update之前插入两行：
-   
-      RUN sed -i "s|deb.debian.org|mirrors.aliyun.com|g" /etc/apt/sources.list && \
-          sed -i "s|security.debian.org|mirrors.aliyun.com|g" /etc/apt/sources.list
-      ```
-
-   2. 修改容器系统中的 cargo 源，在`RUN ./rustup.sh -y`后插入下面代码：
-
-      ```
-      RUN echo '[source.crates-io]' > ~/.cargo/config \
-       && echo 'registry = "https://github.com/rust-lang/crates.io-index"'  >> ~/.cargo/config \
-       && echo '# 替换成你偏好的镜像源'  >> ~/.cargo/config \
-       && echo "replace-with = 'sjtu'"  >> ~/.cargo/config \
-       && echo '# 上海交通大学'   >> ~/.cargo/config \
-       && echo '[source.sjtu]'   >> ~/.cargo/config \
-       && echo 'registry = "https://mirrors.sjtug.sjtu.edu.cn/git/crates.io-index"'  >> ~/.cargo/config \
-       && echo '' >> ~/.cargo/config
-      ```
-
-   3. Dockerfile 中加入代理的 env
-
-      ```
-      在User root后插入两行
-
-      ENV http_proxy=http://host:port
-      ENV https_proxy=http://host:port
-      ```
-
-   4. docker build 命令后面加上 proxy 参数
-
-      ```
-      docker build -t "rustdesk-builder" . --build-arg http_proxy=http://host:port --build-arg https_proxy=http://host:port
-      ```
-
-### 构建 RustDesk 程序
-
-然后, 每次需要构建应用程序时, 运行以下命令:
-
-```sh
-docker run --rm -it -v $PWD:/home/user/rustdesk -v rustdesk-git-cache:/home/user/.cargo/git -v rustdesk-registry-cache:/home/user/.cargo/registry -e PUID="$(id -u)" -e PGID="$(id -g)" rustdesk-builder
-```
-
-请注意:  
-* 因为需要缓存依赖项，首次构建一般很慢（国内网络会经常出现拉取失败，可以多试几次）。  
-* 如果您需要添加不同的构建参数，可以在指令末尾的`<OPTIONAL-ARGS>` 位置进行修改。例如构建一个"Release"版本，在指令后面加上` --release`即可。
-* 如果出现以下的提示，则是无权限问题，可以尝试把`-e PUID="$(id -u)" -e PGID="$(id -g)"`参数去掉。
-   ```
-   usermod: user user is currently used by process 1
-   groupmod: Permission denied.
-   groupmod: cannot lock /etc/group; try again later.
-   ```
-   > **原因：** 容器的 entrypoint 脚本会检测 UID 和 GID，在度判和给定的环境变量的不一致时，会强行修改 user 的 UID 和 GID 并重新运行。但在重启后读不到环境中的 UID 和 GID，然后再次进入判错重启环节
-
-
-### 运行 RustDesk 程序
-
-生成的可执行程序在 target 目录下，可直接通过指令运行调试 (Debug) 版本的 RustDesk:
-```sh
-target/debug/rustdesk
-```
-
-或者您想运行发行 (Release) 版本:
-
-```sh
-target/release/rustdesk
-```
-
-请注意：
-* 请保证您运行的目录是在 RustDesk 库的根目录内，否则软件会读不到文件。
-* `install`、`run`等 Cargo 的子指令在容器内不可用，宿主机才行。
-
-## 文件结构
-
-- **[libs/hbb_common](https://github.com/rustdesk/hbb_common)**: 视频编解码, 配置, tcp/udp 封装, 以及其他与服务端共享的实用函数
-- **[libs/base](https://github.com/rustdesk/rustdesk/tree/master/libs/base)**: 仅供本应用使用的 protobuf, 文件传输相关文件系统操作函数, 键盘及平台相关代码
-- **[libs/scrap](https://github.com/rustdesk/rustdesk/tree/master/libs/scrap)**: 屏幕截取
-- **[libs/enigo](https://github.com/rustdesk/rustdesk/tree/master/libs/enigo)**: 平台相关的鼠标键盘输入
-- **[libs/clipboard](https://github.com/rustdesk/rustdesk/tree/master/libs/clipboard)**: Windows、Linux、macOS 的文件复制和粘贴实现
-- **[src/ui](https://github.com/rustdesk/rustdesk/tree/master/src/ui)**: 过时的 Sciter UI（已弃用）
-- **[src/server](https://github.com/rustdesk/rustdesk/tree/master/src/server)**: 被控端服务音频、剪切板、输入、视频服务、网络连接的实现
-- **[src/client.rs](https://github.com/rustdesk/rustdesk/tree/master/src/client.rs)**: 控制端
-- **[src/rendezvous_mediator.rs](https://github.com/rustdesk/rustdesk/tree/master/src/rendezvous_mediator.rs)**: 与[rustdesk-server](https://github.com/rustdesk/rustdesk-server)保持UDP通讯, 等待远程连接（通过打洞直连或者中继）
-- **[src/platform](https://github.com/rustdesk/rustdesk/tree/master/src/platform)**: 平台服务相关代码
-- **[flutter](https://github.com/rustdesk/rustdesk/tree/master/flutter)**: 适用于桌面和移动设备的 Flutter 代码
-
-## 截图
-
-![image](https://user-images.githubusercontent.com/71636191/113112362-ae4deb80-923b-11eb-957d-ff88daad4f06.png)
-
-![image](https://user-images.githubusercontent.com/71636191/113112619-f705a480-923b-11eb-911d-97e984ef52b6.png)
-
-![image](https://user-images.githubusercontent.com/71636191/113112857-3fbd5d80-923c-11eb-9836-768325faf906.png)
-
-![image](https://user-images.githubusercontent.com/71636191/135385039-38fdbd72-379a-422d-b97f-33df71fb1cec.png)
+[返回文档中心](README.md)
