@@ -10,5 +10,6 @@
 | 文件 | 用途和事实来源 | 状态 | 复核日期 |
 | --- | --- | --- | --- |
 | [windows-launcher.png](windows-launcher.png) | Windows x64 编译版 WPF 客户区，示例域名与合成的 32 字节公钥。对应[首次使用说明](../README-ZH.md)。图中没有访问实际站点 | CURRENT | 2026-12-13 |
+| [windows-diagnostics.png](windows-diagnostics.png) | Windows x64 编译版 WPF 的「查看诊断」。本机临时服务返回合成的 HTTP 503，演示[诊断报告](../10-developer-api/01-client.md)如何显示状态、耗时和处理建议，时间为 UTC | CURRENT | 2026-12-13 |
 
 [返回文档中心](../README.md)

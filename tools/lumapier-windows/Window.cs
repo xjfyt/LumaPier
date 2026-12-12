@@ -28,6 +28,8 @@ namespace LumaPier
         private readonly TextBox host, relay, api, key;
         private readonly CheckBox register;
         private bool filling;
+        private bool discardHealthResult;
+        private ApiReport report;
 
         [STAThread]
         private static void Main()
@@ -52,6 +54,7 @@ namespace LumaPier
             foreach (var field in new[] { host, relay, api, key }) {
                 field.TextChanged += delegate {
                     if (filling) return;
+                    ClearReport();
                     filling = true;
                     profiles.SelectedIndex = 0;
                     register.IsChecked = false;
@@ -72,6 +75,13 @@ namespace LumaPier
             OnClick("Console", OpenConsole);
             OnClick("WebClient", OpenWebClient);
             Find<Button>("Health").Click += async delegate { await CheckHealth(); };
+            OnClick("Diagnostics", () => ShowReport(true));
+            OnClick("Back", () => ShowReport(false));
+            OnClick("CopyReport", () => {
+                Clipboard.SetText(report.Text);
+                Note("已复制上方诊断内容。");
+            });
+            OnClick("SaveReport", SaveReport);
             OnClick("Start", Start);
             OnClick("Help", () => MessageBox.Show(Window,
                 "1. 打开管理员提供的本机配置文件，或粘贴 RustDesk 配置串。请核对服务器和公钥。\n\n" +
@@ -139,6 +149,7 @@ namespace LumaPier
 
         private void Fill(Profile profile, int index)
         {
+            ClearReport();
             filling = true;
             profiles.SelectedIndex = index;
             host.Text = profile == null ? "" : profile.Host;
@@ -186,20 +197,61 @@ namespace LumaPier
         private async Task CheckHealth()
         {
             var button = Find<Button>("Health");
-            var selected = api.Text;
+            ClearReport();
+            discardHealthResult = false;
             button.IsEnabled = false;
             button.Content = "检测中…";
+            Note("正在检测 API，超时设置为 5 秒。");
+            ApiReport result;
+            string guidance = null;
             try {
-                var ms = await ApiHealth.Measure(selected);
-                if (selected == api.Text) Note("API 和数据库正常，本次请求耗时 " + ms + " 毫秒。");
+                result = await ApiHealth.Measure(api.Text);
             } catch (ProfileError ex) {
-                if (selected == api.Text) Note(ex.Message, true);
+                guidance = ex.Message;
+                result = new ApiReport(ApiReport.Outcome.InvalidInput);
             } catch (Exception) {
-                if (selected == api.Text) Note("未能读取服务状态，请检查健康接口。", true);
+                result = new ApiReport(ApiReport.Outcome.Failed);
             } finally {
                 button.Content = "检测 API";
                 button.IsEnabled = true;
             }
+            if (discardHealthResult) return;
+            report = result;
+            Find<Button>("Diagnostics").Visibility = Visibility.Visible;
+            Note(guidance ?? result.Summary, !result.Healthy);
+        }
+
+        private void ClearReport()
+        {
+            discardHealthResult = true;
+            report = null;
+            Find<TextBox>("DiagnosticText").Clear();
+            Find<Button>("Diagnostics").Visibility = Visibility.Collapsed;
+        }
+
+        private void ShowReport(bool visible)
+        {
+            if (report == null) return;
+            Find<ScrollViewer>("Editor").Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+            Find<Border>("DiagnosticPane").Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            Find<Button>("Diagnostics").Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+            Find<TextBox>("DiagnosticText").Text = visible ? report.Text : "";
+            if (visible) {
+                Note("复制会替换剪贴板内容。仅在需要时分享这份诊断。");
+                Find<Button>("Back").Focus();
+            } else {
+                Note(report.Summary, !report.Healthy);
+                Find<Button>("Diagnostics").Focus();
+            }
+        }
+
+        private void SaveReport()
+        {
+            var dialog = new SaveFileDialog { FileName = "LumaPier-diagnostics.txt", Filter = "诊断文本|*.txt",
+                                              Title = "保存本次 API 诊断", OverwritePrompt = false };
+            if (dialog.ShowDialog(Window) != true) return;
+            report.Save(dialog.FileName);
+            Note("已保存上方诊断内容。");
         }
 
         private void OpenConsole()

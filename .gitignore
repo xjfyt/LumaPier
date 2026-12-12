@@ -16,6 +16,7 @@ cert.pfx
 *.bak
 *png
 !/docs/assets/windows-launcher.png
+!/docs/assets/windows-diagnostics.png
 *svg
 *jpg
 sciter.dll

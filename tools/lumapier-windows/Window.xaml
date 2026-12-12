@@ -70,9 +70,12 @@
     </Border>
     <DockPanel DockPanel.Dock="Bottom" Margin="24,9,24,14">
       <Button Name="Help" DockPanel.Dock="Right" Background="Transparent" Foreground="#155FC8" BorderBrush="Transparent" Padding="8,4" Content="使用说明"/>
+      <Button Name="Diagnostics" DockPanel.Dock="Right" Visibility="Collapsed" Foreground="#155FC8" Padding="10,4" Margin="0,0,8,0" Content="查看诊断"
+              ToolTip="查看本次 API 检测的脱敏摘要，不再发出请求"/>
       <TextBlock Name="Notice" Style="{StaticResource Caption}" FontSize="13" VerticalAlignment="Center"/>
     </DockPanel>
-    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="22,20,22,0">
+    <Grid>
+    <ScrollViewer Name="Editor" VerticalScrollBarVisibility="Auto" Padding="22,20,22,0">
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="282"/></Grid.ColumnDefinitions>
         <Border Background="White" BorderBrush="#DFE7F0" BorderThickness="1" CornerRadius="10" Padding="22,19">
@@ -128,5 +131,25 @@
         </Border>
       </Grid>
     </ScrollViewer>
+    <Border Name="DiagnosticPane" Visibility="Collapsed" Background="White" BorderBrush="#DFE7F0"
+            BorderThickness="1" CornerRadius="10" Margin="22,20,22,0" Padding="22,19">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Top">
+          <TextBlock FontSize="18" FontWeight="SemiBold" Text="本次 API 诊断"/>
+          <TextBlock Style="{StaticResource Caption}" Margin="0,7,0,15" Text="以下内容已脱敏，不含服务器地址、账号、密钥或会话。耗时仅指本次 API 请求。"/>
+        </StackPanel>
+        <Grid DockPanel.Dock="Bottom" Margin="0,16,0,0">
+          <Button Name="Back" Content="返回配置" HorizontalAlignment="Left"/>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Name="SaveReport" Content="另存为 TXT" Margin="0,0,10,0"/>
+            <Button Name="CopyReport" Content="复制诊断" Background="#1667DC" BorderBrush="#1667DC" Foreground="White"/>
+          </StackPanel>
+        </Grid>
+        <TextBox Name="DiagnosticText" AutomationProperties.Name="本次 API 诊断内容" IsReadOnly="True"
+                 Background="#F7FAFF" Padding="16,12" VerticalContentAlignment="Top" TextWrapping="Wrap"
+                 VerticalScrollBarVisibility="Auto" TextBlock.LineHeight="25" TextBlock.LineStackingStrategy="BlockLineHeight"/>
+      </DockPanel>
+    </Border>
+    </Grid>
   </DockPanel>
 </Window>

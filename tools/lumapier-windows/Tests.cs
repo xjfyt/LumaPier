@@ -75,6 +75,23 @@ namespace LumaPier
             Invalid(() => ApiHealth.Validate(Encoding.UTF8.GetBytes("<html>offline</html>")), "Unexpected service response");
         }
 
+        private static void Reports(string folder)
+        {
+            var sample = Encoding.UTF8.GetBytes("{\"status\":\"ok\",\"database\":{\"status\":\"ok\"},\"version\":\"DO_NOT_SHARE\"}");
+            var report = ApiHealth.Inspect(200, sample, 42);
+            Check(report.Healthy && report.Text.Contains("HTTP 200") && report.Text.Contains("42 毫秒")
+                && report.Text.Contains("UTC") && !report.Text.Contains("DO_NOT_SHARE"), "Safe successful diagnostic");
+            var error = ApiHealth.Inspect(503, sample, 11);
+            Check(!error.Healthy && error.Text.Contains("HTTP 503") && error.Text.Contains("数据库是否可用")
+                && !error.Text.Contains("DO_NOT_SHARE"), "Safe HTTP diagnostic");
+            var invalid = ApiHealth.Inspect(200, Encoding.UTF8.GetBytes("DO_NOT_SHARE"), 8);
+            Check(!invalid.Healthy && invalid.Text.Contains("健康状态未确认") && !invalid.Text.Contains("DO_NOT_SHARE"), "Safe malformed diagnostic");
+            var path = Path.Combine(folder, "diagnostics.txt");
+            report.Save(path);
+            try { error.Save(path); throw new Exception("Unexpected diagnostic overwrite"); }
+            catch (IOException) { Check(File.ReadAllText(path) == report.Text, "Save only the displayed report"); }
+        }
+
         private static void Controls(string folder)
         {
             var window = new Launcher(folder).Window;
@@ -90,9 +107,17 @@ namespace LumaPier
             Check((string)profiles.SelectedItem == "配置 1" && host.Text == "id.invalid:21116", "Opaque profile selection");
             profiles.SelectedIndex = 0;
             Check(host.Text == "", "Manual edit state");
+            var details = (Button)window.FindName("Diagnostics");
+            Check(details.Visibility == Visibility.Collapsed, "No diagnostic before checking");
             ((Button)window.FindName("Health")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(((TextBlock)window.FindName("Notice")).Text == "请先填写 API 根地址。", "Empty API guidance");
+            details.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var text = (TextBox)window.FindName("DiagnosticText");
+            Check(text.IsReadOnly && text.Text.Contains("未发送请求") && ((ScrollViewer)window.FindName("Editor")).Visibility == Visibility.Collapsed,
+                "Invalid input report hides the profile");
+            ((Button)window.FindName("Back")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             ((TextBox)window.FindName("Api")).Text = "http://desk.invalid";
+            Check(details.Visibility == Visibility.Collapsed && text.Text.Length == 0, "Discard diagnostics after edits");
             ((Button)window.FindName("WebClient")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(((TextBlock)window.FindName("Notice")).Text.Contains("HTTPS") && register.IsChecked == false, "Browser action explains transport requirement");
             window.Close();
@@ -110,6 +135,7 @@ namespace LumaPier
             try {
                 Profiles(folder);
                 Controls(folder);
+                Reports(folder);
                 Console.WriteLine("LumaPier: {0} checks passed.", passed);
                 return 0;
             } catch (Exception e) {
@@ -118,6 +144,7 @@ namespace LumaPier
             } finally {
                 File.Delete(Path.Combine(folder, "local.json"));
                 File.Delete(Path.Combine(folder, "other.txt"));
+                File.Delete(Path.Combine(folder, "diagnostics.txt"));
                 Directory.Delete(folder);
             }
         }

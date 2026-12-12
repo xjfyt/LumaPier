@@ -1,7 +1,8 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Linq;
-using System.Net;
 using System.Net.Http;
 using System.Runtime.Serialization.Json;
 using System.Threading.Tasks;
@@ -10,27 +11,105 @@ using System.Xml.Linq;
 
 namespace LumaPier
 {
+    internal sealed class ApiReport
+    {
+        internal enum Outcome { Healthy, InvalidInput, TimedOut, Unreachable, HttpError, Unconfirmed, Failed }
+
+        internal readonly bool Healthy;
+        internal readonly string Summary, Text;
+
+        // Only locally defined phrases and numeric measurements may enter a shared report.
+        internal ApiReport(Outcome outcome, long? elapsed = null, int? http = null)
+        {
+            Healthy = outcome == Outcome.Healthy;
+            var duration = elapsed.HasValue ? elapsed.Value.ToString(CultureInfo.InvariantCulture) + " 毫秒" : "未测量";
+            var response = http.HasValue ? "HTTP " + http.Value.ToString(CultureInfo.InvariantCulture)
+                : outcome == Outcome.InvalidInput ? "未发送请求" : "未取得完整响应";
+            string reason, action;
+            switch (outcome) {
+                case Outcome.Healthy:
+                    Summary = "API 和数据库正常，本次请求耗时 " + duration + "。";
+                    reason = "无";
+                    action = "可以继续登录，设备在线状态需单独确认。";
+                    break;
+                case Outcome.InvalidInput:
+                    Summary = "尚未发出健康检查。";
+                    reason = "地址格式";
+                    action = "填写管理员提供的 API 根地址，去掉路径和查询参数。";
+                    break;
+                case Outcome.TimedOut:
+                    Summary = "API 请求超时，请检查服务和本机转发。";
+                    reason = "请求超时";
+                    action = "检查服务和本机转发是否运行，再重新检测。";
+                    break;
+                case Outcome.Unreachable:
+                    Summary = "无法访问 API，请确认地址、服务和本机转发。";
+                    reason = "请求未完成";
+                    action = "请管理员核对网络、证书、转发和健康响应大小。";
+                    break;
+                case Outcome.HttpError:
+                    Summary = "健康检查返回 " + response + "，请检查服务状态。";
+                    reason = "HTTP 状态异常";
+                    action = http == 503 ? "请管理员检查服务和数据库是否可用。"
+                        : "请管理员检查健康入口、代理转发和访问策略。";
+                    break;
+                case Outcome.Unconfirmed:
+                    Summary = "未能确认 API 和数据库均正常，请核对光渡服务的健康状态。";
+                    reason = "健康状态未确认";
+                    action = "请管理员检查数据库状态和健康响应格式。";
+                    break;
+                default:
+                    Summary = "未能读取服务状态，请检查健康接口。";
+                    reason = "检测未完成";
+                    action = "请重新检测，若仍失败请联系管理员。";
+                    break;
+            }
+            Text = string.Join(Environment.NewLine,
+                "服务状态      " + (Healthy ? "API 和数据库正常" : "尚未确认"),
+                "请求响应      " + response,
+                "请求耗时      " + duration,
+                "失败类型      " + reason,
+                "下一步建议    " + action, "",
+                "检测时间      " + DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture),
+                "操作系统      Windows " + (Environment.Is64BitOperatingSystem ? "64" : "32") + " 位",
+                "光渡启动器    " + typeof(ApiReport).Assembly.GetName().Version.ToString(3));
+        }
+
+        internal void Save(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream, System.Text.Encoding.UTF8))
+                writer.Write(Text);
+        }
+    }
+
     internal static class ApiHealth
     {
-        internal static async Task<long> Measure(string text)
+        internal static async Task<ApiReport> Measure(string text)
         {
             var url = new Uri(Profile.RequiredApi(text) + "/health");
             var options = new HttpClientHandler {
                 AllowAutoRedirect = false, UseCookies = false, UseDefaultCredentials = false, UseProxy = false
             };
             using (var client = new HttpClient(options) { Timeout = TimeSpan.FromSeconds(5), MaxResponseContentBufferSize = 8192 }) {
+                var timer = Stopwatch.StartNew();
                 try {
-                    var timer = Stopwatch.StartNew();
                     using (var response = await client.GetAsync(url).ConfigureAwait(false)) {
                         timer.Stop();
-                        if (response.StatusCode != HttpStatusCode.OK)
-                            throw new ProfileError("健康检查返回 HTTP " + (int)response.StatusCode + "，请检查服务状态。");
-                        Validate(await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false));
-                        return timer.ElapsedMilliseconds;
+                        return Inspect((int)response.StatusCode,
+                            await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false), timer.ElapsedMilliseconds);
                     }
-                } catch (TaskCanceledException) { throw new ProfileError("API 请求超时，请检查服务和本机转发。"); }
-                  catch (HttpRequestException) { throw new ProfileError("无法访问 API，请确认地址、服务和本机转发。"); }
+                } catch (TaskCanceledException) { return new ApiReport(ApiReport.Outcome.TimedOut, timer.ElapsedMilliseconds); }
+                  catch (HttpRequestException) { return new ApiReport(ApiReport.Outcome.Unreachable, timer.ElapsedMilliseconds); }
             }
+        }
+
+        internal static ApiReport Inspect(int code, byte[] body, long elapsed)
+        {
+            if (code != 200) return new ApiReport(ApiReport.Outcome.HttpError, elapsed, code);
+            try { Validate(body); }
+            catch (ProfileError) { return new ApiReport(ApiReport.Outcome.Unconfirmed, elapsed, code); }
+            return new ApiReport(ApiReport.Outcome.Healthy, elapsed, code);
         }
 
         internal static void Validate(byte[] payload)
