@@ -71,9 +71,7 @@ offline() {
         routes=$(ip route show table all && ip -6 route show table all) || exit 13
         # Android netd installs IPv4 and IPv6 discard routes on dummy0.
         if echo "$routes" | grep "^default " | grep -Evq "^default dev dummy0( |$)"; then exit 14; fi
-        if echo "$routes" | grep -Eq "^default dev dummy0( |$)"; then
-            ip link show type dummy | grep -Eq "^[0-9]+: dummy0:" || exit 15
-        fi
+        dumpsys connectivity | grep -Eq "^[[:space:]]*Active default network: none[[:space:]]*$" || exit 15
         exit 0
     ' >/dev/null
 }
@@ -87,7 +85,7 @@ offline || {
         12) echo 'Guest Wi-Fi is not confirmed off.' ;;
         13) echo 'Guest route tables are unavailable.' ;;
         14) echo 'Guest still has an outbound default route.' ;;
-        15) echo 'Guest discard interface could not be verified.' ;;
+        15) echo 'Guest connectivity service has not confirmed the absence of a default network.' ;;
         *) echo 'Guest network isolation could not be confirmed.' ;;
     esac
     exit 1
