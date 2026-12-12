@@ -1,1 +1,1 @@
-all
+macos android

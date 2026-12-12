@@ -407,7 +407,7 @@ jobs:
           app=flutter/build/macos/Build/Products/Release/RustDesk.app
           arch="${{ matrix.job.arch }}"
           if [[ "$arch" == aarch64 ]]; then arch=arm64; fi
-          lipo -verify_arch "$arch" "$app/Contents/MacOS/RustDesk"
+          lipo "$app/Contents/MacOS/RustDesk" -verify_arch "$arch"
           ditto -c -k --keepParent "$app" RustDesk.zip
           mkdir dmg-root
           ditto "$app" dmg-root/RustDesk.app
@@ -958,17 +958,7 @@ jobs:
         if: ${{ needs.plan.outputs.universal == 'true' }}
       - name: Build and verify a test-signed release APK
         shell: bash
-        run: |
-          set -euo pipefail
-          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-          export PATH="$JAVA_HOME/bin:$PATH"
-          cd flutter
-          sed -i 's/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/' android/gradle.properties
-          # Test installs use the runner's ephemeral debug certificate, never a distribution key.
-          sed -i 's/signingConfigs.release/signingConfigs.debug/g' android/app/build.gradle
-          flutter build apk --release --no-pub --target-platform "$PLATFORMS"
-          verifier=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$verifier" verify build/app/outputs/flutter-apk/app-release.apk
+        run: bash .github/scripts/build_android_apk.sh
         env:
           PLATFORMS: ${{ matrix.job.flutter }}
       - name: Check package and compute SHA-256
@@ -1024,17 +1014,7 @@ jobs:
           path: flutter/android/app/src/main/jniLibs/
       - name: Build and verify a test-signed release APK
         shell: bash
-        run: |
-          set -euo pipefail
-          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-          export PATH="$JAVA_HOME/bin:$PATH"
-          cd flutter
-          sed -i 's/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/' android/gradle.properties
-          # Test installs use the runner's ephemeral debug certificate, never a distribution key.
-          sed -i 's/signingConfigs.release/signingConfigs.debug/g' android/app/build.gradle
-          flutter build apk --release --no-pub --target-platform "$PLATFORMS"
-          verifier=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          "$verifier" verify build/app/outputs/flutter-apk/app-release.apk
+        run: bash .github/scripts/build_android_apk.sh
         env:
           PLATFORMS: android-arm64,android-arm,android-x64
       - name: Check package and compute SHA-256
