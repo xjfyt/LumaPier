@@ -54,6 +54,19 @@ class ReleaseChecks(unittest.TestCase):
         with patch.object(release, "api", return_value={"event": "workflow_dispatch"}), self.assertRaises(SystemExit):
             release.run_info("full", check)
 
+    def test_only_the_two_issue_templates_are_outside_native_checks(self):
+        native = {"id": 7, "commit": "a" * 40}
+        check = {"id": 8, "commit": "b" * 40}
+        with patch.object(release.subprocess, "check_output", return_value="7 full"), \
+                patch.object(release, "validate_full"), patch.object(release.subprocess, "run") as git:
+            release.validate_sources({"native": native, "full": check, "launcher": check})
+        command = next(args[0] for args, _ in git.call_args_list if native["commit"] in args[0])
+        templates = {".github/ISSUE_TEMPLATE/bug_report.yaml", ".github/ISSUE_TEMPLATE/config.yml"}
+        self.assertEqual({arg for arg in command if "ISSUE_TEMPLATE" in arg}, {":(exclude)" + p for p in templates})
+        paths = release.subprocess.check_output(["git", "ls-files", *command[command.index("--"):]], text=True)
+        self.assertTrue({"src/server.rs", ".github/workflows/lumapier-source.yml",
+                         ".github/scripts/lumapier_source.py"} <= set(paths.splitlines()))
+
     def test_all_full_jobs_must_pass_for_the_selected_build(self):
         native = {"id": 7, "commit": "a" * 40}
         full = {"id": 8, "commit": "b" * 40}

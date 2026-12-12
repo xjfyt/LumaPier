@@ -125,6 +125,8 @@ def validate_sources(runs):
     if "full" in runs:
         validate_full(runs["native"], runs["full"])
         exclusions = [":(exclude)" + path for path in VERIFICATION_FILES]
+        exclusions.extend((":(exclude).github/ISSUE_TEMPLATE/bug_report.yaml",
+                           ":(exclude).github/ISSUE_TEMPLATE/config.yml"))
     subprocess.run(["git", "diff", "--quiet", runs["launcher"]["commit"], "HEAD",
                     "--", "tools/lumapier-windows", "LICENCE", ".github/workflows/lumapier-windows.yml"], check=True)
     subprocess.run(["git", "diff", "--quiet", runs["native"]["commit"], "HEAD", "--", ".",
