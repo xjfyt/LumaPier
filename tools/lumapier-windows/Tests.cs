@@ -1,0 +1,119 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace LumaPier
+{
+    internal static class Tests
+    {
+        private static readonly string Key = Convert.ToBase64String(new byte[32]);
+        private static int passed;
+
+        private static void Check(bool result, string name)
+        {
+            if (!result) throw new Exception(name);
+            passed++;
+        }
+
+        private static void Invalid(Action parse, string name)
+        {
+            try { parse(); }
+            catch (ProfileError) { passed++; return; }
+            throw new Exception(name);
+        }
+
+        private static void Profiles(string folder)
+        {
+            var json = "{\"host\":\"id.invalid:21116\",\"relay\":\"relay.invalid\",\"api\":\"https://api.invalid\",\"key\":\"" + Key + "\"}";
+            var chars = Convert.ToBase64String(Encoding.UTF8.GetBytes(json)).Replace('+', '-').Replace('/', '_').ToCharArray();
+            Array.Reverse(chars);
+            var encoded = new string(chars);
+            var profile = Profile.Decode(json);
+            Check(profile.Encode() == encoded, "RustDesk encoder");
+            Check(Profile.Decode(encoded).Relay == "relay.invalid", "RustDesk decoder");
+            Check(Profile.Decode(encoded.TrimStart('=')).Encode() == encoded, "Unpadded decoder");
+            Check(Profile.Decode("{\"key\":\"" + Key + "\",\"host\":\"[2001:db8::1]\"}").Relay == "", "Optional relay");
+            Check(Profile.ConsoleUrl("http://localhost:21114/").AbsoluteUri == "http://localhost:21114/_admin/", "Loopback console");
+            Check(Profile.ConsoleUrl("https://[2001:db8::1]:443").IsDefaultPort, "IPv6 console");
+            var file = Path.Combine(folder, "local.json");
+            File.WriteAllText(file, json, Encoding.UTF8);
+            Check(Profile.ReadFile(file).Host == "id.invalid:21116", "UTF-8 BOM");
+            var export = Path.Combine(folder, "other.txt");
+            profile.Export(export);
+            Check(File.ReadAllText(export) == encoded, "Exported contents");
+            try { profile.Export(export); throw new Exception("Unexpected overwrite"); }
+            catch (IOException) { Check(File.ReadAllText(export) == encoded, "No overwrites"); }
+            Invalid(() => Profile.Decode(json.Replace("{", "{\"extra\":\"discard\",")), "Unsupported field");
+            Invalid(() => Profile.Decode(json.Replace("{", "{\"host\":\"extra.invalid\",")), "Duplicate field");
+            Invalid(() => Profile.Decode(json.Replace("\"relay.invalid\"", "true")), "Non-text field");
+            Invalid(() => Profile.Decode(json.PadRight(8193)), "Oversized input");
+            Invalid(() => Profile.Decode("malformed"), "Unrecognized input");
+            Invalid(() => Profile.Decode(json.Replace(Key, "bad")), "Invalid key");
+            Invalid(() => Profile.Decode(json.Replace("21116", "65536")), "Invalid port");
+            Invalid(() => Profile.Decode(json.Replace("id.invalid", "999.1.1.1")), "Malformed IPv4");
+            Invalid(() => Profile.ConsoleUrl("https://name@api.invalid"), "Userinfo");
+            Invalid(() => Profile.ConsoleUrl("https://api.invalid/path"), "Unexpected path");
+            Invalid(() => Profile.ConsoleUrl("file:///folder"), "Scheme");
+            var options = Client.StartOptions(profile, false);
+            Check(!options.UseShellExecute && options.Arguments == "--no-server", "Start in controller mode");
+            Check(options.EnvironmentVariables["RUSTDESK_APPNAME"] == "rustdesk--" + encoded + ".exe", "Portable wrapper compatibility");
+            Check(Client.StartOptions(profile, true).Arguments == "", "Explicit registration");
+            Invalid(() => Client.StartOptions(new Profile("id.invalid", "", "", Key), false), "No implicit API fallback");
+            Invalid(() => Client.StartOptions(new Profile("id.invalid", "", "https://api.invalid:21114", Key), false), "HTTPS port normalization");
+            Check(!Client.Verify(folder), "Reject incomplete release");
+            var health = "{\"status\":\"ok\",\"database\":{\"status\":\"ok\"}}";
+            ApiHealth.Validate(Encoding.UTF8.GetBytes(health));
+            passed++;
+            Invalid(() => ApiHealth.Validate(Encoding.UTF8.GetBytes(health.Replace("\"ok\"}", "\"down\"}"))), "Database unavailable");
+            Invalid(() => ApiHealth.Validate(Encoding.UTF8.GetBytes("{\"status\":\"ok\"}")), "Missing database status");
+            Invalid(() => ApiHealth.Validate(Encoding.UTF8.GetBytes(health.Replace("{\"status\"", "{\"status\":\"down\",\"status\""))), "Conflicting service status");
+            Invalid(() => ApiHealth.Validate(Encoding.UTF8.GetBytes("<html>offline</html>")), "Unexpected service response");
+        }
+
+        private static void Controls(string folder)
+        {
+            var window = new Launcher(folder).Window;
+            var profiles = (ComboBox)window.FindName("Profiles");
+            var host = (TextBox)window.FindName("Host");
+            var register = (CheckBox)window.FindName("Register");
+            Check((string)profiles.SelectedItem == "本机配置" && host.Text == "id.invalid:21116", "Local profile selected");
+            Check(register.IsChecked == false && !((Button)window.FindName("Start")).IsEnabled, "Safe startup defaults");
+            register.IsChecked = true;
+            host.Text = "manual.invalid";
+            Check(profiles.SelectedIndex == 0 && register.IsChecked == false && host.Text == "manual.invalid", "Reset consent after edit");
+            profiles.SelectedIndex = 2;
+            Check((string)profiles.SelectedItem == "配置 1" && host.Text == "id.invalid:21116", "Opaque profile selection");
+            profiles.SelectedIndex = 0;
+            Check(host.Text == "", "Manual edit state");
+            ((Button)window.FindName("Health")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(((TextBlock)window.FindName("Notice")).Text == "请先填写 API 根地址。", "Empty API guidance");
+            window.Close();
+        }
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            if (args.Length == 2 && args[0] == "runtime") {
+                if (!Client.Verify(args[1])) return 1;
+                Console.WriteLine("RustDesk 1.5.5 runtime verified (104 files).");
+                return 0;
+            }
+            var folder = Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Guid.NewGuid().ToString())).FullName;
+            try {
+                Profiles(folder);
+                Controls(folder);
+                Console.WriteLine("LumaPier: {0} checks passed.", passed);
+                return 0;
+            } catch (Exception e) {
+                Console.Error.WriteLine(e);
+                return 1;
+            } finally {
+                File.Delete(Path.Combine(folder, "local.json"));
+                File.Delete(Path.Combine(folder, "other.txt"));
+                Directory.Delete(folder);
+            }
+        }
+    }
+}
