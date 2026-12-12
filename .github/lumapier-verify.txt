@@ -1,1 +1,1 @@
-48995161453 ios-arm64
+49004221903 windows linux android
