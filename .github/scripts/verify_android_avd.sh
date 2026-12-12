@@ -60,22 +60,33 @@ test "$(device shell getprop sys.boot_completed)" = 1
 test "$(device shell getprop ro.product.cpu.abi)" = x86_64
 
 # No guest networking is needed even during installation. Check again immediately before launch.
-device shell cmd connectivity airplane-mode enable >/dev/null
 device shell svc wifi disable >/dev/null
 device shell svc data disable >/dev/null
+device shell cmd connectivity airplane-mode enable >/dev/null
 offline() {
+    # wifi_on can retain the pre-flight preference. Require the live radio to be off.
     device shell '
-        test "$(settings get global airplane_mode_on)" = 1 || exit 1
-        test "$(settings get global wifi_on)" = 0 || exit 1
-        routes=$(ip route show table all && ip -6 route show table all) || exit 1
-        ! echo "$routes" | grep -q "^default "
+        test "$(settings get global airplane_mode_on)" = 1 || exit 11
+        cmd wifi status | grep -Fxq "Wifi is disabled" || exit 12
+        routes=$(ip route show table all && ip -6 route show table all) || exit 13
+        if echo "$routes" | grep -q "^default "; then exit 14; fi
+        exit 0
     ' >/dev/null
 }
 for _ in {1..20}; do
     if offline; then break; fi
     sleep 1
 done
-offline || { echo 'Guest network isolation could not be confirmed.'; exit 1; }
+offline || {
+    case $? in
+        11) echo 'Guest airplane mode is not active.' ;;
+        12) echo 'Guest Wi-Fi is not confirmed off.' ;;
+        13) echo 'Guest route tables are unavailable.' ;;
+        14) echo 'Guest still has a default route.' ;;
+        *) echo 'Guest network isolation could not be confirmed.' ;;
+    esac
+    exit 1
+}
 echo 'Guest radios disabled and no default routes found.'
 
 device install "$APK" | grep -q '^Success'
