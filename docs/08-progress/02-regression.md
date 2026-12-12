@@ -1,0 +1,41 @@
+# 客户端本轮变更和回归范围
+
+> **状态** — CURRENT · 现行预发行版核对表<br>
+> **对应代码** — 对照客户端基线 [41fb7b97](https://github.com/xjfyt/lumapier/commit/41fb7b97178c0d233849f3e8679b048f061f1ced)<br>
+> **维护提示** — 更换构建来源、平台、工具版本、预设或打包流程时逐项复核。<br>
+> **最后验证** — 2026-12-13
+
+## 一、已有运行路径
+
+| 既有文件 | 用户会遇到的变化与必要性 |
+| --- | --- |
+| `tools/lumapier-windows/Profile.cs` | 浏览器接入需要独立构造网页根地址。仅允许 HTTPS 或本机回环的明文入口，沿用配置导入和服务器字段。 |
+| `tools/lumapier-windows/ApiHealth.cs` | 将健康检查结果转换成可核对的脱敏报告。只保留结果、版本、HTTP 状态和耗时等有限信息。处理无效响应、连接失败和超时，避免把站点内容和配置放进报告。 |
+| `tools/lumapier-windows/Window.xaml`、`tools/lumapier-windows/Window.cs` | 在管理台入口旁增加网页连接，提供诊断预览、主动复制和另存。切换配置后需重新检测。启动主控后解释「未就绪」，注册本机仍需主动勾选和确认。 |
+| `tools/lumapier-windows/Tests.cs` | 覆盖正常与异常地址、网页入口、健康状态、脱敏和输出文件行为。原版包仍须通过 104 个运行文件的检查。 |
+
+原生 Rust 端、Flutter 界面、FFI、上游子模块版本和会话传输路径未修改。带启动器的 Windows 包沿用官方 x64 运行程序，多平台源码包保留上游应用标识。两种 Windows 包的下载方式及签名范围见[选包指南](../02-getting-started/01-download.md)。
+
+## 二、构建和交付
+
+| 既有文件 | 发生变化的构建路径 |
+| --- | --- |
+| `.github/workflows/lumapier-windows.yml` | 为分发带启动器的便携包，在主分支运行打包、解压、摘要和原始运行文件复验。PR 保留离线检查。制品名增加 Launcher，避免和同架构源码包混淆。 |
+| `.github/workflows/third-party-RustDeskTempTopMostWindow.yml` | Windows 原生构建调用同一可复用流程。使用调用方显式传入的架构和工具链，缺失 DLL 时失败，并限定中间制品保留期。 |
+| `.gitignore` | 原仓忽略所有 PNG。仅为两张经检查的启动器和诊断示例图增加例外。 |
+| `tools/check-docs.ps1` | 将首页、开发约定、拉取请求模板、中文上游入口、三级标题和图片索引纳入严格校验，防止新入口断链或编号重置错误。 |
+
+新增工作流将[源码编译](../../.github/workflows/lumapier-source.yml)、[独立验收](../../.github/workflows/lumapier-verify.yml)与预发行版分开。平台检查和版本边界见[构建手册](../06-build/02-source.md)。常规测试不会为上游代码签名或替换用户已有客户端。
+
+## 三、说明与规则
+
+| 既有文件 | 必要性 |
+| --- | --- |
+| `AGENTS.md`、`docs/00-doc-rules.md`、`.github/pull_request_template.md` | 统一光渡开发约定、贡献模板和手册的中文章节编号。写明主分支编译、独立验收和主动发布的不同触发条件。 |
+| `README.md`、`docs/README.md`、`docs/README-ZH.md`、`tools/lumapier-windows/README.md` | 首页、索引、中文指南和分发包需要统一选包、接入、主控模式和故障判断。 |
+| `docs/06-build/01-windows.md`、`docs/10-developer-api/01-client.md`、`docs/11-hosts/01-windows/01-overview.md` | 说明基础包来源、健康检查、网页入口与已验证平台，区分单机界面与实际远控。 |
+| `docs/07-inspired/projects/rustdesk.md`、`docs/07-inspired/projects/crossdesk.md` | 保留来源，说明上游二进制与光渡独立实现的本地诊断范围。 |
+| `docs/CONTRIBUTING-ZH.md`、`docs/CODE_OF_CONDUCT-ZH.md`、`docs/SECURITY.md` | 中文入口标清适用项目，避免把光渡反馈误投给 RustDesk 上游。其他语言原始译文保留。 |
+| `docs/08-progress/01-changelog.md` | 分开登记本地结果、各平台托管验收、附件来源和未覆盖场景。 |
+
+[返回文档中心](../README.md)

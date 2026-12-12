@@ -88,7 +88,42 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 ## 五、构建记录与排查
 
-### 1、按平台核对结果
+### 1、预发行版的文件来源
+
+本版 Windows x64 中文启动器和原生应用分开构建。按文件名和 `BUILDINFO.json` 选择对应运行记录，核对发行页的 `SHA256SUMS`。不应混用不同轮次的摘要。
+
+| 项目 | 提交或来源 | 可核对的内容 |
+| --- | --- | --- |
+| [Windows 启动器](https://github.com/xjfyt/lumapier/actions/runs/49013166548) | `c3f89577cc15` | 48 项检查、原版运行文件验证、独立 ZIP 及校验值 |
+| [原生客户端](https://github.com/xjfyt/lumapier/actions/runs/49011212867) | `67559e8d35e2` | Windows、macOS、Linux、Android 和 iOS 的同轮构建，18 个作业全部通过 |
+| [全平台验收](https://github.com/xjfyt/lumapier/actions/runs/49020380945) | `83e52aa7f0cf` | 11 个目标，15 组归档、23 件文件摘要一致。Windows 和 Linux 双架构均返回 1.5.5，窗口可见，Windows 窗口有响应 |
+| [macOS 桌面](https://github.com/xjfyt/lumapier/actions/runs/49020358263) | `2afa4f226760` | Intel 和 Apple 芯片的 ZIP 与 DMG 互验。两种架构均在断网条件下返回版本 1.5.5，窗口连续可见三秒 |
+| [Android 模拟器](https://github.com/xjfyt/lumapier/actions/runs/49014651042) | `ea9b8357a8db` | 在隔离的 Android 14 模拟器安装 x64 APK，冷启动后保持前台五秒，卸载并确认包已移除 |
+
+三次独立验收都从原生构建 `49011212867` 取包。表中最后三行的提交只选择检查项目。运行器镜像分别为 Windows 的 `windows-2022`、`windows-11-vs2026-arm64`，Linux 的 `ubuntu-22.04`、`ubuntu-22.04-arm`，macOS 的 `macos-26`、`macos-26-arm64`，Android 的 `ubuntu-24.04` 及 iOS 的 `macos-26-arm64`。
+
+在本机另以只读方式打开两份 MSI。Windows Installer 摘要中的平台分别为 x64 和 Arm64，产品版本以 1.5.5 开头。文件表中的名称和字节数与对应 ZIP 全部匹配，x64 有 104 份、ARM64 有 105 份。两份自解压 EXE 的 PE 架构分别为 `0x8664` 和 `0xAA64`。此项没有运行安装程序。安装属性保留 RustDesk 原有名称，这些包由光渡的持续集成任务生成。
+
+Linux 两种架构各解读 DEB、RPM、SUSE RPM、AppImage 中的主程序、`librustdesk.so` 和 `libflutter_linux_gtk.so`。同架构的两份动态库在四种包内各自摘要相同。主程序的代码段与只读数据段一致，符号表、动态链接信息等存在打包差异。不要用某一格式的整包摘要校验另一种格式。
+
+另在 Debian 12 x86_64 的断网容器中依次解开这四种 x64 包。每次都使用全新的临时用户目录，在 Xvfb 桌面用普通用户启动。四次均返回版本 1.5.5，`--no-server` 模式下的 800 × 600 主窗口持续可见至少五秒。此项未执行系统安装脚本，也未覆盖 Fedora 或 openSUSE 的原生依赖解析。
+
+使用同一份 x64 DEB 在独立内网连接配套的[服务端测试包](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9)。测试使用空白 PostgreSQL 库与临时桌面，未发布主机端口。客户端从 `~/.config/rustdesk/RustDesk2.toml` 读取设置，注意目录名小写。实际验证了以下两项。
+
+1. 登记后收到新心跳。断开容器网络后记录离线事件，恢复网络后重新上线。数据库始终只有一个设备，设备编号、UUID 和记录主键均未变化。
+2. 为这台设备分配允许移除壁纸的策略。管理接口依次显示等待、已提供、版本已回报。客户端实际保存 `allow-remove-wallpaper = 'Y'`，本地策略版本与后台相符。撤销分配后本地选项被移除、版本归零。未建立远控会话观察壁纸变化。
+
+Android 通用 APK 的三套架构目录各含 4 个原生库。按架构分别对照单架构 APK，12 份文件的 SHA-256 全部对应。四个 APK 均通过 `apksigner` 的 v1 和 v2 校验。日志对 `META-INF` 中的部分元数据给出了签名覆盖范围警告。试用时仍需核对整个 APK 的 SHA-256，不能据此判断各 APK 使用同一证书。
+
+Apple 平台另用 LLVM 读取 ZIP 或 IPA 内的 Mach-O 头，并对照 `Info.plist`。下表每组文件的平台和架构都与目标相符。最低版本是主程序和应用清单声明的值，尚未在对应的最低版本系统上实测。
+
+| 目标 | 可执行文件 | 动态库 | 声明的最低版本 |
+| --- | --- | --- | --- |
+| macOS Intel x86_64 | 2 | 39 | macOS 10.14 |
+| macOS Apple 芯片 ARM64 | 2 | 20 | macOS 12.3 |
+| iOS 真机 ARM64 | 1 | 20 | iOS 15.0 |
+
+### 2、前三轮构建的历史验证
 
 三轮构建合计覆盖 11 个目标。下表的验收从 GitHub 取回对应的 15 组归档、23 件产物，核对归档和文件摘要。Windows、Linux 和 Android 使用 `2c42d61110f8`，macOS 使用 `56fa444f137e`，iOS 使用 `ae4070c20b3e`。各行链接指向实际运行记录。
 
@@ -101,7 +136,7 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 | [Android x64 模拟器](https://github.com/xjfyt/lumapier/actions/runs/49008913937) | `ubuntu-24.04` | 在 Android 14 模拟器中离线安装 x64 APK。主界面保持前台五秒，未启用被控服务，卸载后确认包已移除。 |
 | [iOS ARM64](https://github.com/xjfyt/lumapier/actions/runs/49010406727) | `macos-26-arm64` | 未签名 IPA 的应用目录、版本和主程序架构检查通过。已核对真机平台标记，未安装。 |
 
-### 2、排查构建问题
+### 3、排查构建问题
 
 2026-12-13 的[首轮构建](https://github.com/xjfyt/lumapier/actions/runs/48995161453)对应 `ae4070c20b3e`。Windows x64 与 ARM64 均生成 ZIP、EXE、MSI，Linux x64 与 ARM64 均生成 DEB、RPM、SUSE RPM、AppImage。iOS 生成未签名 IPA，Android 生成 ARMv7、x64 两份 APK。该轮 Android ARM64 遇到 Maven Central 限流，通用 APK 随之跳过。macOS 两种架构均完成应用编译，打包时遇到 `lipo` 参数顺序错误。
 
@@ -116,5 +151,14 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 [上游 Flutter 工作流](../../.github/workflows/flutter-build.yml)提供版本和构建步骤基线。光渡工作流仅选择编译、校验和打包步骤。桥接文件由 GitHub CI 的 [bridge.yml](../../.github/workflows/bridge.yml) 生成，保留上游固定的生成器和两套 Flutter 依赖锁。不要在本机运行桥生成器。
 
 工具链或版本变化时，先核对 `Cargo.toml`、`flutter/pubspec.yaml`、子模块版本、vcpkg 基线、Flutter 引擎摘要和 `.github/patches/`。跨架构问题优先检查对应矩阵的第一个失败步骤。Windows 安装包失败时可能已有通过架构检查的 ZIP。AppImage 依赖同轮的 Linux 包，通用 APK 依赖全部三个 Android ABI。
+
+## 六、预发行版验收与发布
+
+1. 选择同一轮已完整通过的原生构建。将其运行编号及 `all`、`macos-ui`、`android-x64-avd` 分三次写入 `.github/lumapier-verify.txt`，每次单独提交并推送主分支。三项验收须通过，保留相应运行编号和提交。发布只接受这类可由提交复核所选目标的验收记录。
+2. 另选一轮带光渡启动器的 Windows 构建。核对当前随包说明、授权文件、运行程序和打包代码与该轮一致。按 `.github/lumapier-release.json` 的格式填写版本、五次运行记录和 16 份外层归档摘要。更新中文说明后，在主分支执行预检。仅更改发布说明和验收清单不必重编原生程序。
+3. 仅在获得版本授权和预检成功后，向同一提交推送对应的预发布标签。标签任务再次核对构建来源、架构、归档、内层文件和摘要，先创建草稿。23 份原生测试文件、启动器与同名校验文件、总清单、来源记录及中文说明共 28 份附件。草稿中全部大小和摘要与待发清单一致时，才使用 [GitHub CLI](https://cli.github.com/manual/gh_release_edit) 标为预发行版。
+4. 重新查看公开附件及 `BUILDINFO.json`。中断后可对相同标签重跑，流程只补传缺项，已上传文件不会被覆盖。草稿中有未完成的附件时先人工核对失败项。制品过期、来源或运行代码变化时重新构建，不能复用旧摘要。
+
+列表出现延迟时，脚本会保留[创建草稿](https://docs.github.com/en/rest/releases/releases#create-a-release)返回的编号，分次等待并核对同一标签。等待合计 30 秒后仍未找到时会停止。在 Releases 页核实草稿、版本标签和提交后，重跑该次发布的失败作业即可。不要移动已发布的标签或重复创建同名草稿。
 
 [返回文档中心](../README.md)

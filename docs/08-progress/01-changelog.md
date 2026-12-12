@@ -1,6 +1,6 @@
 # 客户端变更与验证记录
 
-> **状态** — CURRENT · 本地构建与隔离验收<br>
+> **状态** — CURRENT · 本地与托管平台的分阶段验收记录<br>
 > **对应代码** — [Windows 工具](../../tools/lumapier-windows/README.md)、[构建脚本](../../tools/lumapier-windows/build.ps1)、[工作流](../../.github/workflows/lumapier-windows.yml)<br>
 > **维护提示** — 新增可见功能、变更验证范围或正式发布后，追加对应日期记录。<br>
 > **最后验证** — 2026-12-13
@@ -31,7 +31,7 @@
 
 ## 四、首版待验证项
 
-Windows 客户端尚需独立验证被控注册、两端远程会话、文件传输和中继回退。其他平台制品待构建。当前 ZIP 为本地验收产物，未发布 GitHub Release。请参阅[运行范围](../11-hosts/01-windows/01-overview.md)和[接口联调结果](../10-developer-api/01-client.md)。
+首版仅提供本地 ZIP，当时尚未构建其他平台。Windows 客户端尚需独立验证被控注册、两端远程会话、文件传输和中继回退。请参阅[运行范围](../11-hosts/01-windows/01-overview.md)和[接口联调结果](../10-developer-api/01-client.md)。
 
 ## 五、2026-12-13 多平台源码构建
 
@@ -44,4 +44,14 @@ Windows 客户端尚需独立验证被控注册、两端远程会话、文件传
 - `Tests.cs` 覆盖 URL、端口和不合适的明文入口。Windows 本地共 41 项检查通过，解压包再次校验 104 个运行文件，完整 ZIP 为 107 项。没有改动 Rust、Flutter、FFI 或原版设置。
 - `lumapier-windows.yml` 仍对 PR 做离线测试。主分支与手动构建额外打包并复查，上传可单独分发的 ZIP 及摘要。参见 [Windows 构建说明](../06-build/01-windows.md)。
 
-[返回文档中心](../README.md)
+## 七、2026-12-13 诊断、跨平台验收与预发行版
+
+[新版启动器构建](https://github.com/xjfyt/lumapier/actions/runs/49013166548)完成 48 项检查。可在检测后预览、复制或另存故障分类与耗时。切换目标后旧检测结果失效。独立回读 107 个文件并验证了原版运行程序的发布者签名。分发包自带六章中文使用说明。
+
+在 Windows 上对同一个分发包执行 8 种本机 HTTP 响应测试，覆盖正常、数据库不可用、503、302、非 JSON、状态冲突、超大响应和超时。结果均符合预期，报告未带出测试地址或原始响应内容。服务端升级后，管理台分发的基础包与本机 ZIP 摘要一致。
+
+[同轮构建](https://github.com/xjfyt/lumapier/actions/runs/49011212867)的 18 个作业全部通过。Windows、Linux、macOS 各两种架构，Android 三种架构和通用包，以及 iOS 未签名包共 11 个目标。[独立验收](https://github.com/xjfyt/lumapier/actions/runs/49020380945)核对 15 组归档及 23 个文件的摘要。版本页附件另含光渡启动器及其校验文件、中文说明、来源记录和总清单。
+
+桌面双架构检查了版本和可见窗口。Android x64 完成模拟器安装与卸载，iOS 只检查应用结构和平台标记。在隔离的 Linux x64 桌面登记一台设备，断网、重连后记录仍唯一。实际下发与撤销壁纸选项，核对客户端配置和后台状态。该项没有验证远控会话内的画面变化。
+
+[预发行版说明](03-beta9.md) · [验证矩阵](../06-build/02-source.md) · [已有路径及变更原因](02-regression.md) · [返回文档中心](../README.md)

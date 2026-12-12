@@ -6,7 +6,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $docs = Join-Path $root 'docs'
 $index = Get-Content -LiteralPath (Join-Path $docs 'README.md') -Raw -Encoding utf8
-$files = @('README.md', 'AGENTS.md', 'docs/README.md', 'docs/README-ZH.md', 'docs/00-doc-rules.md', 'tools/lumapier-windows/README.md')
+$template = '.github/pull_request_template.md'
+$files = @('README.md', 'AGENTS.md', $template, 'docs/README.md', 'docs/README-ZH.md', 'docs/00-doc-rules.md', 'tools/lumapier-windows/README.md')
 $files += 'docs/assets/README.md'
 $files += 'docs/CONTRIBUTING-ZH.md', 'docs/CODE_OF_CONDUCT-ZH.md', 'docs/SECURITY.md'
 foreach ($directory in Get-ChildItem -LiteralPath $docs -Directory -Filter '??-*') {
@@ -35,13 +36,14 @@ foreach ($name in $files) {
         $links++
     }
     if ($Mode -ne 'docs:check:strict') { continue }
-    if ([regex]::Matches($text, '(?m)^# ').Count -ne 1) { $issues.Add("[$name] Expected one title") }
-    if ($name -eq 'AGENTS.md') { continue }
-    if ($text -notmatch '(?m)^# .*?[\u4e00-\u9fff]') { $issues.Add("[$name] Expected a Chinese title") }
+    if ($name -ne $template) {
+        if ([regex]::Matches($text, '(?m)^# ').Count -ne 1) { $issues.Add("[$name] Expected one title") }
+        if ($text -notmatch '(?m)^# .*?[\u4e00-\u9fff]') { $issues.Add("[$name] Expected a Chinese title") }
+    }
     if ($name.StartsWith('docs/') -and $name -ne 'docs/README.md' -and !$index.Contains('](' + $name.Substring(5) + ')')) {
         $issues.Add("[$name] Missing from docs/README.md")
     }
-    if ($name -ne 'README.md') {
+    if ($name -notin 'README.md', $template) {
         foreach ($field in '状态', '维护提示', '最后验证') {
             if (!$text.Contains("> **$field**")) { $issues.Add("[$name] Missing $field") }
         }

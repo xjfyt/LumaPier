@@ -1,6 +1,11 @@
 # 光渡 LumaPier 客户端开发约定
 
-## 光渡仓库
+> **状态** — CURRENT · 光渡客户端开发约定与 RustDesk 上游工程规则中文译文<br>
+> **对应代码** — [光渡 Windows 接入工具](tools/lumapier-windows/README.md)、[RustDesk 源码基线的开发约定](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/AGENTS.md)<br>
+> **维护提示** — 调整光渡开发流程或更新 RustDesk 基线时核对适用范围和上游原文。<br>
+> **最后验证** — 2026-12-13
+
+## 一、光渡仓库
 
 - 默认在主分支 `master` 工作。先检查分支和未提交改动，保留其他人的工作。按事项用中文提交，正文注明原因、事项、关联、改动、验证和实际共同作者。
 - 从[文档中心](docs/README.md)和[文档约定](docs/00-doc-rules.md)进入。配置、入口、版本、兼容行为或验证状态有变化时，在同一事项更新对应说明。
@@ -11,121 +16,112 @@
 
 以下保留 RustDesk 的工程约定。修改已有代码时检查每条变化路径，在交付说明中列出回归范围与必要性。
 
-## Project Layout
+## 二、项目结构
 
-### Directory Structure
-* `src/` Rust app
-* `src/server/` audio / clipboard / input / video / network
-* `src/platform/` platform-specific code
-* `src/ui/` legacy Sciter UI (deprecated)
-* `flutter/` current UI
-* `libs/hbb_common/` shared with the server: rendezvous proto, sockets, `Config` core
-* `libs/base/` (crate `base`) client-only: option keys, message proto, file transfer, platform code
-* `libs/scrap/` screen capture
-* `libs/enigo/` input control
-* `libs/clipboard/` clipboard
-* `libs/base/src/config/keys.rs` the single import path for all options
+### 1、目录结构
 
-### Key Components
-- **Remote Desktop Protocol**: Custom protocol implemented in `src/rendezvous_mediator.rs` for communicating with rustdesk-server
-- **Screen Capture**: Platform-specific screen capture in `libs/scrap/`
-- **Input Handling**: Cross-platform input simulation in `libs/enigo/`
-- **Audio/Video Services**: Real-time audio/video streaming in `src/server/`
-- **File Transfer**: Secure file transfer implementation in `libs/base/src/fs.rs`
+* `src/` 为 Rust 应用。
+* `src/server/` 处理音频、剪贴板、输入、视频和网络。
+* `src/platform/` 存放平台专用代码。
+* `src/ui/` 为已弃用的 Sciter 旧界面。
+* `flutter/` 为当前界面。
+* `libs/hbb_common/` 与服务端共用，包含会合协议（rendezvous proto）、套接字和 `Config` 核心实现。
+* `libs/base/` 对应 `base` crate，仅供客户端使用，包含选项键、消息协议（message proto）、文件传输和平台代码。
+* `libs/scrap/` 负责屏幕采集。
+* `libs/enigo/` 负责输入控制。
+* `libs/clipboard/` 负责剪贴板。
+* `libs/base/src/config/keys.rs` 是所有选项的唯一导入路径。
 
-`hbb_common` is a git submodule shared with the server, so changing it costs a
-round-trip. Put client-only code in `libs/base` instead; it is a normal
-workspace member. `base::config::keys` re-exports the handful of keys
-`hbb_common` still reads, so callers get the whole set from that one path.
+### 2、关键组件
 
-### UI Architecture
-- **Legacy UI**: Sciter-based (deprecated) - files in `src/ui/`
-- **Modern UI**: Flutter-based - files in `flutter/`
-  - Desktop: `flutter/lib/desktop/`
-  - Mobile: `flutter/lib/mobile/`
-  - Shared: `flutter/lib/common/` and `flutter/lib/models/`
+- **远程桌面协议**　`src/rendezvous_mediator.rs` 实现用于与 rustdesk-server 通信的自定义协议。
+- **屏幕采集**　`libs/scrap/` 实现各平台的屏幕采集。
+- **输入处理**　`libs/enigo/` 实现跨平台输入模拟。
+- **音视频服务**　`src/server/` 实现实时音视频流传输。
+- **文件传输**　`libs/base/src/fs.rs` 实现安全的文件传输。
 
-## Rust Rules
+`hbb_common` 是与服务端共享的 Git 子模块，改动需要额外一轮子模块更新。仅供客户端使用的代码放入 `libs/base`，它是普通工作区成员。`base::config::keys` 重新导出 `hbb_common` 仍在读取的少量选项键，调用方从这一处即可取得全部选项键。
 
-* Avoid `unwrap()` / `expect()` in production code.
-* Exceptions:
+### 3、界面架构
 
-  * tests;
-  * lock acquisition where failure means poisoning, not normal control flow.
-* Otherwise prefer `Result` + `?` or explicit handling.
-* Do not ignore errors silently.
-* Avoid unnecessary `.clone()`.
-* Prefer borrowing when practical.
-* Do not add dependencies unless needed.
-* Keep code simple and idiomatic.
+- **旧版界面**　基于 Sciter，已弃用，文件位于 `src/ui/`。
+- **现行界面**　基于 Flutter，文件位于 `flutter/`。
+  - 桌面端位于 `flutter/lib/desktop/`。
+  - 移动端位于 `flutter/lib/mobile/`。
+  - 共用代码位于 `flutter/lib/common/` 和 `flutter/lib/models/`。
 
-### Logging
+## 三、Rust 编码规则
 
-* `debug` and above are written to the log file. A log call that can fire
-  repeatedly (per packet, frame, input event, or loop iteration, or at a rate a
-  peer controls) must not use `debug` or higher unthrottled.
-* For such a site, pick one:
+* 生产代码避免使用 `unwrap()` 和 `expect()`。
+* 以下两种情况例外。
+  * 测试。
+  * 获取锁失败意味着锁已中毒，且该失败不属于正常控制流程。
+* 其他情况优先使用 `Result` 配合 `?`，或显式处理错误。
+* 不得静默忽略错误。
+* 避免不必要的 `.clone()`。
+* 可行时优先借用。
+* 仅在确有需要时添加依赖。
+* 保持代码简洁，遵循 Rust 惯用写法。
 
-  * `log::trace!` when the event is expected and the line only helps while
-    actively debugging;
-  * `hbb_common::throttled_log!(interval, level, ...)` when it signals a fault
-    that should still show up in a user's log. It keeps one line per interval
-    with a count of the rest. Use `hbb_common::log_throttle::LogThrottle`
-    directly only when the decision drives more than one log call.
+### 1、日志
 
-## Tokio Rules
+* `debug` 及更高级别的日志会写入文件。对于可能反复触发的日志调用，未经限频不得使用 `debug` 或更高级别。这包括每个数据包、每帧、每次输入事件、每次循环迭代都可能触发的日志，以及触发频率由对端控制的日志。
+* 在这类调用处，从以下两种方式中选择一种。
+  * 事件符合预期且日志仅在主动调试时有用，使用 `log::trace!`。
+  * 事件表明发生了故障，且用户日志中仍应留下记录，使用 `hbb_common::throttled_log!(interval, level, ...)`。每个时间间隔保留一条日志并统计其余次数。仅当一次限频判断控制多处日志调用时，才直接使用 `hbb_common::log_throttle::LogThrottle`。
 
-* Assume a Tokio runtime already exists.
-* Never create nested runtimes.
-* Never call `Runtime::block_on()` inside Tokio / async code.
-* Do not hide runtime creation inside helpers or libraries.
-* Do not hold locks across `.await`.
-* Prefer `.await`, `tokio::spawn`, channels.
-* Use `spawn_blocking` or dedicated threads for blocking work.
-* Do not use `std::thread::sleep()` in async code.
+## 四、Tokio 运行时规则
 
-## Flutter Rust Bridge
+* 假定已有 Tokio 运行时。
+* 严禁创建嵌套运行时。
+* 严禁在 Tokio 或异步代码中调用 `Runtime::block_on()`。
+* 不得在辅助函数或库中隐式创建运行时。
+* 不得跨 `.await` 持有锁。
+* 优先使用 `.await`、`tokio::spawn` 和通道。
+* 阻塞工作使用 `spawn_blocking` 或专用线程。
+* 异步代码不得使用 `std::thread::sleep()`。
 
-* Do **not** run `flutter_rust_bridge_codegen` — it requires a specific pinned version that is not easy to set up locally.
-* When adding new FFI functions in `src/flutter_ffi.rs`, hand-write the corresponding Dart wrappers instead of regenerating.
-* Web bridge (committed): edit `flutter/lib/web/bridge.dart` directly. Follow the existing patterns there for `SyncReturn<T>` / `Future<T>` and the `dart:js` glue.
-* Native bridge (`flutter/lib/generated_bridge.dart`, `src/bridge_generated.rs`, `src/bridge_generated.io.rs`): these are gitignored and regenerated by the project's CI codegen. Manually editing them locally is fine for development testing, but those edits do not persist into commits.
+## 五、Flutter Rust Bridge 桥接规则
 
-## Android JNI
+* **不要运行** `flutter_rust_bridge_codegen`。它依赖指定的固定版本，本地配置困难。
+* 在 `src/flutter_ffi.rs` 新增 FFI 函数时，手写对应的 Dart 封装，不重新生成桥接代码。
+* Web 桥接文件已纳入版本控制。直接编辑 `flutter/lib/web/bridge.dart`，沿用文件中 `SyncReturn<T>`、`Future<T>` 和 `dart:js` 的接入方式。
+* 原生桥接文件 `flutter/lib/generated_bridge.dart`、`src/bridge_generated.rs` 和 `src/bridge_generated.io.rs` 由 Git 忽略，在项目 CI 中重新生成。可以在本地为开发测试手动编辑，改动不会保留在提交中。
 
-* Custom clients move the Kotlin classes out of `com.carriez.flutter_hbb` into their own package; only the `ffi` package keeps its name. A `Java_com_carriez_flutter_1hbb_*` export therefore does not link there and the app crashes with `UnsatisfiedLinkError`.
-* Declare every `external fun` in `ffi.FFI` (`flutter/android/app/src/main/kotlin/ffi.kt`) and export it from Rust as `Java_ffi_FFI_*`. A class elsewhere that needs one calls it through `FFI`.
-* From Rust, reach app classes only through objects Kotlin passed in (`call_method` on a `GlobalRef`), never by a class name such as `find_class("com/carriez/...")`. Mark each Kotlin method Rust calls this way `@Keep`, or R8 renames it in release builds and the call fails with `NoSuchMethodError`.
+## 六、Android JNI 接口
 
-## Web (Flutter Web) Architecture
+* 定制客户端会将 Kotlin 类从 `com.carriez.flutter_hbb` 移到自己的包中，只有 `ffi` 包保留原名。因此，导出 `Java_com_carriez_flutter_1hbb_*` 符号会导致链接失败，应用因 `UnsatisfiedLinkError` 崩溃。
+* 所有 `external fun` 必须在 `ffi.FFI`（`flutter/android/app/src/main/kotlin/ffi.kt`）中声明，由 Rust 以 `Java_ffi_FFI_*` 导出。其他类需要这些函数时，通过 `FFI` 调用。
+* Rust 只能通过 Kotlin 传入的对象访问应用类，即用 `call_method` 调用 `GlobalRef` 所引用对象的方法。严禁通过类名查找，例如 `find_class("com/carriez/...")`。Rust 以此方式调用的每个 Kotlin 方法都要标记 `@Keep`，否则 R8 在发布构建时会重命名方法，调用时出现 `NoSuchMethodError`。
 
-Flutter Web in this repo is **not** "Dart compiled to JS via Flutter alone". The runtime is split:
+## 七、Flutter Web 运行架构
 
-* **Native targets (Win/Mac/Linux/Android/iOS)**: Rust drives sessions via `flutter_rust_bridge`; Dart only renders UI.
-* **Web target**: Rust does **not** run. There is a separate hand-written TypeScript / JavaScript client at `flutter/web/js/` (gitignored — not present in this repo, lives in the maintainer's local tree). It owns connection, codec, keyboard, clipboard, etc. — basically a JS port of the Rust client. The Dart UI talks to it through `flutter/lib/web/bridge.dart`, which uses `dart:js` to call JS-side functions and to register Dart-side callbacks on `window.*`.
+本仓的 Flutter Web 除了由 Flutter 将 Dart 编译成 JS，还有独立的会话运行逻辑。不同平台分工如下。
 
-Implications when adding any session-runtime feature (keyboard, clipboard, audio, …):
+* **原生目标（Windows、macOS、Linux、Android、iOS）**　Rust 通过 `flutter_rust_bridge` 驱动会话，Dart 只渲染界面。
+* **Web 目标**　浏览器中**不运行 Rust**。`flutter/web/js/` 下有独立手写的 TypeScript 和 JavaScript 客户端。该目录由 Git 忽略，仅在维护者的本地工作树中，本仓不含这些文件。它负责连接、编解码、键盘、剪贴板等，基本上是 Rust 客户端的 JS 移植版。Dart 界面通过 `flutter/lib/web/bridge.dart` 与之通信。该文件使用 `dart:js` 调用 JS 函数，并在 `window.*` 上注册 Dart 回调。
 
-* The Rust implementation in `src/` is for **native only**. Don't try to compile it to wasm.
-* The matching Web-side logic must be written in TS/JS under `flutter/web/js/src/`. It's a translation of the Rust logic, usually simpler — Web is single-window, so any per-session-id plumbing in Rust collapses to a single global on Web.
-* `flutter/lib/web/bridge.dart` is the only place where Dart sees JS. Other Dart code stays platform-agnostic and goes through `bind`. Don't sprinkle `if (isWeb)` runtime branches in shared Dart files to call Web-specific logic — put the platform divergence in the bridge.
-* For JS → Dart events (e.g., a Web matcher firing), the convention is: Dart sets `js.context['onFooBar'] = (...) {...}` once at startup (typically in `mainInit`); the JS side calls `window.onFooBar(...)`. See `onLoadAbFinished`, `onLoadGroupFinished` for reference.
-* The maintainer cannot easily run `flutter_rust_bridge_codegen`, so when a new FFI function lands in `src/flutter_ffi.rs`:
-  1. add the Web counterpart to `flutter/lib/web/bridge.dart` by hand;
-  2. note that on the Web target it may need to be a no-op or a JS bridge call rather than a real Rust invocation.
+新增键盘、剪贴板、音频等任何会话运行功能时，遵循以下规则。
 
-## Editing Hygiene
+* `src/` 中的 Rust 实现**仅供原生目标使用**，不要尝试将其编译为 wasm。
+* Web 端对应逻辑必须在 `flutter/web/js/src/` 中用 TS 或 JS 实现。移植 Rust 逻辑时通常可以简化。Web 只使用一个窗口，Rust 中按会话 ID 分别处理的逻辑在 Web 端可合并为一个全局变量。
+* `flutter/lib/web/bridge.dart` 是 Dart 接触 JS 的唯一位置。其他 Dart 代码保持平台无关，通过 `bind` 调用。不要在共享 Dart 文件中散布 `if (isWeb)` 运行时分支来调用 Web 专用逻辑。平台差异放在桥接层。
+* 对于 JS 向 Dart 发送的事件，例如 Web 匹配器触发事件，约定由 Dart 在启动时设置一次 `js.context['onFooBar'] = (...) {...}`，通常放在 `mainInit` 中。JS 端调用 `window.onFooBar(...)`。参见 `onLoadAbFinished` 和 `onLoadGroupFinished`。
+* 维护者难以直接运行 `flutter_rust_bridge_codegen`。在 `src/flutter_ffi.rs` 新增 FFI 函数时，按以下两步处理。
+  1. 在 `flutter/lib/web/bridge.dart` 手写对应的 Web 实现。
+  2. Web 目标可能只需空操作或通过桥接层调用 JS，无需实际调用 Rust。
 
-* Change only what is required.
-* Prefer the smallest valid diff.
-* Do not refactor unrelated code.
-* Do not make formatting-only changes.
-* Keep naming/style consistent with nearby code.
+## 八、修改代码的约定
 
-### Imports
+* 只改必需的内容。
+* 优先采用最小有效改动。
+* 不重构无关代码。
+* 不做纯格式改动。
+* 命名和风格与附近代码保持一致。
 
-* One `use` per crate. Everything a file takes from the same crate goes in a
-  single braced block, not one statement per item:
+### 1、导入
+
+* 每个 crate 用一条 `use`。同一文件从同一个 crate 导入的所有内容都放进同一对花括号，避免逐项写导入语句。
 
   ```rust
   // no
@@ -136,9 +132,7 @@ Implications when adding any session-runtime feature (keyboard, clipboard, audio
   use base::{fs, message_proto::*};
   ```
 
-* The only reason to split is a `#[cfg(...)]` that does not apply to the whole
-  block -- an attribute binds to one item, so a differently-gated import has to
-  stand on its own. A `pub use` re-export likewise cannot join a plain `use`.
+* 只有 `#[cfg(...)]` 不适用于整块导入时才拆分。属性只能绑定一个条目，条件不同的导入必须单独写。`pub use` 重新导出也不能与普通 `use` 合并。
 
   ```rust
   #[cfg(not(feature = "flutter"))]
@@ -146,114 +140,112 @@ Implications when adding any session-runtime feature (keyboard, clipboard, audio
   use base::message_proto::*;
   ```
 
-* When splitting an existing `use` because some of its items moved to another
-  crate, fold each side into that crate's existing block rather than leaving a
-  second statement behind.
+* 如果已有 `use` 中的部分条目迁移到了另一个 crate，拆分时将两边的条目各自合并到相应 crate 已有的导入块中，不留下第二条导入语句。
 
-### Comments
+### 2、注释
 
-* Avoid comments unless they explain a non-obvious reason, constraint, or workaround.
-* Never restate what the code does; prefer clearer code instead.
-* If the code is self-explanatory, add no comment.
+* 仅在需要解释不明显的原因、约束或变通方案时添加注释。
+* 不要用注释复述代码做了什么。优先把代码写得更清楚。
+* 代码本身已经足够清楚时，不添加注释。
 
-### Be minimally invasive
+### 3、尽量减少对现有代码的改动
 
-* Prefer purely additive changes: layer new (`#[cfg]`-gated) blocks or new functions around existing code instead of restructuring it. The ideal diff for a fix adds lines and modifies/deletes none.
-* Do not extract or reshape existing code just to enable your new code; look for a mechanism that leaves existing lines untouched (e.g. hide/show an existing object instead of refactoring its construction into a helper for rebuilding).
-* Accept a little duplication over a restructure. A new function that repeats a few lines of an existing one is a better diff than reshaping the original so both can share it.
-* Put new logic in self-contained functions in the module it belongs to (platform-specific logic in `src/platform/`, with `use` inside the function body to avoid churning shared import blocks). Call sites in shared files (`src/tray.rs`, `src/core_main.rs`, `src/server/connection.rs`, …) should be thin one-line hooks.
+* 优先只做增量修改，在现有代码周围添加由 `#[cfg]` 控制的新代码块或新函数，避免改变原有结构。理想的修复只增加行，不修改或删除已有行。
+* 不要仅为接入新逻辑就提取或改写现有代码。寻找能够保留原有代码行的办法。例如，直接隐藏或显示现有对象，避免为了重建对象而把构造过程抽成辅助函数。
+* 为避免重构，可以接受少量重复。新函数可以重复已有函数中的几行代码，无需为了复用这几行而改变原函数的结构。
+* 新逻辑写成独立函数，放在所属模块中。平台专用逻辑放在 `src/platform/`，将 `use` 写在函数体内，避免反复改动共享导入块。共享文件（如 `src/tray.rs`、`src/core_main.rs`、`src/server/connection.rs`）中的调用点应只用一行代码接入。
 
-### Scope check before touching shared code
+### 4、修改共享代码前检查范围
 
-* Before changing a shared trait, a shared struct, or the signature of a widely used function, check whether the bug or feature is specific to one path. If it is, keep the change inside that path unless that is impossible, and say in the PR why it was.
-* If an unrelated caller needs `Default::default()`, `None`, or another placeholder solely to satisfy a signature you changed, the diff is too broad: stop and redesign.
-* The expected shape of a fix is a new function in the feature's own module, plus at most a new field or a thin hook in the shared code it needs. Feature-specific state belongs beside the feature's existing state, not in a new abstraction every caller has to learn.
+* 修改共享 trait、共享结构体或广泛使用的函数签名前，先检查问题或功能是否只涉及一条路径。如果是，除非确实无法做到，否则将改动限制在该路径内。确实无法限定时，在 PR 中说明原因。
+* 如果无关调用方仅为适应改后的签名就需要传入 `Default::default()`、`None` 或其他占位值，说明范围过大。停止修改，重新设计。
+* 通常应在功能自己的模块内增加一个函数，所需共享代码最多增加一个字段或一处简单调用。功能专用状态与该功能已有状态放在一起，避免引入所有调用方都得学习的新抽象。
 
-### Mandatory regression-surface check
+### 5、必须检查回归范围
 
-Before considering any implementation complete, perform a minimization pass over the final diff.
+在认定任何实现完成之前，逐项检查最终差异，尽量缩小修改范围。
 
-* Inspect every modified existing file and every modified existing code path. Each must be strictly necessary for the requested change. Revert changes that are merely cleanup, refactoring, consistency improvements, or fixes for pre-existing issues.
-* For new features, preserve the existing implementation path when the feature is disabled or unsupported whenever practical. `feature off` should run the old code, not a rewritten equivalent.
-* Do not route existing behavior through a new abstraction merely to share code with the new feature. Prefer a parallel new function or a small amount of duplication over changing a proven existing path.
-* Keep new implementation logic in new or feature-specific modules. Changes to shared/core files should normally be thin hooks, capability checks, or protocol plumbing.
-* Do not fix unrelated pre-existing bugs in the same PR. Put them in a separate change unless they directly block correctness or security of the requested work.
-* For submodule bumps, inspect the exact commit range and ensure unrelated changes are not being pulled into the parent PR.
-* Before finalizing, explicitly report the regression surface: list the existing files and existing runtime paths whose behavior changed, and explain why each change is unavoidable.
-* During review, treat an unnecessarily modified legacy path as a review finding even if tests pass and the rewritten behavior appears equivalent.
+* 核查每个改过的既有文件和每条改过的既有代码路径。每处变化都必须是本次需求所必需的。撤回仅为清理、重构、统一风格或修复原有问题而做的改动。
+* 加入新功能时，只要可行，就在功能关闭或不受支持时保留现有实现路径。`feature off` 应运行原代码，避免以等效重写替代。
+* 不要仅为了与新功能共享代码就让原有行为经过新抽象。优先并列新增函数或保留少量重复，避免改变已验证的路径。
+* 新实现放在新模块或功能专用模块中。共享文件和核心文件通常只加简单调用、能力检查或协议衔接代码。
+* 同一 PR 不修复无关的既有问题。除非这些问题直接妨碍本次需求的正确性或安全性，否则另行修改。
+* 更新子模块时，检查确切的提交范围，确保父仓库的 PR 没有引入无关改动。
+* 完成前明确报告回归范围。列出行为发生变化的既有文件和既有运行路径，逐项说明为什么必须改动。
+* 审查时，即使测试通过、重写后的行为看起来相同，也要把不必要的旧路径改动列为审查问题。
 
-### Corner cases raised in review
+### 6、审查中提出的边界情况
 
-A refactor added to cover a corner case rarely converges. Each new counter, timestamp, cache or eviction/expiry rule interacts with state that existing code relies on, and the next review round finds the problems it introduced.
+为处理一种边界情况而进行的重构往往难以收尾。每个新增计数器、时间戳、缓存、淘汰规则或过期规则都会影响现有代码所依赖的状态，新问题常在下一轮审查中才被发现。
 
-* A corner case is still worth fixing when the fix is easy and low-risk: a local change of a few lines that adds no state and changes no existing lookup, such as moving a check or refusing bad input earlier.
-* When the only fix needs new state, a new lifecycle rule or a restructure, and the code already fails cleanly there or behaves as master does, document it as a known limit in the PR instead. Anything beyond the easy fix needs the maintainer's explicit go-ahead first.
-* Before adding state that reorders, expires or reuses existing data, list every lookup that reads that data and check each one still holds.
-* Prefer a clean failure, where the operation reports an error, over machinery that tries to make a rare case succeed.
-* A severity label from any reviewer (P1, Critical, Major) is not a triage result. Apply the next rule by consequence, not by label.
-* A corner case whose fix needs new state is fixed only when it crashes, loses data, weakens security, or a user has reported it. A rare cosmetic or layout glitch (e.g. rotation during an active drag, a feature that is off by default) is a known limit: reply once, list it under "Known limits" in the PR body, and leave the code alone.
-* When a finding is about behavior an earlier commit of this same PR introduced, fix it by removing or simplifying that commit, not by adding a layer on top.
-* Judge growth across all rounds, not per round. If review follow-ups have grown the non-test diff by more than half of the first fix, or added a new kind of state (handles into another component, cross-component references, deferred / post-frame callbacks, timers, caches, flags), stop and ask the maintainer before pushing.
-* When keeping the user's preferred state is hard in a rare case, fall back to a deterministic default computed from the current inputs. Do not coordinate mutable state across components or frames to preserve the preference.
+* 简单且风险低的边界情况仍值得修复。可以局部改几行，既不增加状态，也不改变现有查找逻辑，例如调整检查位置或更早拒绝无效输入。
+* 如果唯一的修复办法需要新增状态、引入生命周期规则或重构，而现有代码在该情形下已能明确报错退出，或表现与 master 一致，就在 PR 中记为已知限制。超出简单修复范围的工作必须先取得维护者明确同意。
+* 新增状态若会让已有数据改变顺序、过期或被复用，先列出读取这些数据的所有查找操作，逐一检查原有逻辑是否仍然成立。
+* 优先让操作明确报错并结束，避免为极少见的成功情形引入复杂机制。
+* 任何审查者给出的严重性标签（P1、Critical、Major）都不能直接决定处理方式。按实际后果应用下一条规则。
+* 如果修复边界情况需要新增状态，只有在该情况导致崩溃、数据丢失、安全性下降或已有用户报告时才修复。罕见的外观或布局问题，例如拖动过程中旋转屏幕、默认关闭的功能中出现的显示瑕疵，记为已知限制。回复一次，在 PR 正文的「已知限制」（Known limits）中列出，保持代码不变。
+* 如果审查问题涉及本 PR 较早提交引入的行为，删除或简化该提交来修复，不在上面再加一层逻辑。
+* 合并计算历次审查后的改动量。如果后续修改累计增加的非测试代码改动量超过最初修复规模的一半，或引入了新的状态类型，如其他组件的句柄、跨组件引用、延迟回调、帧后回调、计时器、缓存、标志位，停止修改，推送前先询问维护者。
+* 罕见情况下难以保留用户偏好状态时，回退到根据当前输入确定性计算的默认值。不要为保留偏好而在不同组件或不同帧之间协调可变状态。
 
-## Tests
+## 九、测试
 
-* A fix gets regression tests for the reported behavior only: they fail on master and pass with the fix. One to three tests is normal.
-* Assert what the user sees or what the API returns. Do not test private state, the order an algorithm runs its steps in, or each corner case raised in review.
-* Do not add test infrastructure (browser runners, golden/screenshot harnesses, new mock layers, test-only hooks in production code) for a bug fix unless the maintainer asks.
-* If the test diff is more than twice the fix, cut it back to the tests that pin the reported behavior. A state that needs long setup to reach is usually too rare to fix.
-* When the number of tests needed to describe the behavior keeps growing, the implementation is too complex: simplify it instead of adding tests.
-* Dart tests go in `flutter/test/*_test.dart`, nowhere else: CI runs `flutter test` over that directory and nothing outside it. It runs on the VM, so a `@TestOn('browser')` suite runs in no CI job.
-* Rust unit tests go in a `#[cfg(test)]` module beside the code. CI runs `cargo test --workspace` with the default features on x86_64 Linux, `cargo test --lib` on the root package with the release feature set on macOS and Windows plus `-p clipboard` there, and on x86_64 Linux also the root package with `drm,drm-wake`, `scrap` with `drm` and `clipboard` with `unix-file-copy-paste`. On macOS and Windows, a platform-gated test in another workspace crate runs only if that platform's job names the crate with `-p`. Gate a test module on a feature or `target_os` only when the code under test is gated; a pure helper that only a gated path calls gets `#[cfg(any(feature = "...", test))]`, so its tests run everywhere.
-* A test behind a feature that no CI build enables needs a `cargo test` line that names it in a CI workflow, such as the Linux one in `.github/workflows/ci.yml`.
-* Web core tests are `flutter/web/js/src/*.test.ts`, run by jest in that repository's own CI.
+* 修复问题时，只为报告中的行为编写回归测试。测试应在 master 上失败，应用修复后通过。通常写一至三项。
+* 断言用户看到的结果或 API 返回值。不测试私有状态、算法执行各步骤的顺序或审查中提出的每一种边界情况。
+* 除非维护者要求，否则修复问题时不增加测试基础设施，包括浏览器运行器、基准图或截图测试框架、新的模拟层、生产代码中仅供测试使用的钩子。
+* 如果测试改动量超过修复本身的两倍，精简到只保留能验证所报告行为的测试。需要很长准备过程才能进入的状态通常过于罕见，不值得修复。
+* 如果描述行为所需的测试数量持续增加，说明实现过于复杂。应简化实现，停止追加测试。
+* Dart 测试只能放在 `flutter/test/*_test.dart`。CI 只对该目录运行 `flutter test`，不会执行目录外的测试。它在虚拟机上运行，因此所有 CI 作业都会跳过 `@TestOn('browser')` 测试套件。
+* Rust 单元测试放在被测代码旁的 `#[cfg(test)]` 模块中。CI 在 x86_64 Linux 上以默认特性运行 `cargo test --workspace`。在 macOS 和 Windows 上，使用发布版本的特性集对根包运行 `cargo test --lib`，并用 `-p clipboard` 指定剪贴板包进行测试。在 x86_64 Linux 上，另测启用 `drm,drm-wake` 的根包、`scrap` 的 `drm` 特性和 `clipboard` 的 `unix-file-copy-paste` 特性。在 macOS 和 Windows 上，工作区其他 crate 中有平台条件的测试，只有对应平台的作业用 `-p` 指定该 crate 才会运行。仅当被测代码本身受条件控制时，才用特性或 `target_os` 限制测试模块。仅由受条件控制的路径调用的纯辅助函数应标记 `#[cfg(any(feature = "...", test))]`，以便其测试在所有环境运行。
+* 如果某项测试受特性控制，而该特性在所有 CI 构建中都未启用，必须在 CI 工作流中增加一条指明该特性的 `cargo test` 命令，例如 `.github/workflows/ci.yml` 中的 Linux 工作流。
+* Web 核心测试放在 `flutter/web/js/src/*.test.ts`，由该仓库自身的 CI 使用 jest 运行。
 
-## End-to-end tests on a platform you do not have
+## 十、缺少本地目标平台时的端到端测试
 
-* A missing local Windows, macOS or Linux machine is no reason to skip an end-to-end test or to hand it back to the author: run it on a GitHub-hosted runner (`windows-2022`, `windows-11-arm`, `macos-latest`, `ubuntu-24.04`).
-* Start the workflow with a `push` to a throwaway branch (`workflow_dispatch` only sees workflows on the default branch), and delete the branch afterwards.
-* Test the PR's CI artifact, or a build made in the workflow, and record the commit, runner image and result in the PR.
-* Peers need no rendezvous server: before the first start, write `password` in `RustDesk.toml` and `direct-server = 'Y'`, `custom-rendezvous-server = '127.0.0.1'` in `RustDesk2.toml`, then connect to `127.0.0.1:21118` with `--connect ... --password <pw>` or a small protocol client.
-* Script any step that waits for a person, such as UAC, and say so in the PR. On `windows-2022` the job is a full administrator and UAC asks nothing; for a standard or split-token user, create one with `New-LocalUser` and start the app with `CreateProcessWithLogonW`.
-* Logs and artifacts of this repository are public: use throwaway accounts and passwords, print no IDs or tokens, and encrypt anything you take out.
-* Put PR screenshots in a secret gist (`gh gist create` without `--public`, then push the PNGs with git, since it takes no binary files) and embed them by their `gist.githubusercontent.com/<user>/<id>/raw/<sha>/<file>` URL.
+* 本地缺少 Windows、macOS 或 Linux 机器时，不得跳过端到端测试或把测试交回作者。使用 GitHub 托管运行器（`windows-2022`、`windows-11-arm`、`macos-latest`、`ubuntu-24.04`）运行。
+* 向一次性分支执行 `push` 以启动工作流，结束后删除该分支。`workflow_dispatch` 只能看到默认分支上的工作流。
+* 测试 PR 的 CI 制品或在工作流内构建的版本，在 PR 中记录提交、运行器镜像和结果。
+* 两端无需会合服务器。首次启动前，将 `password` 写入 `RustDesk.toml`，将 `direct-server = 'Y'` 和 `custom-rendezvous-server = '127.0.0.1'` 写入 `RustDesk2.toml`。随后连接 `127.0.0.1:21118`，可以使用 `--connect ... --password <pw>` 或小型协议客户端。
+* 需要等待人工操作的步骤（如 UAC）要用脚本完成，并在 PR 中说明。在 `windows-2022` 上，作业以完整管理员权限运行，UAC 不会询问。要测试标准用户或使用拆分令牌的用户时，用 `New-LocalUser` 创建用户，并用 `CreateProcessWithLogonW` 启动应用。
+* 本仓日志和制品公开可见。使用一次性账户和密码，不打印任何 ID 或令牌，带出环境的所有内容都要加密。
+* PR 截图放在非公开的 Gist 中。使用 `gh gist create` 时不加 `--public`。由于该命令不接受二进制文件，随后用 Git 推送 PNG 文件。通过 `gist.githubusercontent.com/<user>/<id>/raw/<sha>/<file>` 地址嵌入截图。
 
-## Reviewing a PR
+## 十一、审查拉取请求
 
-* Review only what the diff introduces. Verify ownership with `gh pr diff` before reporting a finding — if the offending lines are untouched context, it is a pre-existing problem, not this PR's.
-* List pre-existing problems in a separate section at the end, or leave out the ones that are not fatal. Never mix them into the findings the author has to fix.
-* Before re-reviewing, read the author's reply comments. Do not re-raise items they declined on scope grounds.
-* State a finding's consequence exactly: distinguish "the value is lost" from "the shortcut is inert but the value still saves".
-* Do not report a rare corner case as blocking when fixing it needs new state; mark it as a known limit the author may leave unfixed.
-* Treat growth across review rounds as a finding: if the latest commits add more state than the original fix, say so instead of asking for more handling.
+* 只审查本次差异引入的改动。报告问题前，用 `gh pr diff` 核实改动归属。如果有问题的代码行只是未改动的上下文，就归为既有问题，不计入本 PR 的问题。
+* 既有问题在末尾单独列节，非致命问题也可省略。不得与作者必须修复的问题混列。
+* 复审前先看作者的回复。对作者已因超出范围而拒绝的事项，不再重复提出。
+* 准确说明问题的后果。区分「值丢失」和「快捷操作无效，但值仍能保存」。
+* 如果修复罕见的边界情况需要新增状态，不要将它列为阻断项，标为作者可以暂不修复的已知限制。
+* 把多轮审查中的改动增长也列为审查问题。如果最新提交增加的状态比最初的修复还多，应指出这一点，避免继续要求添加处理逻辑。
 
-## Localization (`src/lang/*.rs`)
+## 十二、本地化（`src/lang/*.rs`）
 
-Each file is a `HashMap<key, translation>`. Layout:
+每个文件都是一个 `HashMap<key, translation>`。文件分工如下。
 
-* `template.rs` is the master list of every key. **Never edit it** as part of translation work.
-* `en.rs` holds only the keys whose English display text differs from the key itself.
-* Every other file (`de.rs`, `fr.rs`, …) carries the full key set; an untranslated entry has an empty value: `("key", "")`.
-* `it.rs` is maintained by hand by its translator. Never fill or change its entries; when adding new keys, append them to it with `""` and leave the translation to the maintainer.
+* `template.rs` 是全部键的主清单。**翻译时严禁修改此文件**。
+* `en.rs` 仅收录英文显示文本与键本身不同的条目。
+* 其他文件（`de.rs`、`fr.rs` 等）均包含完整键集，未翻译条目留空，格式为 `("key", "")`。
+* `it.rs` 由意大利语译者手工维护。绝不填充或修改现有条目。新增键时在文件末尾追加，值填 `""`，留给维护者翻译。
 
-### Finding the English source for a key
+### 1、查找键的英文原文
 
-When filling an empty entry, determine the source English text with this rule:
+填充空条目时，按以下规则确定英文原文。
 
-* If `key` exists in `en.rs` **with a non-empty value**, that value is the source text (look it up in `en.rs`).
-* Otherwise the **key string itself is the source text** (the key is already plain English).
+* 如果 `key` 存在于 `en.rs` 中且**值非空**，以该值为原文，在 `en.rs` 中查取。
+* 其余情况以**键字符串本身为原文**，此时键已经是普通英文文本。
 
-Then translate that source into the file's target language (infer the language from the file's existing non-empty entries / filename).
+然后将原文译为该文件的目标语言。根据文件中已有的非空条目或文件名判断语种。
 
-### Translation hygiene
+### 2、翻译规范
 
-* Only fill empty values. Never change keys, and never touch existing non-empty translations.
-* Preserve placeholders (`{}`) and escape sequences (`\n`, `\"`) exactly as in the source.
-* Do not translate brand or technical tokens: `RustDesk`, `Socks5`, `TLS`, `UAC`, `Wayland`, `X11`, `TCP`, `UDP`, `2FA`, `RDP`, `D3D`, etc.
-* Copy URL values (e.g. `doc_*` keys) verbatim from `en.rs`.
+* 只填空值。绝不修改键或已有的非空译文。
+* 占位符（`{}`）和转义序列（`\n`、`\"`）必须与原文完全一致。
+* 不翻译品牌名和技术标识，如 `RustDesk`、`Socks5`、`TLS`、`UAC`、`Wayland`、`X11`、`TCP`、`UDP`、`2FA`、`RDP`、`D3D` 等。
+* URL 值（如 `doc_*` 键的值）从 `en.rs` 逐字复制。
 
-### Adding new keys (feature work)
+### 3、新增功能时添加键
 
-* New English-text keys use sentence case, not Title Case: `Use ID whitelisting`, **not** `Use ID Whitelisting`. Acronyms (ID, IP, 2FA…) stay uppercase. Legacy Title-Case keys (e.g. `Use IP Whitelisting`) stay as-is — do not rename them.
-* Since the key itself is the English display text, a sentence-case key usually needs **no** `en.rs` entry; add one only when the display text must differ from the key (e.g. `*_tip` keys).
-* Append each new key to `template.rs` (with `""`) and to every `src/lang/*.rs` file (translated, or `""` if unsure; always `""` for `it.rs`), at the end of the list.
+* 新增英文文本键采用句首大写形式，例如 `Use ID whitelisting`，**不要**写成 `Use ID Whitelisting`。缩略词（ID、IP、2FA 等）保持大写。已有的标题式大写键（如 `Use IP Whitelisting`）原样保留，不得改名。
+* 由于键本身就是英文显示文本，句首大写形式的键通常**无需**在 `en.rs` 中添加条目。仅当显示文本必须与键不同时才添加，例如 `*_tip` 键。
+* 每个新键都要追加到 `template.rs` 的清单末尾（值为 `""`），也要追加到每个 `src/lang/*.rs` 文件的清单末尾。填写译文，不确定时填 `""`。一律填写 `""` 的文件是 `it.rs`。
