@@ -30,8 +30,9 @@ ip link show lo >/dev/null
 echo 'Verified loopback-only emulator network namespace.'
 
 app=com.carriez.flutter_hbb
-device() { timeout 45 adb -s emulator-5554 "$@" 2>/dev/null; }
-adb start-server >/dev/null 2>&1
+# adb shell otherwise consumes the remaining commands of this here-document.
+device() { timeout 45 adb -s emulator-5554 "$@" </dev/null 2>/dev/null; }
+adb start-server </dev/null >/dev/null 2>&1
 "$ANDROID_HOME/emulator/emulator" -avd lumapier -port 5554 -accel on -gpu swiftshader \
     -no-window -no-snapshot -no-boot-anim -no-audio -camera-back none -camera-front none \
     >/dev/null 2>&1 &
@@ -49,7 +50,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo 'Waiting for a fresh Android boot.'
-timeout 180 adb -s emulator-5554 wait-for-device >/dev/null 2>&1
+timeout 180 adb -s emulator-5554 wait-for-device </dev/null >/dev/null 2>&1
 for _ in {1..90}; do
     if [[ "$(device shell getprop sys.boot_completed)" == 1 ]]; then break; fi
     kill -0 "$emulator"
@@ -102,4 +103,6 @@ packages=$(device shell pm list packages "$app")
 test -z "$packages"
 installed=false
 echo 'Verified removal of the test package.'
+touch "$TMPDIR/complete"
 AVD
+[[ -f "$work/tmp/complete" ]] || { echo 'The offline installation, launch and removal checks did not finish.'; exit 1; }
