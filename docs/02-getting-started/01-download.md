@@ -1,26 +1,39 @@
 # 从下载到第一次打开光渡客户端
 
-> **状态** — CURRENT · 适用于普通用户试用和管理员选包<br>
+> **状态** — CURRENT · 现行客户端试用和选包指南<br>
 > **对应代码** — [Windows 接入工具](../../tools/lumapier-windows/README.md) · [源码构建](../../.github/workflows/lumapier-source.yml) · [制品验收](../../.github/workflows/lumapier-verify.yml)<br>
 > **维护提示** — 下载入口、包名、签名、安装行为或平台验证范围变化时更新本页。<br>
 > **最后验证** — 2026-12-13
 
-**用普通 Windows x64 电脑接入光渡，先选带中文启动器的 `LumaPier-Launcher-Windows-x64`。** 已安装 RustDesk 的用户可直接按[已有客户端接入步骤](../README-ZH.md)导入服务器配置，无需重复安装。其他平台的源码构建包保留 RustDesk 名称、界面和应用标识。
+**在 Windows x64 上第一次使用光渡，建议选带中文启动器的 `LumaPier-Windows-x64.zip`。** 已安装 RustDesk 的用户可按[已有客户端接入步骤](../README-ZH.md)导入服务器配置，无需重复安装。其他平台的源码构建包保留 RustDesk 名称、界面和应用标识。
 
 ## 一、选择适合设备的包
 
-| 设备 | 怎样看架构 | 在 GitHub 的 Artifacts 中选什么 |
+先在[光渡预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)查找附件。除启动器外，从本仓源码生成的文件都在平台和架构后带有 12 位提交号。例如选择通用安卓包时，查找以 `LumaPier-android-universal-` 开头、以 `.apk` 结尾的文件。
+
+| 设备 | 怎样看架构 | 在发行附件中选什么 |
 |---|---|---|
-| Windows | 「设置 > 系统 > 关于」中的系统类型，区分 x64 与 ARM64 | 带光渡启动器选 `LumaPier-Launcher-Windows-x64`。测试原生客户端选 `LumaPier-windows-x64` 或 `LumaPier-windows-arm64`。需要单文件 EXE 或 MSI 时选同名加 `-installers` 的条目 |
-| Mac | 「关于本机」显示 Apple 芯片选 ARM64，显示 Intel 选 x64 | `LumaPier-macos-arm64` 或 `LumaPier-macos-x64`，内含 DMG 和 ZIP |
-| Linux | 终端运行 `uname -m`，`x86_64` 对应 x64，`aarch64` 对应 ARM64 | `LumaPier-linux-x64` 或 `LumaPier-linux-arm64`。想单文件试用就选同名加 `-appimage` 的条目 |
-| Android | 不确定处理器类型时先选通用包 | `LumaPier-android-universal`，也可按设备选择 `-arm64`、`-armv7` 或 `-x64` 结尾的专用 APK |
-| iPhone 或 iPad | 普通用户请向管理员索取已签名的测试版本或 TestFlight 邀请 | `LumaPier-ios-arm64-unsigned` 供开发者检查，无法直接安装到设备 |
+| Windows | 「设置 > 系统 > 关于」中的系统类型，区分 x64 与 ARM64 | 中文启动器选 `LumaPier-Windows-x64.zip`。测试原生客户端选 `LumaPier-windows-x64` 或 `LumaPier-windows-arm64` 开头的 ZIP。单文件 EXE 和 MSI 的文件名含 `-installers` |
+| Mac | 「关于本机」显示 Apple 芯片选 ARM64，显示 Intel 选 x64 | `LumaPier-macos-arm64` 或 `LumaPier-macos-x64` 开头的 DMG 或 ZIP。初次安装可选 DMG |
+| Linux | 终端运行 `uname -m`，`x86_64` 对应 x64，`aarch64` 对应 ARM64 | `LumaPier-linux-x64` 或 `LumaPier-linux-arm64` 开头的文件。单文件试用选 AppImage，安装时根据发行版选 DEB、RPM 或 SUSE RPM |
+| Android | 不确定处理器类型时先选通用包 | 选 `LumaPier-android-universal` 开头的 APK，也可按设备选择含 `-arm64`、`-armv7` 或 `-x64` 的专用 APK |
+| iPhone 或 iPad | 普通用户请向管理员索取已签名的测试版本或 TestFlight 邀请 | `LumaPier-ios-arm64-unsigned` 开头的 IPA 供开发者检查，无法直接安装到设备 |
 
 ## 二、下载并核对文件
 
-1. 登录有仓库读取权限的 GitHub 账号。带启动器的包从 [LumaPier Windows](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml) 下载，其余平台从 [LumaPier source builds](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-source.yml) 下载。旧版启动器的外层包名没有 `Launcher`，请按工作流区分。
-2. 打开管理员指定的 `master` 构建，确认提交与目标作业已通过。在运行页的 **Artifacts** 区点击上表的包名。找不到下载按钮时检查[登录和读取权限](https://docs.github.com/zh/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)。制品通常只保留 14 天，过期后应选新的已验证构建。
+### 1、从发行页下载
+
+1. 确认[发行页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)所属仓库为 `xjfyt/lumapier`，标签为 `v0.1.0-beta.9`。展开「附件」（`Assets`），阅读该版本的中文说明 `RELEASE.zh-CN.md`。GitHub 自动生成的「源代码」（`Source code`）压缩包用于开发，里面没有可直接启动的程序。
+2. 选择上表中的文件。带启动器的 ZIP 同时下载 `LumaPier-Windows-x64.zip.sha256`。下载原生客户端时，同时取得 `SHA256SUMS` 和 `BUILDINFO.json`，对照所选文件名核实构建来源。暂未列出所需附件时，可改用下节的测试制品。
+3. 在下载目录核对所选文件的 SHA-256。Windows 用户在 PowerShell 中运行 `Get-FileHash -Algorithm SHA256 -LiteralPath '文件名'`，macOS 用户在终端运行 `shasum -a 256 '文件名'`，Linux 用户运行 `sha256sum '文件名'`。将命令中的“文件名”替换成下载文件的完整名称。手机用户可先在电脑核对 APK，再传到自己的测试设备。
+4. 将计算出的 64 位十六进制值与 `.sha256` 或 `SHA256SUMS` 中同名文件的值比较，忽略大小写。找不到对应文件名或数值不同时停止使用。校验通过后，直接按第三节操作。
+
+发行标签、启动器和远程桌面程序独立编号。这一批的标签为 `v0.1.0-beta.9`，启动器诊断中显示 `0.1.0`，随包的官方 RustDesk 显示 `1.5.5`。原版签名仅覆盖官方便携程序，光渡启动器和重新打包的 ZIP 均无光渡发布者签名。摘要一致只能确认文件内容与清单相符。
+
+### 2、从持续集成任务下载测试包
+
+1. 登录有仓库读取权限的 GitHub 账号。带启动器的包从 [Windows 启动器构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml)下载，其余平台从[多平台源码构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-source.yml)下载。
+2. 打开管理员指定的 `master` 构建，核对提交并确认目标作业通过。在运行页的「制品」（`Artifacts`）中，带启动器的包选 `LumaPier-Launcher-Windows-x64`，其余目标按上表的文件名前缀选择。旧版启动器的外层包名没有 `Launcher`，请按工作流区分。找不到下载按钮时检查[登录和读取权限](https://docs.github.com/zh/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)。测试制品通常保留 14 天，过期后应选新的已验证构建。
 3. 解开 GitHub 下载的外层 ZIP。带启动器的包里还有一个 ZIP 和 `.sha256` 文件，按 [Windows 校验步骤](../06-build/01-windows.md)核对。源码包里有 `build.json` 和 `SHA256SUMS`，按[各平台校验步骤](../06-build/02-source.md)核对。摘要不一致或文件缺失时停止使用。
 
 ## 三、第一次启动
@@ -31,7 +44,7 @@
 
 ### 1、带光渡启动器的 Windows 包
 
-1. 将核对过的内层 ZIP 完整解压到新目录，保留 `LumaPier.exe` 和 `runtime` 的相对位置。
+1. 将核对过的 `LumaPier-Windows-x64.zip` 完整解压到新目录，保留 `LumaPier.exe` 和 `runtime` 的相对位置。
 2. 用普通用户双击 `LumaPier.exe`。看到下图窗口和右上角的「已校验」后，按[中文使用指南](../README-ZH.md)导入管理员提供的配置，检测 API 并确认启动。
 3. 出现 RustDesk 主窗口即完成首次启动。默认仅从本机发起连接，底部的「未就绪」不能单独判断登录是否可用。
 
@@ -43,7 +56,7 @@
 
 | 平台 | 安装或试用 | 怎样确认打开成功 |
 |---|---|---|
-| Windows | 解开内层 ZIP，双击 `rustdesk\rustdesk.exe`。单文件 EXE 会自行解包。确需系统安装时，核实权限后运行 MSI | 出现 RustDesk 主窗口。若使用 MSI，可从开始菜单打开 |
+| Windows | 解开原生客户端 ZIP，双击 `rustdesk\rustdesk.exe`。单文件 EXE 会自行解包。确需系统安装时，核实权限后运行 MSI | 出现 RustDesk 主窗口。若使用 MSI，可从开始菜单打开 |
 | macOS | 双击 DMG，将 RustDesk 拖到「应用程序」，推出磁盘映像，再从「应用程序」打开。若系统拦截未公证版本，请联系管理员索取已签名版本 | 出现 RustDesk 主窗口。需要让对方控制这台 Mac 时，再查阅[权限说明](https://rustdesk.com/docs/en/client/mac/) |
 | Linux | 试用 [AppImage](https://docs.appimage.org/introduction/quickstart.html) 时允许该文件作为程序执行，再双击打开。要装到系统中，请用软件管理器打开对应包，Debian、Ubuntu 选 DEB，Fedora 选普通 RPM，openSUSE 选 `-suse.rpm` | 从应用菜单打开 RustDesk 或启动 AppImage，看到主窗口 |
 | Android | 在已获授权的测试设备上打开校验过的 APK，按系统提示安装。若设备策略禁止安装，请联系管理员 | 打开 RustDesk，看到主界面即可，首次查看无需启用被控服务 |
@@ -59,7 +72,7 @@
 
 ## 五、交给其他人使用之前
 
-这些是测试制品。Windows ZIP 和 Linux DEB 解出的主程序均已在 x64 与 ARM64 托管运行器通过离线窗口检查。安装程序、升级卸载、手机真机和远程会话不在该项测试范围。各次构建与独立验收结果请看[验证记录](../06-build/02-source.md)。
+Windows、Linux 和 macOS 的 x64 与 ARM64 主程序均已在托管运行器通过离线窗口检查。Android x64 已在 Android 14 模拟器中验证安装、启动和卸载。iOS 只检查未签名 IPA。以上测试不覆盖桌面安装或升级、手机真机和远程会话。各次构建与独立验收结果请看[验证记录](../06-build/02-source.md)。
 
 计划正式分发时，管理员还要按渠道准备发布身份和签名，并安排安装、升级和卸载测试。
 

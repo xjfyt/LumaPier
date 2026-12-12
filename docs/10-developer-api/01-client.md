@@ -1,6 +1,6 @@
 # 客户端接入约定
 
-> **状态** — CURRENT · Windows 工具与 RustDesk 1.5.5<br>
+> **状态** — CURRENT · 现行 Windows 工具与 RustDesk 1.5.5 接入约定<br>
 > **对应代码** — [Profile.cs](../../tools/lumapier-windows/Profile.cs)、[Client.cs](../../tools/lumapier-windows/Client.cs)、[ApiHealth.cs](../../tools/lumapier-windows/ApiHealth.cs)<br>
 > **维护提示** — 配置字段、路径、权限、健康响应或原版客户端版本变化时复测。<br>
 > **最后验证** — 2026-12-13
@@ -37,6 +37,8 @@
 ### 2、诊断输出
 
 「查看诊断」使用刚才的检测结果，不增加请求。点击「复制诊断」或「另存为 TXT」才会输出窗口内的同一份文本。报告只含本机启动器版本、Windows 位数、检测结束时间（UTC）、服务状态、HTTP 状态码、耗时和预设的失败类型与建议。输入错误时显示未发送请求和未测量。
+
+启动器版本取自[程序集声明](../../tools/lumapier-windows/Window.cs)的前三段。当前显示 `0.1.0`。发行标签 `v0.1.0-beta.9`、RustDesk 版本和远端服务版本不参与这个字段的计算。
 
 报告不包含配置内容、文件路径、服务端返回的版本或原始字段、异常文本、密钥、账户或会话。编辑表单或切换配置会清空报告，未结束的旧请求不会更新新配置的结果。毫秒数包括本次请求建立与响应读取时间，不测量桌面会话延迟。
 

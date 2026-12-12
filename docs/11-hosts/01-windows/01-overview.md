@@ -1,6 +1,6 @@
 # Windows 运行说明
 
-> **状态** — CURRENT · 已在 Windows 11 x64 验证<br>
+> **状态** — CURRENT · 现行说明已在 Windows 11 x64 验证<br>
 > **对应代码** — [窗口](../../../tools/lumapier-windows/Window.cs)、[启动与校验](../../../tools/lumapier-windows/Client.cs)、[配置](../../../tools/lumapier-windows/Profile.cs)、[健康检查与诊断](../../../tools/lumapier-windows/ApiHealth.cs)<br>
 > **维护提示** — 调整 Windows 支持范围、运行时版本、启动参数或原版数据目录时复核。<br>
 > **最后验证** — 2026-12-13
@@ -8,6 +8,8 @@
 ## 一、运行边界
 
 使用预构建包需要 Windows x64 与 .NET Framework 4.8。普通用户解压后运行 `LumaPier.exe`。只有从源码构建时才需要 PowerShell 7.2 或更高版本及编译器。随包的原版程序保留 RustDesk 界面和品牌，光渡窗口采用独立的 WPF 界面。
+
+按[下载说明](../../02-getting-started/01-download.md)选取 `LumaPier-Windows-x64.zip` 并核对其同名校验文件。启动器版本为 `0.1.0`，原版程序为 `1.5.5`。原版发布者签名不覆盖重新打包的 ZIP 或启动器。文件名带 12 位提交号的 Windows 原生构建包不带该启动器。
 
 | 用户操作 | 实际效果 |
 |---|---|
@@ -31,6 +33,6 @@
 
 ## 三、其他平台
 
-当前新增工具仅支持 Windows x64。仓内仍含 RustDesk 的其他平台源码。光渡分发、打包和联调结论仅覆盖[验证记录](../../08-progress/01-changelog.md)注明的范围。
+独立启动器只支持 Windows x64。其他系统可按[多平台构建说明](../../06-build/02-source.md)选择原生客户端。光渡分发、打包和联调结论仅覆盖[验证记录](../../08-progress/01-changelog.md)注明的范围。
 
 [返回文档中心](../../README.md)

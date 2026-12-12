@@ -1,17 +1,17 @@
 # 多平台客户端源码构建
 
-> **状态** — CURRENT · GitHub Actions 测试构建<br>
+> **状态** — CURRENT · 现行 GitHub Actions 测试构建<br>
 > **对应代码** — [源码构建](../../.github/workflows/lumapier-source.yml) · [构建目标与打包](../../.github/scripts/lumapier_source.py) · [独立验收](../../.github/workflows/lumapier-verify.yml) · [来源与摘要验证](../../.github/scripts/verify_source.py)<br>
 > **维护提示** — 调整平台、工具链、上游补丁、安装包格式或签名方式时更新本页，按架构重跑验证。<br>
 > **最后验证** — 2026-12-13
 
-[打开 LumaPier source builds](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-source.yml)。此流程从选定提交编译 Rust 和 Flutter，应用内沿用 RustDesk 名称、安装标识和界面。带光渡启动器、可导入服务器配置的官方原版 Windows 包请看 [Windows 分发](01-windows.md)。
+[光渡多平台源码构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-source.yml)从选定提交编译 Rust 和 Flutter，应用内沿用 RustDesk 名称、安装标识和界面。带光渡启动器、可导入服务器配置的官方原版 Windows 包请看 [Windows 分发](01-windows.md)。
 
 ## 一、选一次构建
 
-在 Actions 中选择 **LumaPier source builds → Run workflow**，选择提交所在的分支或标签，在 `targets` 填写下表的目标。可用空格或英文逗号分隔。例如 `windows-arm64,linux-x64` 只构建这两个架构和必要的依赖。默认选择 `windows macos linux android`，`all` 额外包含 iOS。
+在 GitHub Actions 中打开「多平台源码构建」（`LumaPier source builds`），点击「运行工作流」（`Run workflow`）。选择提交所在的分支或标签，在 `targets` 填写下表的目标。可用空格或英文逗号分隔。例如 `windows-arm64,linux-x64` 只构建这两个架构和必要的依赖。默认选择 `windows macos linux android`，`all` 额外包含 iOS。
 
-也可将目标写入[构建清单](../../.github/lumapier-targets.txt)。推送到 `master` 的改动包含这个文件时触发构建。其他代码、文档、标签和拉取请求不会单独触发这份工作流。对同一提交重试失败作业时使用 Actions 的 **Re-run failed jobs**。修正源码后应对新提交启动构建，避免重复运行旧代码。
+也可将目标写入[构建清单](../../.github/lumapier-targets.txt)。推送到 `master` 的改动包含这个文件时触发构建。其他代码、文档、标签和拉取请求不会单独触发这份工作流。有权限的维护者可选择「重新运行失败的作业」（`Re-run failed jobs`）重试同一提交。修正源码后应对新提交启动构建，避免重复运行旧代码。
 
 | 平台 | 目标 | 构建产物 |
 |---|---|---|
@@ -24,7 +24,15 @@
 
 ## 二、下载和核对
 
-1. 在运行页面确认提交、目标和作业结果。打开 **Artifacts**，按 `LumaPier-目标` 选择制品并解压下载的外层 ZIP。Windows 安装包在带 `-installers` 后缀的条目中，AppImage 在带 `-appimage` 后缀的条目中。桥接文件、辅助 DLL 和 `native-android-*` 属于中间产物。
+### 1、发行页的单个文件
+
+在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)按[平台指南](../02-getting-started/01-download.md)选择附件。下载个别文件时，仅对照 `SHA256SUMS` 中的同名条目比较摘要。使用全清单命令校验部分下载会提示其他文件缺失。
+
+发行附件中的 `BUILDINFO.json` 分别记录发行和构建来源。核对原生包时，将文件名中的 12 位提交号与 `runs.native.commit` 的前 12 位比较。带光渡启动器的 ZIP 从 `runs.launcher` 对应的任务取得，发行标签对应的提交见 `revision`。三个提交可以不同。
+
+### 2、持续集成任务的完整制品
+
+1. 在运行页面确认提交、目标和作业结果。打开「制品」（`Artifacts`），按 `LumaPier-目标` 选择制品并解压下载的外层 ZIP。Windows 安装包在带 `-installers` 后缀的条目中，AppImage 在带 `-appimage` 后缀的条目中。桥接文件、辅助 DLL 和 `native-android-*` 属于中间产物。
 2. 打开 `build.json`，确认来源仓库、完整提交、目标、引擎版本、运行编号和尝试次数。最终文件名含提交的前 12 位。最终制品在 Actions 中保留 14 天。
 3. 在解压后的目录校验 `SHA256SUMS`。Linux 运行 `sha256sum --check SHA256SUMS`，macOS 运行 `shasum -a 256 -c SHA256SUMS`。Windows 可执行以下 PowerShell 命令。
 
@@ -41,7 +49,7 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 ## 三、复验已有制品
 
-在 [LumaPier package checks](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-verify.yml) 选择 `master`，将源码构建网页地址中 `/actions/runs/` 后的数字填入 `run_id`，再填 `targets`。例如用 `windows linux` 验收两个平台的四个架构。也可以在[验收清单](../../.github/lumapier-verify.txt)写一行「运行编号 空格 目标」，推送到 `master` 时只有该清单的变化会触发验收。验收不会重编译。单独指定 `android-universal` 仅检查通用 APK。
+在[制品独立验收](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-verify.yml)中选择 `master`，将源码构建网页地址中 `/actions/runs/` 后的数字填入 `run_id`，再填 `targets`。例如用 `windows linux` 验收两个平台的四个架构。也可以在[验收清单](../../.github/lumapier-verify.txt)写一行「运行编号 空格 目标」，推送到 `master` 时只有该清单的变化会触发验收。验收不会重编译。单独指定 `android-universal` 仅检查通用 APK。
 
 只接受本仓 `master` 上正在运行或已结束的源码构建。指定目标的全部制品完成上传后即可验收，其他平台可以继续构建。Windows 需同时具备 ZIP 和安装包，Linux 需同时具备发行包和 AppImage。验收先核对 GitHub 制品摘要，再核对 `build.json` 中的仓库、提交、运行编号和目标，逐个复算清单里的 SHA-256。缺失、额外或变动的文件会导致验收失败。
 

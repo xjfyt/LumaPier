@@ -8,6 +8,7 @@ $docs = Join-Path $root 'docs'
 $index = Get-Content -LiteralPath (Join-Path $docs 'README.md') -Raw -Encoding utf8
 $files = @('README.md', 'AGENTS.md', 'docs/README.md', 'docs/README-ZH.md', 'docs/00-doc-rules.md', 'tools/lumapier-windows/README.md')
 $files += 'docs/assets/README.md'
+$files += 'docs/CONTRIBUTING-ZH.md', 'docs/CODE_OF_CONDUCT-ZH.md', 'docs/SECURITY.md'
 foreach ($directory in Get-ChildItem -LiteralPath $docs -Directory -Filter '??-*') {
     if ($directory.Name -notmatch '^\d{2}-') { continue }
     foreach ($file in Get-ChildItem -LiteralPath $directory.FullName -Filter '*.md' -File -Recurse) {
@@ -35,19 +36,30 @@ foreach ($name in $files) {
     }
     if ($Mode -ne 'docs:check:strict') { continue }
     if ([regex]::Matches($text, '(?m)^# ').Count -ne 1) { $issues.Add("[$name] Expected one title") }
-    if ($name -in 'README.md', 'AGENTS.md') { continue }
+    if ($name -eq 'AGENTS.md') { continue }
+    if ($text -notmatch '(?m)^# .*?[\u4e00-\u9fff]') { $issues.Add("[$name] Expected a Chinese title") }
     if ($name.StartsWith('docs/') -and $name -ne 'docs/README.md' -and !$index.Contains('](' + $name.Substring(5) + ')')) {
         $issues.Add("[$name] Missing from docs/README.md")
     }
-    foreach ($field in '状态', '维护提示', '最后验证') {
-        if (!$text.Contains("> **$field**")) { $issues.Add("[$name] Missing $field") }
-    }
-    $headings = [regex]::Matches($text, '(?m)^## .+')
-    for ($i = 0; $i -lt $headings.Count; $i++) {
-        if (!$headings[$i].Value.StartsWith("## $($numbers[$i])、")) {
-            $issues.Add("[$name] Section numbering mismatch at $($i + 1)")
+    if ($name -ne 'README.md') {
+        foreach ($field in '状态', '维护提示', '最后验证') {
+            if (!$text.Contains("> **$field**")) { $issues.Add("[$name] Missing $field") }
         }
     }
+    $section = $subsection = 0
+    foreach ($heading in [regex]::Matches($text, '(?m)^#{2,3} .+')) {
+        if ($heading.Value.StartsWith('## ')) {
+            $prefix = "## $($numbers[$section])、"
+            $section++
+            $subsection = 0
+        } else {
+            $subsection++
+            $prefix = "### $subsection、"
+        }
+        if (!$section -or !$heading.Value.StartsWith($prefix)) { $issues.Add("[$name] Expected $prefix") }
+        elseif ($heading.Value.Substring($prefix.Length) -notmatch '[\u4e00-\u9fff]') { $issues.Add("[$name] Expected a Chinese section name after $prefix") }
+    }
+    if (!$section) { $issues.Add("[$name] Expected numbered sections") }
 }
 if ($issues.Count) { throw ($issues -join [Environment]::NewLine) }
 Write-Output "$Mode passed for $($files.Count) files and $links local links."

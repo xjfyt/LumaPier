@@ -1,50 +1,71 @@
 # LumaPier · 光渡
 
-[中文使用指南](docs/README-ZH.md) · [Documentation](docs/README.md) · [Server and console](https://github.com/xjfyt/lumapier-server) · [License](LICENCE)
+[下载预发布版](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9) · [首次使用](docs/02-getting-started/01-download.md) · [文档中心](docs/README.md) · [服务端和管理台](https://github.com/xjfyt/lumapier-server) · [开源许可](LICENCE)
 
-LumaPier pairs a small Windows configuration tool with the official **RustDesk 1.5.5 x64** client. Select a self-hosted server, check its management API, open the admin console or share a standard RustDesk configuration. RustDesk provides the desktop window, login, address book and remote sessions.
+光渡是基于 RustDesk 的开源远程桌面项目。Windows 用户可以用中文启动器切换自建服务器、检查管理服务、打开网页客户端或进入管理台。桌面端的登录、地址簿和远程会话沿用 RustDesk 界面。
 
-This repository retains the RustDesk source tree and history. The LumaPier launcher lives in [tools/lumapier-windows](tools/lumapier-windows/README.md). It uses the original RustDesk binaries and leaves the Rust and Flutter engines, signature checks and update trust unchanged.
+![光渡 Windows 启动器，左侧选择服务器配置，右侧可打开桌面、网页或管理台](docs/assets/windows-launcher.png)
 
-[Windows launcher downloads](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml) · [Native Windows, macOS, Linux, Android and iOS builds](docs/06-build/02-source.md) · [Self-hosting guide](https://github.com/xjfyt/lumapier-server/blob/main/docs/02-getting-started/02-offline.md)
+## 一、选择下载包
 
-![Windows launcher with example server details](docs/assets/windows-launcher.png)
+第一次使用 Windows x64，建议选带光渡启动器的 **`LumaPier-Windows-x64.zip`**。已安装 RustDesk 的用户也可以[导入服务器配置](docs/README-ZH.md)，无需重复安装。
 
-## Get started on Windows
+| 需要 | 在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)查找 |
+|---|---|
+| Windows 中文启动器和官方 RustDesk 1.5.5 x64 | `LumaPier-Windows-x64.zip` 和 `LumaPier-Windows-x64.zip.sha256` |
+| 从本仓源码构建的 Windows、macOS 或 Linux 客户端 | 文件名含系统名、架构和 12 位提交号，按[系统选包说明](docs/02-getting-started/01-download.md)选择 |
+| Android 客户端 | 不确定设备架构时，优先选文件名含 `android-universal` 的 APK |
+| iOS 开发检查 | 文件名含 `ios-arm64-unsigned` 的 IPA，未签名，无法直接装到真机 |
 
-1. Extract the complete LumaPier package. Keep `LumaPier.exe` and `runtime/` together. The launcher is currently in Chinese.
-2. Open `LumaPier.exe` as a regular user. Load a trusted JSON or TXT profile, paste a RustDesk configuration string or enter the server details.
-3. Verify the addresses and public key. Choose **检测 API** to check the service, **网页连接** for the browser client, **打开管理台** for administration or **启动 RustDesk** to open the desktop app. Browser sessions use HTTPS or a loopback address and require a separate sign-in.
+附件以版本页实际列出的文件为准。选中平台后，按[下载与校验步骤](docs/02-getting-started/01-download.md)核对 `SHA256SUMS` 和 `BUILDINFO.json`。如果暂未提供所需附件，可查看 [Windows 启动器构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml)或[多平台源码构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-source.yml)。
 
-The default mode starts RustDesk with `--no-server`. Its connection indicator can remain unready while login and address book access work. To register this device for incoming requests, exit RustDesk, select **同时注册本机为可连接设备** and confirm the launch.
+`v0.1.0-beta.9` 是这批发行文件的标签。启动器单独版本为 `0.1.0`，随附的官方 RustDesk 为 `1.5.5`。官方发布者签名只覆盖原始便携程序。光渡启动器和重新打包的 ZIP 没有光渡发布者签名。校验摘要可以核对文件内容，仍需确认下载来源。
 
-Already using an installed client? Choose **复制配置串**, then import the configuration in **Settings → Network → ID/Relay Server**. Save your existing settings first. Profiles and exported strings contain recoverable server information. Keep them out of public issues, logs and distributions.
+## 二、首次接入自建服务器
 
-## Build and test
+1. 完整解压带启动器的 ZIP，保留 `LumaPier.exe` 与 `runtime/` 的相对位置。以普通用户双击 `LumaPier.exe`。
+2. 打开管理员提供的 JSON 或 TXT 文件，也可以点击「粘贴配置串」或手动填写。通过可信渠道核对 ID 服务器、API 根地址和公钥。
+3. 点击「检测 API」查看服务状态和耗时。若需协助，可在「查看诊断」中先核对报告，再自行复制或保存。
+4. 选择「启动 RustDesk」并确认，或用「网页连接」在浏览器中登录。网页连接要求使用 HTTPS 或本机回环地址。管理账户和设备时选择「打开管理台」。
 
-Use PowerShell 7.2 or later on Windows x64 with the .NET Framework 4.8 compiler. Run from the repository root.
+默认模式通过 `--no-server` 打开桌面程序，用于从本机发起连接。此时底部可能显示「未就绪」，登录与地址簿仍可单独使用。需要接收协助时，请完全退出原版，再勾选「同时注册本机为可连接设备」并确认启动。只接受本人确认的连接请求。
+
+已安装 RustDesk 时，请先保存原配置，选择「复制配置串」，在原版「设置 › 网络 › ID/中继服务器」中导入。配置串可以还原，请勿贴到公开问题、日志或发行包中。更多操作请看[中文使用指南](docs/README-ZH.md)和[服务端部署指南](https://github.com/xjfyt/lumapier-server/blob/main/docs/02-getting-started/02-offline.md)。
+
+## 三、构建与验证
+
+### 1、Windows 启动器
+
+在装有 PowerShell 7.2 或更高版本及 .NET Framework 4.8 编译器的 Windows x64 电脑上，从仓库根目录执行。
 
 ```powershell
 pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Test
 pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package
 ```
 
-The first command builds and tests the launcher offline. The second also obtains the [official release](https://github.com/rustdesk/rustdesk/releases/tag/1.5.5), checks its SHA-256 and Authenticode signature, and creates a ZIP and checksum under `target/lumapierBuild/`. The archive contains the launcher, original runtime, guide and license. The locally compiled launcher is unsigned.
+第一条命令离线构建和测试启动器。第二条还会获取或复用 [RustDesk 官方 1.5.5 便携程序](https://github.com/rustdesk/rustdesk/releases/tag/1.5.5)，核对 SHA-256 和 Authenticode 签名，在 `target/lumapierBuild/` 生成 ZIP 与校验文件。分发包仅包含启动器、原版运行文件、简明说明和许可。详见[构建与验证](docs/06-build/01-windows.md)。
 
-See the [build guide](docs/06-build/01-windows.md) and [validation record](docs/08-progress/01-changelog.md) for test coverage and remaining work.
+### 2、各平台原生客户端
 
-## Project and upstream
+[多平台构建流程](docs/06-build/02-source.md)从指定提交编译 Rust 和 Flutter。Windows、macOS、Linux、Android 和 iOS 的产物类型、签名范围与可用性不同。请按[验证记录](docs/08-progress/01-changelog.md)确认实际覆盖范围。桌面窗口、模拟器安装和真实设备会话各自单独验证。
 
-- [LumaPier issues](https://github.com/xjfyt/lumapier/issues) and [contributor guidance](AGENTS.md) cover this fork.
-- [RustDesk source baseline](https://github.com/rustdesk/rustdesk/tree/f8c0e7424c33d368f6ebae2a379c55099064316f) and [original README](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/README.md) preserve the upstream build and platform references.
-- [CrossDesk](docs/07-inspired/projects/crossdesk.md) inspired the way the launcher presents the management API round trip.
+## 四、项目来源与许可
 
-### Original RustDesk references
+### 1、光渡仓库
 
-<a name="raw-steps-to-build"></a>[Build steps](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/README.md#raw-steps-to-build) ·
-<a name="how-to-build-with-docker"></a>[Docker build](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/README.md#how-to-build-with-docker) ·
-<a name="file-structure"></a>[Source layout](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/README.md#file-structure) ·
-<a name="snapshot"></a><a name="screenshots"></a>[Screenshots](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/README.md#screenshots)
+本仓保留 RustDesk 源码和历史。[光渡启动器](tools/lumapier-windows/README.md)是独立的 Windows 工具，保留上游签名检查、官方更新信任和原有 Rust、Flutter 引擎。[CrossDesk](docs/07-inspired/projects/crossdesk.md)的连接反馈启发了接入前的管理服务耗时显示。
 
-Use remote access only on devices you are authorized to manage. Preserve upstream notices and see the [GNU AGPL v3 license](LICENCE).
+请仅管理已获授权的设备。保留上游版权声明，遵守 [GNU AGPL v3 许可](LICENCE)。参与开发前请阅读[开发约定](AGENTS.md)。[提交一般问题](https://github.com/xjfyt/lumapier/issues)前先移除账户、设备标识和完整配置。涉及安全问题时，按[报告指南](docs/SECURITY.md)私下联系。
+
+### 2、RustDesk 上游资料
+
+[RustDesk 源码基线](https://github.com/rustdesk/rustdesk/tree/f8c0e7424c33d368f6ebae2a379c55099064316f) · [原始项目说明](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/README.md) ·
+<a name="raw-steps-to-build"></a>[构建步骤](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/README.md#raw-steps-to-build) ·
+<a name="how-to-build-with-docker"></a>[使用 Docker 构建](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/README.md#how-to-build-with-docker) ·
+<a name="file-structure"></a>[源码结构](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/README.md#file-structure) ·
+<a name="snapshot"></a><a name="screenshots"></a>[原版截图](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/README.md#screenshots)
+
+> **状态** — CURRENT · 现行客户端说明<br>
+> **维护提示** — 发布版本、平台支持、启动方式或签名范围变化时同步更新首页和下载指南。<br>
+> **最后验证** — 2026-12-13
 

@@ -1,12 +1,14 @@
 # 光渡客户端文档中心
 
-> **状态** — CURRENT · Windows 接入工具和多平台源码构建<br>
+> **状态** — CURRENT · 现行 Windows 接入工具和多平台源码构建<br>
 > **维护提示** — 新增、迁移或停用编号文档时，同步更新本索引。<br>
 > **最后验证** — 2026-12-13
 
 光渡保留 RustDesk 原仓历史，新增独立的 Windows 接入工具。带启动器的 Windows 分发包使用官方 RustDesk 1.5.5 x64。多平台源码工作流从本仓提交编译 Rust 和 Flutter，保留原版应用界面。
 
 ## 一、按需要阅读
+
+先查看 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)的中文说明和实际附件。Windows x64 用户如需中文接入工具，可选择 `LumaPier-Windows-x64.zip`，同时下载同名校验文件。其他平台按系统和架构选包，核对 `SHA256SUMS` 与 `BUILDINFO.json`。暂缺附件时，可使用下表中的构建入口。
 
 | 需要 | 入口 |
 |---|---|
@@ -15,9 +17,10 @@
 | 确认 Windows 要求与当前支持范围 | [Windows 运行说明](11-hosts/01-windows/01-overview.md) |
 | 准备 JSON、配置串或检查接口 | [客户端接入约定](10-developer-api/01-client.md) |
 | 编译 Windows 启动器、测试和核验原版分发包 | [Windows 构建和验证](06-build/01-windows.md) |
-| 选择操作系统和架构、下载源码构建包和核对摘要 | [多平台源码构建](06-build/02-source.md) |
+| 下载原生客户端、核对源码提交和查看离线启动结果 | [多平台源码构建](06-build/02-source.md) |
 | 区分已实现、已验证和未覆盖项 | [客户端变更记录](08-progress/01-changelog.md) |
 | 维护代码与文档 | [开发约定](../AGENTS.md) · [文档规则](00-doc-rules.md) |
+| 区分光渡与 RustDesk 上游的安全报告渠道 | [安全问题报告指南](SECURITY.md) |
 | 核对界面与截图来源 | [图像索引](assets/README.md) |
 
 软件包内另附[简明说明](../tools/lumapier-windows/README.md)。管理 API、权限规则、信令与中继部署由[服务端仓库](https://github.com/xjfyt/lumapier-server)维护。
@@ -26,6 +29,6 @@
 
 - [RustDesk 基线与官方便携程序](07-inspired/projects/rustdesk.md)记录源码、运行版本和上游入口。
 - [CrossDesk 体验参考](07-inspired/projects/crossdesk.md)说明请求耗时的含义和适用范围。
-- 原版的[贡献指南](CONTRIBUTING-ZH.md)、[行为准则](CODE_OF_CONDUCT.md)与[安全说明](SECURITY.md)保留用于查阅上游流程。光渡客户端问题请在[本仓提交](https://github.com/xjfyt/lumapier/issues)，请先移除个人资料、设备标识和完整配置。
+- RustDesk 上游的[中文贡献指南](CONTRIBUTING-ZH.md)和[中文行为准则](CODE_OF_CONDUCT-ZH.md)保留原项目的流程与联系方式。光渡的一般问题请在[本仓提交](https://github.com/xjfyt/lumapier/issues)，请先移除个人资料、设备标识和完整配置。安全问题请按[报告指南](SECURITY.md)私下沟通。
 
 [返回项目首页](../README.md)
