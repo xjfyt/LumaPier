@@ -1,11 +1,25 @@
 # 光渡 LumaPier · Windows 接入工具
 
-> **状态** — CURRENT · Windows x64 试用版<br>
+> **状态** — CURRENT · 现行 Windows x64 试用版<br>
 > **对应代码** — `Profile.cs`、`Client.cs`、`ApiHealth.cs`、`Window.xaml`、`Window.cs`、`build.ps1` 和 `Tests.cs`<br>
 > **维护提示** — 更新原版版本、启动方式、配置字段、健康接口或管理台路径时，同步修改本页与测试。<br>
 > **最后验证** — 2026-12-13
 
-## 一、首次使用
+## 一、下载与校验
+
+这份说明适用于带中文启动器的 Windows x64 便携包。光渡预发布标签为 `v0.1.0-beta.9`，诊断中显示的启动器版本为 `0.1.0`，随包的官方 RustDesk 为 `1.5.5`。三者分别标识发行批次、启动器和桌面程序。
+
+1. 在[光渡预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)核对标签。附件可用时，下载 `LumaPier-Windows-x64.zip` 与 `LumaPier-Windows-x64.zip.sha256` 到同一目录。文件尚未列出时，请向管理员索取已核验的包，或查阅[下载指南](https://github.com/xjfyt/lumapier/blob/master/docs/02-getting-started/01-download.md)。
+2. 在下载目录打开 PowerShell，运行下列命令。将结果中的 `Hash` 与校验文件开头的 64 个字符逐一核对，大小写可忽略。校验值不一致时停止使用。
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\LumaPier-Windows-x64.zip
+Get-Content -LiteralPath .\LumaPier-Windows-x64.zip.sha256
+```
+
+SHA-256 用于检查文件是否一致。构建时验证的官方发布者签名只覆盖 RustDesk 原始便携程序。光渡启动器及本次重新打包的 ZIP 未附光渡发布者签名。请从可信入口下载，不要将带有私人配置的目录重新打包分发。
+
+## 二、首次使用
 
 1. 在 Windows x64 上解压完整软件包。保留 `LumaPier.exe` 与 `runtime` 的相对位置，以普通用户双击 `LumaPier.exe`。光渡是独立接入工具，远程桌面窗口使用 RustDesk 原版界面。
 2. 选择配置，或点击「打开文件」读取管理员提供的 JSON / TXT 文件。也可以点击「粘贴配置串」读取剪贴板，或者手动填写。对照管理员提供的信息核对服务器、公钥和 API 地址。
@@ -19,7 +33,7 @@
 
 若已有安装或程序仍在运行，请改用「复制配置串」。打开 RustDesk 的「设置 › 网络 › ID/中继服务器」，点击粘贴图标「导入服务器配置」，核对并保存。该操作会修改原版网络设置，切换前请先导出并妥善保管原配置。
 
-## 二、配置和分发
+## 三、配置和分发
 
 | 字段 | 输入要求 |
 |---|---|
@@ -33,13 +47,13 @@
 - 光渡不安装服务、不修改注册表、不保存口令。原版程序沿用当前用户的 RustDesk 配置和日志目录。启动时为该次进程提供 ID 服务器、公钥和 API，切换配置需先完全退出原版。
 - 使用 HTTPS 时请向管理员确认入口端口。RustDesk 1.5.5 可能移除 HTTPS 地址上的 `21114` 端口，光渡会阻止该组合直接启动。非回环 HTTP 不适合提交登录凭据。
 
-## 三、如何看检测结果
+## 四、如何看检测结果
 
 参考 [CrossDesk 的连接延迟显示](https://github.com/kunkundi/crossdesk/blob/58378cca5629abb7dc884df5827bc9ddecab321c/apps/desktop/src/gui/runtime/connection_latency.h)，光渡在接入前显示一次管理 API 请求的耗时。这个数值包含 HTTP 处理时间，不能代表远程画面延迟、ID 注册或中继质量。
 
 仅在点击「检测 API」时向表单中的 API 根地址发送一次 `GET /health`。不发送账号、公钥、Cookie 或系统凭据，不跟随重定向，不使用系统代理。客户端等待 5 秒，响应需为 HTTP 200，且 JSON 的 `status` 与 `database.status` 均为 `ok`。失败时先确认本机转发、证书、入口地址和服务状态，修改地址后重新检测。
 
-## 四、构建与核验
+## 五、构建与核验
 
 仓库根目录运行以下命令。需要 Windows x64、PowerShell 7.2 或更新版本和系统 .NET Framework 4.8 的 C# 编译器。
 
@@ -59,7 +73,7 @@ pwsh -NoProfile -File .\tools\lumapier-windows\build.ps1 -Package
 
 参照 [1.5.5 便携打包代码](https://github.com/rustdesk/rustdesk/blob/1.5.5/libs/portable/src/bin_reader.rs)、[上游配置导入导出](https://github.com/rustdesk/rustdesk/blob/1.5.5/flutter/lib/common.dart) 和 [RustDesk 自建服务器配置说明](https://rustdesk.com/docs/en/self-host/client-configuration/)。
 
-## 五、验证边界
+## 六、验证边界
 
 在 Windows 11 x64 上核对了官方便携程序的签名和 SHA-256，验证了 104 个解包文件的指纹以及额外文件拒绝行为。光渡窗口可以读取本机配置并通过「检测 API」取得真实健康结果。使用隔离的空白配置验证了原版 `--version` 及 `--no-server` 窗口启动与正常退出。
 
