@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$RUNNER_ENVIRONMENT" == github-hosted && "$GITHUB_ACTIONS" == true && "$GITHUB_REF" == refs/heads/master ]]
+[[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 && "$TARGET" == android-x64 ]]
+apk=("$RUNNER_TEMP/packages/LumaPier-$TARGET/"*.apk)
+[[ ${#apk[@]} -eq 1 && -s "${apk[0]}" ]]
+work=$(mktemp -d "$RUNNER_TEMP/lumapier-avd.XXXXXX")
+export HOME="$work/home"
+export ANDROID_USER_HOME="$HOME/.android"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME" "$work/tmp"
+
+image='system-images;android-34;default;x86_64'
+echo 'Preparing the AOSP Android 14 x86_64 system image.'
+tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+"$tools/sdkmanager" --install emulator "$image" >/dev/null
+printf 'no\n' | "$tools/avdmanager" create avd --name lumapier --package "$image" --device pixel_2 >/dev/null
+
+# Grant only the isolated process access to KVM. Do not change accounts or /dev/kvm.
+groups=(--clear-groups)
+if [[ -c /dev/kvm && "$(stat -c %G /dev/kvm)" == kvm ]]; then groups=(--groups=kvm); fi
+sudo unshare --net --fork --kill-child=TERM -- bash -euc 'ip link set lo up; exec "$@"' _ \
+    setpriv --reuid="$(id -u)" --regid="$(id -g)" "${groups[@]}" --no-new-privs \
+    env -i PATH="$ANDROID_HOME/platform-tools:/usr/sbin:/usr/bin:/bin" HOME="$HOME" \
+    ANDROID_HOME="$ANDROID_HOME" ANDROID_USER_HOME="$ANDROID_USER_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" \
+    TMPDIR="$work/tmp" APK="${apk[0]}" bash -euo pipefail <<'AVD'
+[[ -r /dev/kvm && -w /dev/kvm ]] || { echo 'KVM is unavailable to this runner.'; exit 1; }
+[[ "$(ip -o link show | wc -l)" -eq 1 && -z "$(ip route show default)" && -z "$(ip -6 route show default)" ]]
+ip link show lo >/dev/null
+echo 'Verified loopback-only emulator network namespace.'
+
+app=com.carriez.flutter_hbb
+device() { timeout 45 adb -s emulator-5554 "$@" 2>/dev/null; }
+adb start-server >/dev/null 2>&1
+"$ANDROID_HOME/emulator/emulator" -avd lumapier -port 5554 -accel on -gpu swiftshader \
+    -no-window -no-snapshot -no-boot-anim -no-audio -camera-back none -camera-front none \
+    >/dev/null 2>&1 &
+emulator=$!
+installed=false
+cleanup() {
+    if [[ "$installed" == true ]]; then
+        device shell am force-stop "$app" >/dev/null || true
+        device uninstall "$app" >/dev/null || true
+    fi
+    device emu kill >/dev/null || true
+    kill "$emulator" 2>/dev/null || true
+    adb kill-server >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+echo 'Waiting for a fresh Android boot.'
+timeout 180 adb -s emulator-5554 wait-for-device >/dev/null 2>&1
+for _ in {1..90}; do
+    if [[ "$(device shell getprop sys.boot_completed)" == 1 ]]; then break; fi
+    kill -0 "$emulator"
+    sleep 2
+done
+test "$(device shell getprop sys.boot_completed)" = 1
+test "$(device shell getprop ro.product.cpu.abi)" = x86_64
+
+# No guest networking is needed even during installation. Check again immediately before launch.
+device shell cmd connectivity airplane-mode enable >/dev/null
+device shell svc wifi disable >/dev/null
+device shell svc data disable >/dev/null
+offline() {
+    device shell '
+        test "$(settings get global airplane_mode_on)" = 1 || exit 1
+        test "$(settings get global wifi_on)" = 0 || exit 1
+        routes=$(ip route show table all && ip -6 route show table all) || exit 1
+        ! echo "$routes" | grep -q "^default "
+    ' >/dev/null
+}
+for _ in {1..20}; do
+    if offline; then break; fi
+    sleep 1
+done
+offline || { echo 'Guest network isolation could not be confirmed.'; exit 1; }
+echo 'Guest radios disabled and no default routes found.'
+
+device install "$APK" | grep -q '^Success'
+installed=true
+device shell pm list packages "$app" | grep -Fxq "package:$app"
+echo 'Verified installation without granting runtime permissions.'
+offline
+device shell am start -W -n "$app/.MainActivity" | grep '^Status: ok' >/dev/null
+foreground() {
+    device shell '
+        dumpsys activity activities | grep -Eq "(topResumedActivity|mResumedActivity).*com\\.carriez\\.flutter_hbb/\\.MainActivity" || exit 1
+        dumpsys activity services com.carriez.flutter_hbb | grep -Eq "\\.(MainService|InputService|FloatingWindowService)" && exit 1
+        exit 0
+    ' >/dev/null
+}
+foreground || { echo 'Expected the main activity in the foreground without a control service.'; exit 1; }
+sleep 5
+offline
+foreground || { echo 'The offline main activity did not remain in the foreground.'; exit 1; }
+echo 'The offline main activity remained in the foreground for five seconds.'
+
+device shell am force-stop "$app" >/dev/null
+device uninstall "$app" | grep -q '^Success'
+packages=$(device shell pm list packages "$app")
+test -z "$packages"
+installed=false
+echo 'Verified removal of the test package.'
+AVD

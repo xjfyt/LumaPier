@@ -1,1 +1,1 @@
-48999876203 macos-arm64 android-arm64
+48999876203 android-x64-avd

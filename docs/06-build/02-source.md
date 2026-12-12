@@ -55,6 +55,14 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 窗口检查只在一次性托管环境中执行，隔离条件不满足就停止。流程不登录账号、不连接其他设备、不收集截图。安装包摘要与结构检查不覆盖安装升级、真机启动或远程会话。
 
+### 1、单独试运行 Android x64
+
+需要验证 APK 启动时，在同一验收入口选取已经生成 `LumaPier-android-x64` 的主分支运行编号，将 `targets` 单独写为 `android-x64-avd`。也可在验收清单中写「运行编号 android-x64-avd」。`all`、`android` 和 `android-x64` 都不会自动启动模拟器。任务复用该次 APK，不重新编译。
+
+通过包校验后，[模拟器脚本](../../.github/scripts/verify_android_avd.sh)在[支持 Android 硬件加速的 GitHub Linux 运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)上准备一次性 [AOSP Android 14 x86_64 模拟器](https://developer.android.com/studio/run/emulator-commandline)。模拟器和调试工具只能访问独立网络空间的回环接口。安装前与启动前，额外检查模拟器飞行模式、无线网络和默认路由。
+
+检查安装、主界面保持前台五秒、被控服务未启用、卸载后软件包不存在。不会授予额外权限或操作设备连接，不提取应用日志和截图。缺少硬件加速、系统镜像不可用或无法确认隔离时，不能计为通过。结果不代表 ARM 手机、通用 APK 或真实会话的体验。
+
 ## 四、签名和试用边界
 
 - 构建只申请仓库内容读取权限。独立验收额外申请 Actions 读取权限，用于下载同仓指定构建的制品。两者均不调用上游发布流程，不使用发布证书，不上传 GitHub Releases，也不修改客户端的官方更新信任。

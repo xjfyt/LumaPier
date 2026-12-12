@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       targets:
-        description: Platforms or individual targets, comma or space separated
+        description: Platforms or targets, or android-x64-avd alone for an offline emulator
         required: true
         type: string
 
@@ -42,7 +42,7 @@ jobs:
 
   verify:
     needs: plan
-    name: Verify ${{ matrix.job.id }}
+    name: Verify ${{ matrix.job.avd && 'android-x64-avd' || matrix.job.id }}
     runs-on: ${{ matrix.job.os }}
     timeout-minutes: 15
     strategy:
@@ -95,3 +95,6 @@ jobs:
           info=$("$(dirname "$verifier")/aapt" dump badging "${apk[0]}")
           grep -Fq "package: name='com.carriez.flutter_hbb'" <<< "$info"
           grep -Fq "versionName='$ENGINE_VERSION'" <<< "$info"
+      - name: Install, start and uninstall on an offline AOSP emulator
+        if: matrix.job.avd == true
+        run: bash .github/scripts/verify_android_avd.sh

@@ -12,6 +12,9 @@ from lumapier_source import JOBS, check_android, check_windows, digest
 
 
 def targets(text):
+    # This opt-in device test is never implied by "all" or an Android package selection.
+    if text.strip() == "android-x64-avd":
+        return [{"id": "android-x64", "os": "ubuntu-24.04", "platform": "android", "avd": True}]
     jobs = [{"id": job["id"], "os": job.get("os", "ubuntu-24.04"), "platform": platform}
             for platform, rows in JOBS.items() for job in rows]
     jobs += [{"id": "android-universal", "os": "ubuntu-24.04", "platform": "android"},
