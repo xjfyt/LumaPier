@@ -54,4 +54,16 @@
 
 桌面双架构检查了版本和可见窗口。Android x64 完成模拟器安装与卸载，iOS 只检查应用结构和平台标记。在隔离的 Linux x64 桌面登记一台设备，断网、重连后记录仍唯一。实际下发与撤销壁纸选项，核对客户端配置和后台状态。该项没有验证远控会话内的画面变化。
 
+## 八、2026-12-13 预发行版复核和真实会话
+
+[发布预检](https://github.com/xjfyt/lumapier/actions/runs/49020973428)通过后，[发布任务](https://github.com/xjfyt/lumapier/actions/runs/49021214143)从 `dfa8cd88d0a0` 创建 [v0.1.0-beta.9 预发行版](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)。从公开页面重新下载的 28 份附件共 916,242,960 字节，逐份核对摘要、构建来源和中文说明。GitHub 自动生成的两份源码归档另计。
+
+| 测试组合 | 结果 |
+| --- | --- |
+| Linux x64 DEB 双端 | 使用同批 `67559e8d35e2` 的程序，通过[配套服务端](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9)中继连接 Debian 12 测试桌面。被控端同意后，画面、按钮点击、键盘输入和双向纯文本剪贴板通过 |
+| 文件与授权 | 另行批准文件请求。单个 66 字节文件和含 25 个文件的目录往返后，名称和 SHA-256 全部相同。管理员断开桌面和文件会话，撤权后主控端再次连接被拒绝 |
+| 网页客户端 v1 | Chromium 登录并通过中继连接同一台已重新授权的设备。被控端再次确认后，核对画面、鼠标定位和基本文本编辑，关闭并注销。自动化发送 Shift 组合键时收到小写字母，待实体键盘复测 |
+
+被控端在 QEMU 软件模拟下启动连接管理器曾超时。此次结果限于隔离环境，Windows 双机、移动端会话、音频、跨网直连和长时间稳定性仍需另测。详见[服务端功能验收与待办](https://github.com/xjfyt/lumapier-server/blob/main/docs/08-progress/01-acceptance.md)。
+
 [预发行版说明](03-beta9.md) · [验证矩阵](../06-build/02-source.md) · [已有路径及变更原因](02-regression.md) · [返回文档中心](../README.md)
