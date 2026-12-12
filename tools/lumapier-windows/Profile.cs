@@ -80,6 +80,14 @@ namespace LumaPier
 
         internal static Uri ConsoleUrl(string text) { return new Uri(RequiredApi(text) + "/_admin/"); }
 
+        internal static Uri WebClientUrl(string text)
+        {
+            var url = new Uri(RequiredApi(text) + "/webclient/");
+            if (!url.IsLoopback && url.Scheme != Uri.UriSchemeHttps)
+                throw new ProfileError("网页连接需要 HTTPS 或本机回环地址，请向管理员确认入口。");
+            return url;
+        }
+
         internal static Profile ReadFile(string path)
         {
             using (var stream = File.OpenRead(path)) {

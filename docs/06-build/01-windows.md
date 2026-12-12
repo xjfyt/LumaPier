@@ -1,9 +1,9 @@
 # Windows 构建与验证
 
-> **状态** — CURRENT · 本地构建与测试<br>
+> **状态** — CURRENT · 本地构建和托管 CI<br>
 > **对应代码** — [构建脚本](../../tools/lumapier-windows/build.ps1)、[测试](../../tools/lumapier-windows/Tests.cs)、[专用 CI](../../.github/workflows/lumapier-windows.yml)<br>
 > **维护提示** — 更新工具链、上游版本、制品清单或工作流触发策略时重跑相关步骤。<br>
-> **最后验证** — 2026-12-12
+> **最后验证** — 2026-12-13
 
 ## 一、构建入口
 
@@ -25,8 +25,8 @@ pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package
 
 ## 二、制品核对
 
-1. 原版来源、版本与固定摘要见 [RustDesk 来源记录](../07-inspired/projects/rustdesk.md)。缓存文件也必须通过 SHA-256 和发布者签名验证。光渡启动器为本地编译，未附发布者签名。
-2. 当前白名单包含 `LumaPier.exe`、`README.md`、`LICENCE` 和 `runtime/` 下的 104 个原版文件，共 107 项。不应出现任何 `profiles/`、用户文件或测试产物。
+1. 原版来源、版本与固定摘要见 [RustDesk 来源记录](../07-inspired/projects/rustdesk.md)。缓存文件也必须通过 SHA-256 和发布者签名验证。光渡启动器由本地或 CI 编译，未附发布者签名。
+2. 当前白名单包含 `LumaPier.exe`、`README.md`、`LICENCE` 和 `runtime/` 下的 104 个原版文件，共 107 项。不应出现任何 `profiles/`、用户文件或测试产物。管理台另行分发的预配置包会多出一个配置文件，需用对应的新摘要核对。
 3. 如需复建，请选用新的源码目录。核对 ZIP 的校验值，再解压到独立空目录试运行。校验文件用于核实对应的那一份 ZIP，不保证不同时间的独立构建得到相同摘要。
 
 ```powershell
@@ -39,9 +39,12 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
 
 ## 三、GitHub Actions 范围
 
+从 [LumaPier Windows 运行记录](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml)选择对应提交且通过的主分支构建。下载 Artifacts 中的 `LumaPier-Windows-x64` 并先解开外层 ZIP。若要给服务端安装下载源，请把内层 ZIP 和校验文件原样交给管理员。若直接在本机使用，在上述命令中把 `$archive` 改为内层 ZIP 的实际路径，再校验和解压。
+
 | 入口 | 触发与影响 |
 |---|---|
-| [LumaPier Windows](../../.github/workflows/lumapier-windows.yml) | 在 `master` 推送或 PR 中匹配启动器、编号文档、首页、规则、本工作流或 `LICENCE` 的变更时自动运行，也可手动执行。只读检出，执行文档严格检查及 `-Test`，不签名、不上传、不发布 |
+| [LumaPier Windows](../../.github/workflows/lumapier-windows.yml) | 指定路径变更及手动执行时只读检出，先做文档严格检查。PR 执行离线测试。主分支或手动构建执行 `-Package` 并重新解压、验证摘要和文件指纹。只上传基础 ZIP 和摘要，保留 14 天 |
+| [多平台源码构建](02-source.md) | 从本仓编译原生程序，按平台输出安装包。Windows 源码构建物与含光渡启动器的基础 ZIP 使用各自的校验流程 |
 | [原版 Rust CI](../../.github/workflows/ci.yml) 与 [Flutter CI](../../.github/workflows/flutter-ci.yml) | 仅手动触发。修改原版功能时根据实际影响选择平台进行验证 |
 | [Flutter nightly](../../.github/workflows/flutter-nightly.yml)、[标签构建](../../.github/workflows/flutter-tag.yml)、[F-Droid](../../.github/workflows/fdroid.yml) | 保留手动入口，可能使用签名材料或产生发行内容。普通推送、标签和定时事件均不会触发 |
 | [证书根列表更新](../../.github/workflows/update-webpki-roots.yml)、[缓存维护](../../.github/workflows/clear-cache.yml) | 仅手动触发。前者会写分支并申请合并，后者清理仓库缓存 |

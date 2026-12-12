@@ -17,6 +17,7 @@
 | 选择操作系统和架构、下载源码构建包和核对摘要 | [多平台源码构建](06-build/02-source.md) |
 | 区分已实现、已验证和未覆盖项 | [客户端变更记录](08-progress/01-changelog.md) |
 | 维护代码与文档 | [开发约定](../AGENTS.md) · [文档规则](00-doc-rules.md) |
+| 核对界面与截图来源 | [图像索引](assets/README.md) |
 
 软件包内另附[简明说明](../tools/lumapier-windows/README.md)。管理 API、权限规则、信令与中继部署由[服务端仓库](https://github.com/xjfyt/lumapier-server)维护。
 

@@ -29,12 +29,19 @@
 
 [服务端验收表](https://github.com/xjfyt/lumapier-server/blob/f18acd65f904d4079ddcf527fda79a248201bbf4/docs/08-progress/01-acceptance.md)另行记录了原版 Linux 客户端直连、中继、文件传输、管理员断开，以及 Edge 经 WebSocket 的交互。上述远控验证使用隔离 Linux 被控端。
 
-## 四、仍需独立验证
+## 四、首版待验证项
 
 Windows 客户端尚需独立验证被控注册、两端远程会话、文件传输和中继回退。其他平台制品待构建。当前 ZIP 为本地验收产物，未发布 GitHub Release。请参阅[运行范围](../11-hosts/01-windows/01-overview.md)和[接口联调结果](../10-developer-api/01-client.md)。
 
 ## 五、2026-12-13 多平台源码构建
 
 [源码构建](../06-build/02-source.md)增加桌面与移动端矩阵、架构检查、归档完整性和 SHA-256 清单。工作流只从指定提交构建测试制品，保留 RustDesk 原生应用标识。构建计划和工作流已通过本地检查。实际成功的平台、产物和未验证项按提交在 Actions 中核对。
+
+## 六、2026-12-13 网页入口和 Windows 分发
+
+- `Profile.cs` 只从 API 根地址生成 `/webclient/`。非回环地址必须是 HTTPS。和原管理台一样，交给系统默认浏览器前先核对目标。不会向浏览器附加账号、服务器公钥或登录凭据。
+- `Window.xaml`、`Window.cs` 把网页入口放在管理台旁边。仅主控启动后说明原版的「未就绪」提示。注册仍需明确选择。
+- `Tests.cs` 覆盖 URL、端口和不合适的明文入口。Windows 本地共 41 项检查通过，解压包再次校验 104 个运行文件，完整 ZIP 为 107 项。没有改动 Rust、Flutter、FFI 或原版设置。
+- `lumapier-windows.yml` 仍对 PR 做离线测试。主分支与手动构建额外打包并复查，上传可单独分发的 ZIP 及摘要。参见 [Windows 构建说明](../06-build/01-windows.md)。
 
 [返回文档中心](../README.md)

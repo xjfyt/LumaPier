@@ -7,6 +7,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $docs = Join-Path $root 'docs'
 $index = Get-Content -LiteralPath (Join-Path $docs 'README.md') -Raw -Encoding utf8
 $files = @('README.md', 'AGENTS.md', 'docs/README.md', 'docs/README-ZH.md', 'docs/00-doc-rules.md', 'tools/lumapier-windows/README.md')
+$files += 'docs/assets/README.md'
 foreach ($directory in Get-ChildItem -LiteralPath $docs -Directory -Filter '??-*') {
     if ($directory.Name -notmatch '^\d{2}-') { continue }
     foreach ($file in Get-ChildItem -LiteralPath $directory.FullName -Filter '*.md' -File -Recurse) {

@@ -70,12 +70,14 @@ namespace LumaPier
             OnClick("Copy", Copy);
             OnClick("Export", Export);
             OnClick("Console", OpenConsole);
+            OnClick("WebClient", OpenWebClient);
             Find<Button>("Health").Click += async delegate { await CheckHealth(); };
             OnClick("Start", Start);
             OnClick("Help", () => MessageBox.Show(Window,
                 "1. 打开管理员提供的本机配置文件，或粘贴 RustDesk 配置串。请核对服务器和公钥。\n\n" +
                 "2. 点击「检测 API」查看服务状态，点击「启动 RustDesk」打开原版。已有安装时请复制配置串，进入原版设置中的「网络」导入。\n\n" +
                 "3. 如需保存全部四项设置或指定中继，请在原版网络设置中导入并确认。\n\n" +
+                "4. 点击「网页连接」可以直接使用浏览器。请核对地址后登录，并请对方确认连接请求。\n\n" +
                 "配置串可以还原服务器信息，请只通过可信渠道分享。使用本机转发时，请先建立隧道。",
                 "光渡使用说明", MessageBoxButton.OK, MessageBoxImage.Information));
             Window.Loaded += async delegate {
@@ -207,6 +209,14 @@ namespace LumaPier
             Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
         }
 
+        private void OpenWebClient()
+        {
+            var url = Profile.WebClientUrl(api.Text);
+            if (!Confirm("将在默认浏览器中打开网页客户端。请核对下方地址，并在网页中登录。\n\n" +
+                         url.AbsoluteUri + "\n\n此操作不会启动或注册本机的 RustDesk。", url)) return;
+            Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
+        }
+
         private void Start()
         {
             var profile = Current();
@@ -216,7 +226,8 @@ namespace LumaPier
             if (profile.Relay.Length > 0) action += "\n便携启动时中继由 ID 服务器下发，指定中继请在原版中导入。";
             if (!Confirm(action + "\n\nID 服务器  " + profile.Host + "\nAPI  " + profile.Api + "\n\n原版客户端会使用当前 Windows 用户的 RustDesk 数据。", url)) return;
             Client.Start(profile, hostMode);
-            Note("已请求打开 RustDesk。切换配置前，请先完全退出原版客户端。");
+            Note(hostMode ? "已请求启动并注册本机。请核实对方身份后再接受连接。"
+                          : "已请求打开主控窗口。本机没有注册为被控端，底部可能显示「未就绪」。");
         }
     }
 }

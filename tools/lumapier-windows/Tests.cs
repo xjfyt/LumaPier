@@ -37,6 +37,9 @@ namespace LumaPier
             Check(Profile.Decode("{\"key\":\"" + Key + "\",\"host\":\"[2001:db8::1]\"}").Relay == "", "Optional relay");
             Check(Profile.ConsoleUrl("http://localhost:21114/").AbsoluteUri == "http://localhost:21114/_admin/", "Loopback console");
             Check(Profile.ConsoleUrl("https://[2001:db8::1]:443").IsDefaultPort, "IPv6 console");
+            Check(Profile.WebClientUrl("http://127.0.0.1:21114/").AbsoluteUri == "http://127.0.0.1:21114/webclient/", "Loopback browser client");
+            Check(Profile.WebClientUrl("https://desk.invalid:8443").AbsoluteUri == "https://desk.invalid:8443/webclient/", "Browser client with TLS port");
+            Invalid(() => Profile.WebClientUrl("http://desk.invalid"), "Browser client requires HTTPS off loopback");
             var file = Path.Combine(folder, "local.json");
             File.WriteAllText(file, json, Encoding.UTF8);
             Check(Profile.ReadFile(file).Host == "id.invalid:21116", "UTF-8 BOM");
@@ -89,6 +92,9 @@ namespace LumaPier
             Check(host.Text == "", "Manual edit state");
             ((Button)window.FindName("Health")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(((TextBlock)window.FindName("Notice")).Text == "请先填写 API 根地址。", "Empty API guidance");
+            ((TextBox)window.FindName("Api")).Text = "http://desk.invalid";
+            ((Button)window.FindName("WebClient")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(((TextBlock)window.FindName("Notice")).Text.Contains("HTTPS") && register.IsChecked == false, "Browser action explains transport requirement");
             window.Close();
         }
 

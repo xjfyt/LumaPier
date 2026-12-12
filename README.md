@@ -6,11 +6,15 @@ LumaPier pairs a small Windows configuration tool with the official **RustDesk 1
 
 This repository retains the RustDesk source tree and history. The LumaPier launcher lives in [tools/lumapier-windows](tools/lumapier-windows/README.md). It uses the original RustDesk binaries and leaves the Rust and Flutter engines, signature checks and update trust unchanged.
 
+[Windows launcher downloads](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml) · [Native Windows, macOS, Linux, Android and iOS builds](docs/06-build/02-source.md) · [Self-hosting guide](https://github.com/xjfyt/lumapier-server/blob/main/docs/02-getting-started/02-offline.md)
+
+![Windows launcher with example server details](docs/assets/windows-launcher.png)
+
 ## Get started on Windows
 
 1. Extract the complete LumaPier package. Keep `LumaPier.exe` and `runtime/` together. The launcher is currently in Chinese.
 2. Open `LumaPier.exe` as a regular user. Load a trusted JSON or TXT profile, paste a RustDesk configuration string or enter the server details.
-3. Verify the addresses and public key. Choose **检测 API** to check the management service, **打开管理台** to open the console or **启动 RustDesk** to launch the client.
+3. Verify the addresses and public key. Choose **检测 API** to check the service, **网页连接** for the browser client, **打开管理台** for administration or **启动 RustDesk** to open the desktop app. Browser sessions use HTTPS or a loopback address and require a separate sign-in.
 
 The default mode starts RustDesk with `--no-server`. Its connection indicator can remain unready while login and address book access work. To register this device for incoming requests, exit RustDesk, select **同时注册本机为可连接设备** and confirm the launch.
 
