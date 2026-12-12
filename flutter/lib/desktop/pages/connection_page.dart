@@ -309,13 +309,10 @@ class _ConnectionPageState extends State<ConnectionPage>
         Expanded(
             child: Column(
           children: [
-            Row(
-              children: [
-                Flexible(child: _buildRemoteIDTextField(context)),
-              ],
-            ).marginOnly(top: 22),
-            SizedBox(height: 12),
-            Divider().paddingOnly(right: 12),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: _buildRemoteIDTextField(context),
+            ).marginOnly(top: 16, right: 12, bottom: 16),
             Expanded(child: PeerTabPage()),
           ],
         ).paddingOnly(left: 12.0)),
@@ -378,19 +375,37 @@ class _ConnectionPageState extends State<ConnectionPage>
   /// UI for the remote ID TextField.
   /// Search for a peer.
   Widget _buildRemoteIDTextField(BuildContext context) {
-    var w = Container(
-      width: 320 + 20 * 2,
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 22),
+    final theme = Theme.of(context);
+    final accent = connectionAccent(theme);
+    final inputBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(10),
+      borderSide:
+          BorderSide(color: theme.colorScheme.onSurface.withOpacity(0.46)),
+    );
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 720),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-          borderRadius: const BorderRadius.all(Radius.circular(13)),
-          border: Border.all(color: Theme.of(context).colorScheme.background)),
-      child: Ink(
-        child: Column(
+        color: Color.alphaBlend(
+            accent.withOpacity(0.055), theme.scaffoldBackgroundColor),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withOpacity(0.18)),
+      ),
+      child: LayoutBuilder(builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final inline = width >= 500;
+        final actionsWidth = inline ? 180.0 : width;
+        final fieldWidth = inline ? width - actionsWidth - 12 : width;
+        return Column(
           children: [
-            getConnectionPageTitle(context, false).marginOnly(bottom: 15),
-            Row(
+            getConnectionPageTitle(context, false).marginOnly(bottom: 12),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Expanded(
+                SizedBox(
+                    width: fieldWidth,
                     child: RawAutocomplete<Peer>(
                   optionsBuilder: (TextEditingValue textEditingValue) {
                     if (textEditingValue.text == '') {
@@ -457,19 +472,30 @@ class _ConnectionPageState extends State<ConnectionPage>
                           style: const TextStyle(
                             fontFamily: 'WorkSans',
                             fontSize: 22,
-                            height: 1.4,
+                            fontWeight: FontWeight.w600,
+                            height: 1.25,
                           ),
                           maxLines: 1,
-                          cursorColor:
-                              Theme.of(context).textTheme.titleLarge?.color,
+                          cursorColor: accent,
                           decoration: InputDecoration(
-                              filled: false,
+                              filled: true,
+                              fillColor: theme.scaffoldBackgroundColor,
+                              enabledBorder: inputBorder,
+                              focusedBorder: inputBorder.copyWith(
+                                  borderSide:
+                                      BorderSide(color: accent, width: 2)),
                               counterText: '',
+                              hintStyle: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.normal,
+                                color: theme.colorScheme.onSurface
+                                    .withOpacity(0.62),
+                              ),
                               hintText: _idInputFocused.value
                                   ? null
                                   : translate('Enter Remote ID'),
                               contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 15, vertical: 13)),
+                                  horizontal: 14, vertical: 10)),
                           controller: fieldTextEditingController,
                           inputFormatters: [IDTextInputFormatter()],
                           onChanged: (v) {
@@ -501,25 +527,25 @@ class _ConnectionPageState extends State<ConnectionPage>
                     maxHeight = maxHeight.clamp(0, 200);
 
                     return Align(
-                      alignment: Alignment.topLeft,
+                      alignment: AlignmentDirectional.topStart,
                       child: Container(
                           decoration: BoxDecoration(
                             boxShadow: [
                               BoxShadow(
-                                color: Colors.black.withOpacity(0.3),
-                                blurRadius: 5,
-                                spreadRadius: 1,
+                                color: theme.shadowColor.withOpacity(0.16),
+                                blurRadius: 12,
+                                offset: const Offset(0, 4),
                               ),
                             ],
                           ),
                           child: ClipRRect(
-                              borderRadius: BorderRadius.circular(5),
+                              borderRadius: BorderRadius.circular(10),
                               child: Material(
-                                elevation: 4,
+                                color: theme.scaffoldBackgroundColor,
                                 child: ConstrainedBox(
                                   constraints: BoxConstraints(
                                     maxHeight: maxHeight,
-                                    maxWidth: 319,
+                                    maxWidth: fieldWidth,
                                   ),
                                   child: _allPeersLoader.peers.isEmpty &&
                                           !_allPeersLoader.isPeersLoaded
@@ -548,39 +574,72 @@ class _ConnectionPageState extends State<ConnectionPage>
                     );
                   },
                 )),
+                SizedBox(
+                  width: actionsWidth,
+                  child: _connectionActions(context),
+                ),
               ],
             ),
-            Padding(
-              padding: const EdgeInsets.only(top: 13.0),
-              child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-                SizedBox(
-                  height: 28.0,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      onConnect();
-                    },
-                    child: Text(translate("Connect")),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  height: 28.0,
-                  width: 28.0,
-                  decoration: BoxDecoration(
-                    border: Border.all(color: Theme.of(context).dividerColor),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Center(
-                    child: StatefulBuilder(
-                      builder: (context, setState) {
-                        var offset = Offset(0, 0);
-                        return Obx(() => InkWell(
-                              child: _menuOpen.value
-                                  ? Transform.rotate(
-                                      angle: pi,
-                                      child: Icon(IconFont.more, size: 14),
-                                    )
-                                  : Icon(IconFont.more, size: 14),
+          ],
+        );
+      }),
+    );
+  }
+
+  Widget _connectionActions(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = connectionAccent(theme);
+    final radius = BorderRadius.circular(10);
+    return Row(
+      children: [
+        Expanded(
+          child: ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              foregroundColor: theme.scaffoldBackgroundColor,
+              backgroundColor: accent,
+              elevation: 0,
+              minimumSize: const Size(0, 48),
+              visualDensity: VisualDensity.standard,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              shape: RoundedRectangleBorder(borderRadius: radius),
+            ),
+            onPressed: () {
+              onConnect();
+            },
+            child: Text(translate('Connect'),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                    fontSize: 16, fontWeight: FontWeight.w600)),
+          ),
+        ),
+        const SizedBox(width: 8),
+        SizedBox.square(
+          dimension: 48,
+          child: Tooltip(
+            message: translate('More'),
+            child: Semantics(
+              button: true,
+              child: StatefulBuilder(
+                builder: (context, setState) {
+                  var offset = Offset(0, 0);
+                  return Obx(() => Material(
+                        color: _menuOpen.value
+                            ? accent.withOpacity(0.12)
+                            : theme.scaffoldBackgroundColor,
+                        shape: RoundedRectangleBorder(
+                          side: BorderSide(color: accent.withOpacity(0.7)),
+                          borderRadius: radius,
+                        ),
+                        child: InkWell(
+                              borderRadius: radius,
+                              hoverColor: accent.withOpacity(0.10),
+                              focusColor: accent.withOpacity(0.16),
+                              highlightColor: accent.withOpacity(0.22),
+                              child: Transform.rotate(
+                                angle: _menuOpen.value ? pi : 0,
+                                child: Icon(IconFont.more,
+                                    size: 18, color: accent),
+                              ),
                               onTapDown: (e) {
                                 offset = e.globalPosition;
                               },
@@ -651,18 +710,14 @@ class _ConnectionPageState extends State<ConnectionPage>
                                   _menuOpen.value = false;
                                 });
                               },
-                            ));
-                      },
-                    ),
-                  ),
-                ),
-              ]),
+                        ),
+                      ));
+                },
+              ),
             ),
-          ],
+          ),
         ),
-      ),
+      ],
     );
-    return Container(
-        constraints: const BoxConstraints(maxWidth: 600), child: w);
   }
 }

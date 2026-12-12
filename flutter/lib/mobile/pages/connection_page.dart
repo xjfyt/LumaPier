@@ -148,20 +148,34 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// UI for the remote ID TextField.
   /// Search for a peer and connect to it if the id exists.
   Widget _buildRemoteIDTextField() {
-    final w = SizedBox(
-      height: 84,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
-        child: Ink(
-          decoration: BoxDecoration(
-            color: Theme.of(context).cardColor,
-            borderRadius: BorderRadius.all(Radius.circular(13)),
+    final theme = Theme.of(context);
+    final accent = connectionAccent(theme);
+    final secondary = theme.colorScheme.onSurface.withOpacity(0.65);
+    final w = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 2),
+      child: ListenableBuilder(
+        listenable: _idFocusNode,
+        builder: (context, child) => Material(
+          color: Color.alphaBlend(
+              accent.withOpacity(0.055), theme.scaffoldBackgroundColor),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: _idFocusNode.hasFocus
+                ? BorderSide(color: accent, width: 2)
+                : BorderSide(color: accent.withOpacity(0.70)),
           ),
-          child: Row(
+          child: Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(16, 10, 10, 10),
+            child: child,
+          ),
+        ),
+        child: LayoutBuilder(builder: (context, constraints) {
+          final menuWidth = constraints.maxWidth.clamp(0.0, 320.0).toDouble();
+          return Row(
             children: <Widget>[
               Expanded(
-                child: Container(
-                  padding: const EdgeInsets.only(left: 16, right: 16),
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
                   child: RawAutocomplete<Peer>(
                     optionsBuilder: (TextEditingValue textEditingValue) {
                       if (textEditingValue.text == '') {
@@ -230,27 +244,23 @@ class _ConnectionPageState extends State<ConnectionPage> {
                         onChanged: (String text) {
                           _idController.id = text;
                         },
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontFamily: 'WorkSans',
-                          fontWeight: FontWeight.bold,
-                          fontSize: 30,
-                          color: MyTheme.idColor,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 26,
+                          color: accent,
                         ),
                         decoration: InputDecoration(
                           labelText: translate('Remote ID'),
-                          // hintText: 'Enter your remote ID',
+                          filled: false,
                           border: InputBorder.none,
-                          helperStyle: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 16,
-                            color: MyTheme.darkGray,
-                          ),
-                          labelStyle: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 16,
-                            letterSpacing: 0.2,
-                            color: MyTheme.darkGray,
-                          ),
+                          contentPadding:
+                              const EdgeInsets.symmetric(vertical: 4),
+                          labelStyle: TextStyle(
+                              fontWeight: FontWeight.w500,
+                              fontSize: 17,
+                              color: secondary),
+                          floatingLabelStyle: TextStyle(color: accent),
                         ),
                         inputFormatters: [IDTextInputFormatter()],
                         onSubmitted: (_) {
@@ -278,25 +288,25 @@ class _ConnectionPageState extends State<ConnectionPage> {
                       }
                       maxHeight = maxHeight.clamp(0, 200);
                       return Align(
-                          alignment: Alignment.topLeft,
+                          alignment: AlignmentDirectional.topStart,
                           child: Container(
                               decoration: BoxDecoration(
                                 boxShadow: [
                                   BoxShadow(
-                                    color: Colors.black.withOpacity(0.3),
-                                    blurRadius: 5,
-                                    spreadRadius: 1,
+                                    color: theme.shadowColor.withOpacity(0.16),
+                                    blurRadius: 12,
+                                    offset: const Offset(0, 4),
                                   ),
                                 ],
                               ),
                               child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(5),
+                                  borderRadius: BorderRadius.circular(10),
                                   child: Material(
-                                      elevation: 4,
+                                      color: theme.scaffoldBackgroundColor,
                                       child: ConstrainedBox(
                                           constraints: BoxConstraints(
                                             maxHeight: maxHeight,
-                                            maxWidth: 320,
+                                            maxWidth: menuWidth,
                                           ),
                                           child: _allPeersLoader
                                                       .peers.isEmpty &&
@@ -327,25 +337,31 @@ class _ConnectionPageState extends State<ConnectionPage> {
               Obx(() => Offstage(
                     offstage: _idEmpty.value,
                     child: IconButton(
+                        tooltip: translate('Clear'),
                         onPressed: () {
                           setState(() {
                             _idController.clear();
                           });
                         },
-                        icon: Icon(Icons.clear, color: MyTheme.darkGray)),
+                        icon: Icon(Icons.clear, color: secondary)),
                   )),
-              SizedBox(
-                width: 60,
-                height: 60,
+              Material(
+                color: accent,
+                borderRadius: BorderRadius.circular(12),
+                clipBehavior: Clip.antiAlias,
                 child: IconButton(
-                  icon: const Icon(Icons.arrow_forward,
-                      color: MyTheme.darkGray, size: 45),
+                  tooltip: translate('Connect'),
+                  constraints:
+                      const BoxConstraints.tightFor(width: 48, height: 48),
+                  color: theme.scaffoldBackgroundColor,
+                  iconSize: 26,
+                  icon: const Icon(Icons.arrow_forward),
                   onPressed: onConnect,
                 ),
               ),
             ],
-          ),
-        ),
+          );
+        }),
       ),
     );
     final child = Column(children: [

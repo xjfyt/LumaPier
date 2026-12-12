@@ -28,8 +28,13 @@ class _OutgoingClient extends Fake implements RustdeskImpl {
       {required String k, required String v, dynamic hint}) async {}
   @override
   String translate(
-          {required String name, required String locale, dynamic hint}) =>
-      '';
+      {required String name, required String locale, dynamic hint}) {
+    if (name == 'Control Remote Desktop') {
+      return 'Eine Verbindung zum entfernten Desktop herstellen';
+    }
+    return name == 'Connect' ? 'Verbinden' : '';
+  }
+
   @override
   Future<String> mainGetLastRemoteId({dynamic hint}) async => '';
   @override
@@ -39,18 +44,20 @@ class _OutgoingClient extends Fake implements RustdeskImpl {
 }
 
 void main() {
-  testWidgets('refreshing recent peers keeps the remote ID caret',
+  testWidgets('remote ID keeps its caret across peer refresh and window resize',
       (tester) async {
     isTest = true;
     platformFFI.setBindingForTesting(_OutgoingClient());
     await initGlobalFFI();
-    await tester.pumpWidget(MaterialApp(
-      theme: MyTheme.lightTheme,
-      home: ChangeNotifierProvider.value(
-        value: gFFI.peerTabModel,
-        child: const Scaffold(body: ConnectionPage()),
-      ),
-    ));
+    Widget page(ThemeData theme) => MaterialApp(
+          theme: theme,
+          home: ChangeNotifierProvider.value(
+            value: gFFI.peerTabModel,
+            child: const Scaffold(body: ConnectionPage()),
+          ),
+        );
+
+    await tester.pumpWidget(page(MyTheme.lightTheme));
     final field = find.descendant(
         of: find.byType(RawAutocomplete<Peer>),
         matching: find.byType(TextField));
@@ -60,6 +67,18 @@ void main() {
     await platformFFI.tryHandle({'name': LoadEvent.recent, 'peers': '[]'});
     await tester.pumpAndSettle();
 
+    expect(tester.widget<TextField>(field).controller!.selection,
+        const TextSelection.collapsed(offset: 3));
+    final connect = find.widgetWithText(ElevatedButton, 'Verbinden');
+    expect(tester.getRect(field).right, lessThan(tester.getRect(connect).left));
+
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 640);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(page(MyTheme.darkTheme));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.getRect(field).bottom, lessThan(tester.getRect(connect).top));
     expect(tester.widget<TextField>(field).controller!.selection,
         const TextSelection.collapsed(offset: 3));
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
