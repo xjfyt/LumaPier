@@ -7,7 +7,7 @@
 - 光渡 Windows 工具位于 `tools/lumapier-windows/`。工具变更优先留在该目录，保持上游 RustDesk 默认会话路径、原版签名和更新信任。不要在本地运行桥代码生成器。
 - 在 Windows x64 使用 `pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Test` 验证工具。分发时使用 `-Package` 并核对压缩包与校验文件，不打包运行目录中的私有配置。
 - 联调使用已授权的独立测试服务与一次性账户。不要改动用户已有安装或配置，不在仓库、日志、截图和发布包中保存真实设备标识、服务器配置、密钥或凭据。
-- 光渡仅自动运行启动器的轻量 CI。其他构建与维护按[工作流说明](docs/06-build/01-windows.md)手动选择。下方 RustDesk 原仓的临时分支、PR 和自动 CI 流程仅用于向上游贡献，不能据此向外发布或推送。
+- 启动器按[Windows 工作流说明](docs/06-build/01-windows.md)验证。多平台原生客户端按[构建清单或手动选择](docs/06-build/02-source.md)构建并保留测试制品。下方 RustDesk 原仓的临时分支、PR 和自动 CI 流程仅用于向上游贡献，不能据此向外发布或推送。
 
 以下保留 RustDesk 的工程约定。修改已有代码时检查每条变化路径，在交付说明中列出回归范围与必要性。
 

@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 本地构建与隔离验收<br>
 > **对应代码** — [Windows 工具](../../tools/lumapier-windows/README.md)、[构建脚本](../../tools/lumapier-windows/build.ps1)、[工作流](../../.github/workflows/lumapier-windows.yml)<br>
 > **维护提示** — 新增可见功能、变更验证范围或正式发布后，追加对应日期记录。<br>
-> **最后验证** — 2026-12-12
+> **最后验证** — 2026-12-13
 
 ## 一、2026-12-12 首版 Windows 接入工具
 
@@ -32,5 +32,9 @@
 ## 四、仍需独立验证
 
 Windows 客户端尚需独立验证被控注册、两端远程会话、文件传输和中继回退。其他平台制品待构建。当前 ZIP 为本地验收产物，未发布 GitHub Release。请参阅[运行范围](../11-hosts/01-windows/01-overview.md)和[接口联调结果](../10-developer-api/01-client.md)。
+
+## 五、2026-12-13 多平台源码构建
+
+[源码构建](../06-build/02-source.md)增加桌面与移动端矩阵、架构检查、归档完整性和 SHA-256 清单。工作流只从指定提交构建测试制品，保留 RustDesk 原生应用标识。构建计划和工作流已通过本地检查。实际成功的平台、产物和未验证项按提交在 Actions 中核对。
 
 [返回文档中心](../README.md)
