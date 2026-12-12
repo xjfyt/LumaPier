@@ -368,6 +368,8 @@ pub enum Data {
         recording: bool,
         block_input: bool,
         privacy_mode: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        locked_permissions: Vec<String>,
         from_switch: bool,
     },
     ChatMessage {

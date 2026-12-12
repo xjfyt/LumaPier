@@ -590,9 +590,11 @@ impl Connection<'_> {
             controlled_context,
             is_kcp,
         } = meta;
-        // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
-        let control_permissions = None;
+        let control_permissions = control_permissions.and_then(|mut policy| {
+            policy.permissions = managed_permissions::denials_only(policy.permissions);
+            (policy.permissions != 0).then_some(policy)
+        });
         let _raii_id = raii::ConnectionID::new(id);
         let _raii_control_permissions_id =
             raii::ControlPermissionsID::new(id, &control_permissions);
@@ -860,6 +862,11 @@ impl Connection<'_> {
                             conn.chat_unanswered = false;
                         }
                         ipc::Data::SwitchPermission{name, enabled} => {
+                            if enabled && conn.control_permissions.as_ref().is_some_and(|policy| {
+                                managed_permissions::locked_switches(policy.permissions).any(|key| key == name)
+                            }) {
+                                continue;
+                            }
                             log::info!("Change permission {} -> {}", name, enabled);
                             // Android broadcasts these to every connection; only remote sessions use them.
                             if (&name == "keyboard" || &name == "clipboard") && !conn.is_remote() {
@@ -2518,6 +2525,15 @@ impl Connection<'_> {
             recording: self.recording,
             block_input: self.block_input,
             privacy_mode: self.privacy_mode,
+            locked_permissions: self
+                .control_permissions
+                .as_ref()
+                .map(|policy| {
+                    managed_permissions::locked_switches(policy.permissions)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
             from_switch: self.from_switch,
         });
     }

@@ -666,6 +666,8 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
     final canModifyPermission =
         bind.mainGetBuildinOption(key: kOptionEnablePermChangeInAcceptWindow) !=
             'N';
+    bool canChange(String name) =>
+        canModifyPermission && !client.lockedPermissions.contains(name);
     return Container(
       width: double.infinity,
       height: 160.0,
@@ -712,7 +714,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                           });
                         },
                         translate('Enable audio'),
-                        canModify: canModifyPermission,
+                        canModify: canChange('audio'),
                       ),
                       buildPermissionIcon(
                         client.recording,
@@ -727,7 +729,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                           });
                         },
                         translate('Enable recording session'),
-                        canModify: canModifyPermission,
+                        canModify: canChange('recording'),
                       ),
                     ]
                   : [
@@ -744,7 +746,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                           });
                         },
                         translate('Enable keyboard/mouse'),
-                        canModify: canModifyPermission,
+                        canModify: canChange('keyboard'),
                       ),
                       buildPermissionIcon(
                         client.clipboard,
@@ -759,7 +761,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                           });
                         },
                         translate('Enable clipboard'),
-                        canModify: canModifyPermission,
+                        canModify: canChange('clipboard'),
                       ),
                       buildPermissionIcon(
                         client.audio,
@@ -774,7 +776,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                           });
                         },
                         translate('Enable audio'),
-                        canModify: canModifyPermission,
+                        canModify: canChange('audio'),
                       ),
                       buildPermissionIcon(
                         client.file,
@@ -789,7 +791,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                           });
                         },
                         translate('Enable file copy and paste'),
-                        canModify: canModifyPermission,
+                        canModify: canChange('file'),
                       ),
                       buildPermissionIcon(
                         client.restart,
@@ -804,7 +806,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                           });
                         },
                         translate('Enable remote restart'),
-                        canModify: canModifyPermission,
+                        canModify: canChange('restart'),
                       ),
                       buildPermissionIcon(
                         client.recording,
@@ -819,7 +821,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                           });
                         },
                         translate('Enable recording session'),
-                        canModify: canModifyPermission,
+                        canModify: canChange('recording'),
                       ),
                       // only windows support block input
                       if (isWindows)
@@ -836,7 +838,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                             });
                           },
                           translate('Enable blocking user input'),
-                          canModify: canModifyPermission,
+                          canModify: canChange('block_input'),
                         ),
                       if (bind.mainSupportedPrivacyModeImpls() != '[]')
                         buildPermissionIcon(
@@ -852,7 +854,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                             });
                           },
                           translate('Enable privacy mode'),
-                          canModify: canModifyPermission,
+                          canModify: canChange('privacy_mode'),
                         )
                     ],
             ),
