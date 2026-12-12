@@ -41,7 +41,7 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
 
 | 入口 | 触发与影响 |
 |---|---|
-| [LumaPier Windows](../../.github/workflows/lumapier-windows.yml) | 在 `master` 推送或 PR 中匹配工具目录、本工作流或 `LICENCE` 的变更时自动运行，也可手动执行。只读检出工具与许可，执行 `-Test`，不签名、不上传、不发布 |
+| [LumaPier Windows](../../.github/workflows/lumapier-windows.yml) | 在 `master` 推送或 PR 中匹配启动器、编号文档、首页、规则、本工作流或 `LICENCE` 的变更时自动运行，也可手动执行。只读检出，执行文档严格检查及 `-Test`，不签名、不上传、不发布 |
 | [原版 Rust CI](../../.github/workflows/ci.yml) 与 [Flutter CI](../../.github/workflows/flutter-ci.yml) | 仅手动触发。修改原版功能时根据实际影响选择平台进行验证 |
 | [Flutter nightly](../../.github/workflows/flutter-nightly.yml)、[标签构建](../../.github/workflows/flutter-tag.yml)、[F-Droid](../../.github/workflows/fdroid.yml) | 保留手动入口，可能使用签名材料或产生发行内容。普通推送、标签和定时事件均不会触发 |
 | [证书根列表更新](../../.github/workflows/update-webpki-roots.yml)、[缓存维护](../../.github/workflows/clear-cache.yml) | 仅手动触发。前者会写分支并申请合并，后者清理仓库缓存 |

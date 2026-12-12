@@ -23,8 +23,14 @@
 | 原版客户端 | Windows 11 x64 使用独立测试账户完成登录、地址簿刷新、设备分组核对和登出，测试后退出并清除隔离资料 |
 | CI 配置 | 专用工作流通过本地语法检查。按相同检出范围在 Windows 本地执行验证命令，未把本地运行计为托管平台结果 |
 
-## 三、仍需独立验证
+## 三、与服务端的联合验证
 
-本记录未覆盖实际设备注册、两端远程会话、文件传输、中继回退或多平台制品。当前 ZIP 为本地验收产物，本页不代表已经发布 GitHub Release。请参阅[运行范围](../11-hosts/01-windows/01-overview.md)和[接口联调结果](../10-developer-api/01-client.md)。
+管理台现可将 `profiles/local.json` 追加到管理员挂载的已验收 Windows 压缩包。浏览器核验新包摘要，107 个原始文件内容均保持一致。JSON 仅包含 host、relay、api 和 key，不包含账号口令。下载的预配置包应保存在受信环境中。
+
+[服务端验收表](https://github.com/xjfyt/lumapier-server/blob/f18acd65f904d4079ddcf527fda79a248201bbf4/docs/08-progress/01-acceptance.md)另行记录了原版 Linux 客户端直连、中继、文件传输、管理员断开，以及 Edge 经 WebSocket 的交互。上述远控验证使用隔离 Linux 被控端。
+
+## 四、仍需独立验证
+
+Windows 客户端尚需独立验证被控注册、两端远程会话、文件传输和中继回退。其他平台制品待构建。当前 ZIP 为本地验收产物，未发布 GitHub Release。请参阅[运行范围](../11-hosts/01-windows/01-overview.md)和[接口联调结果](../10-developer-api/01-client.md)。
 
 [返回文档中心](../README.md)
