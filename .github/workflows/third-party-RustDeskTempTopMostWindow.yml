@@ -10,22 +10,18 @@ on:
             description: 'Target'
             required: true
             type: string
-            default: 'windows-2022'
         configuration:
             description: 'Configuration'
             required: true
             type: string
-            default: 'Release'
         platform:
             description: 'Platform'
             required: true
             type: string
-            default: 'x64'
         target_version:
             description: 'TargetVersion'
             required: true
             type: string
-            default: 'Windows10'
 
 env:
   project_path: WindowInjection/WindowInjection.vcxproj
@@ -55,5 +51,7 @@ jobs:
         if: ${{ inputs.upload-artifact }}
         with:
             name: topmostwindow-artifacts-${{ inputs.platform }}
+            if-no-files-found: error
+            retention-days: 7
             path: |
               ./${{ env.build_output_dir }}/WindowInjection.dll
