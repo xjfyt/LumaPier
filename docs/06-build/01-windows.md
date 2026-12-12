@@ -39,7 +39,7 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
 
 ## 三、GitHub Actions 范围
 
-从 [LumaPier Windows 运行记录](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml)选择对应提交且通过的主分支构建。下载 Artifacts 中的 `LumaPier-Windows-x64` 并先解开外层 ZIP。若要给服务端安装下载源，请把内层 ZIP 和校验文件原样交给管理员。若直接在本机使用，在上述命令中把 `$archive` 改为内层 ZIP 的实际路径，再校验和解压。
+从 [LumaPier Windows 运行记录](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml)选择对应提交且通过的主分支构建。下载 Artifacts 中的 `LumaPier-Launcher-Windows-x64` 并先解开外层 ZIP。内层文件仍为 `LumaPier-Windows-x64.zip` 和 `.zip.sha256`，要给服务端安装下载源时请将两者原样交给管理员。在本机使用时，把上述命令中的 `$archive` 改为内层 ZIP 的实际路径，再校验和解压。
 
 | 入口 | 触发与影响 |
 |---|---|

@@ -10,7 +10,8 @@
 
 | 需要 | 入口 |
 |---|---|
-| 第一次使用、切换服务器或导入已有客户端 | [中文使用指南](README-ZH.md) |
+| 第一次下载、选择系统版本、启动和卸载 | [从下载到第一次打开](02-getting-started/01-download.md) |
+| Windows 启动器、切换服务器或导入已有客户端 | [中文使用指南](README-ZH.md) |
 | 确认 Windows 要求与当前支持范围 | [Windows 运行说明](11-hosts/01-windows/01-overview.md) |
 | 准备 JSON、配置串或检查接口 | [客户端接入约定](10-developer-api/01-client.md) |
 | 编译 Windows 启动器、测试和核验原版分发包 | [Windows 构建和验证](06-build/01-windows.md) |

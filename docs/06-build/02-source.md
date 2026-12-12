@@ -64,9 +64,11 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 ## 五、构建记录与排查
 
-2026-12-13 的[首轮构建](https://github.com/xjfyt/lumapier/actions/runs/48995161453)对应 `ae4070c20b3e`。Windows x64 与 ARM64 均生成 ZIP、EXE、MSI，Linux x64 与 ARM64 均生成 DEB、RPM、SUSE RPM、AppImage。iOS 生成未签名 IPA，Android 生成 ARMv7、x64 两份 APK。该轮 Android ARM64 遇到 Maven Central 限流，通用 APK 随之跳过。macOS ARM64 应用在架构校验时遇到 `lipo` 参数顺序错误。
+2026-12-13 的[首轮构建](https://github.com/xjfyt/lumapier/actions/runs/48995161453)对应 `ae4070c20b3e`。Windows x64 与 ARM64 均生成 ZIP、EXE、MSI，Linux x64 与 ARM64 均生成 DEB、RPM、SUSE RPM、AppImage。iOS 生成未签名 IPA，Android 生成 ARMv7、x64 两份 APK。该轮 Android ARM64 遇到 Maven Central 限流，通用 APK 随之跳过。macOS 两种架构均完成应用编译，打包时遇到 `lipo` 参数顺序错误。
 
 从 GitHub 取回首轮 Windows 两个架构的安装包和 iOS 制品后，独立复算归档和内部文件的摘要，均与构建记录相符。Windows 自解压 EXE 的机器类型和 MSI 平台标识分别匹配 x64、ARM64。iOS 的主程序为 ARM64，应用版本为 1.5.5，构建号为 73。以上为静态检查，未执行安装。
+
+[首轮独立验收](https://github.com/xjfyt/lumapier/actions/runs/49002868572)取回源码构建的制品，七个目标均通过检查。Windows 和 Linux 的 x64、ARM64 均返回版本 1.5.5，四个目标都在隔离环境中显示主窗口。Windows 另验证了窗口响应。Android ARMv7 和 x64 的 APK 签名、包名、版本及 ABI 正确。iOS 未签名 IPA 通过应用目录、版本与 ARM64 架构检查。
 
 [第二轮构建](https://github.com/xjfyt/lumapier/actions/runs/48999876203)对应 `56fa444f1`，仅重跑 macOS 和 Android。修正了 `lipo` 参数顺序。[Android 打包脚本](../../.github/scripts/build_android_apk.sh)在临时网络错误时最多重试一次。[Gradle 初始化脚本](../../.github/scripts/lumapier-central.gradle)将 Maven Central 和[已重定向到 Central 的 JCenter](https://jfrog.com/blog/jcenter-sunset/) 请求改用 [Google Cloud 的 Central 镜像](https://docs.cloud.google.com/docs/buildpacks/java)。
 
