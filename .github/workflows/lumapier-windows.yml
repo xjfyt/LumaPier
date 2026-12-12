@@ -1,0 +1,39 @@
+name: LumaPier Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - "tools/lumapier-windows/**"
+      - ".github/workflows/lumapier-windows.yml"
+      - "LICENCE"
+  pull_request:
+    paths:
+      - "tools/lumapier-windows/**"
+      - ".github/workflows/lumapier-windows.yml"
+      - "LICENCE"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lumapier-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  launcher:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /LICENCE
+            /tools/lumapier-windows/
+
+      - name: Test profiles and build the Windows launcher offline
+        shell: pwsh
+        run: pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Test

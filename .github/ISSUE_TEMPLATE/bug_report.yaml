@@ -1,55 +1,42 @@
-name: 🐞 Bug report
-description: Thanks for taking the time to fill out this bug report! Please fill the form in **English**
+name: 问题反馈 / Bug report
+description: Report a LumaPier client issue in Chinese or English.
 labels: ["bug"]
 body:
-  - type: textarea
-    id: desc
+  - type: markdown
     attributes:
-      label: Bug Description
-      description: A clear and concise description of what the bug is (if it's a keyboard issue, provide the keyboard mode you're using. e.g. legacy, map, translate)
-    validations:
-      required: true
-  - type: textarea
-    id: reproduce
+      value: |
+        请隐藏真实服务器、配置串、设备 ID、公钥、口令、令牌和账户资料。
+        Redact server addresses, configuration strings, device IDs, public keys and account details.
+  - type: dropdown
+    id: component
     attributes:
-      label: How to Reproduce
-      description: What steps can we take to reproduce this behavior?
-    validations:
-      required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: Expected Behavior
-      description: A clear and concise description of what you expected to happen
-    validations:
-      required: true
-  - type: input
-    id: os
-    attributes:
-      label: Operating system(s) on local (controlling) side and remote (controlled) side
-      description: What operating system(s) do you see this bug on? local (controlling) side -> remote (controlled) side.
-      placeholder: |
-        Windows 10 -> osx
+      label: 涉及模块 / Component
+      options:
+        - Windows 接入工具 / Launcher
+        - RustDesk 原版窗口 / Original client
+        - 构建或打包 / Build or package
+        - 文档 / Documentation
+        - 其他 / Other
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: RustDesk Version(s) on local (controlling) side and remote (controlled) side
-      description: What RustDesk version(s) do you see this bug on? local (controlling) side -> remote (controlled) side.
-      placeholder: |
-        1.1.9 -> 1.1.8
+      label: 系统及版本 / Platform and versions
+      description: 请写明系统、光渡和 RustDesk 版本，涉及服务端时提供版本号。
     validations:
       required: true
   - type: textarea
-    id: screenshots
+    id: reproduce
     attributes:
-      label: Screenshots
-      description: Please add screenshots to help explain your problem, if applicable, please upload video.
+      label: 复现步骤 / Steps to reproduce
+      description: 请区分独立启动、已安装客户端导入和原版窗口中的操作。
     validations:
       required: true
   - type: textarea
-    id: context
+    id: result
     attributes:
-      label: Additional Context
-      description: Add any additonal context about the problem here
+      label: 预期及实际结果 / Expected and actual behavior
+      description: 如有截图或错误提示，请先脱敏。
+    validations:
+      required: true
