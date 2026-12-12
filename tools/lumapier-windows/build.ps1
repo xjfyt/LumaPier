@@ -1,6 +1,6 @@
 #requires -Version 7.2
 [CmdletBinding()]
-param([switch]$Bundle, [switch]$Test)
+param([switch]$Bundle, [switch]$Test, [switch]$Package)
 
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or -not [Environment]::Is64BitOperatingSystem) {
@@ -9,8 +9,8 @@ if (-not $IsWindows -or -not [Environment]::Is64BitOperatingSystem) {
 
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\target'))
 $build = [IO.Directory]::CreateDirectory((Join-Path $root 'lumapierBuild')).FullName
-$package = [IO.Directory]::CreateDirectory((Join-Path $root 'lumapierWindows')).FullName
-$runtime = Join-Path $package 'runtime'
+$appDir = [IO.Directory]::CreateDirectory((Join-Path $root 'lumapierWindows')).FullName
+$runtime = Join-Path $appDir 'runtime'
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $compiler = Join-Path $framework 'csc.exe'
 
@@ -110,6 +110,7 @@ function Build-LumaPier {
     if ($LASTEXITCODE) { throw 'LumaPier compilation failed.' }
 }
 
+if ($Package) { $Bundle = $true; $Test = $true }
 if ($Bundle) { Expand-RustDeskRelease }
 if ($Bundle -or $Test) {
     $tests = Join-Path $build 'LumaPier.Tests.exe'
@@ -125,7 +126,34 @@ if ($Bundle -or $Test) {
 }
 
 New-LumaPierIcon
-Build-LumaPier -Output (Join-Path $package 'LumaPier.exe')
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination (Join-Path $package 'README.md')
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\LICENCE') -Destination (Join-Path $package 'LICENCE')
+Build-LumaPier -Output (Join-Path $appDir 'LumaPier.exe')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination (Join-Path $appDir 'README.md')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\LICENCE') -Destination (Join-Path $appDir 'LICENCE')
 Write-Output 'Built target\lumapierWindows\LumaPier.exe'
+
+if ($Package) {
+    # The live directory may also contain private profiles. Select only public artifacts.
+    $name = 'LumaPier-Windows-x64.zip'
+    $zip = Join-Path $build $name
+    $temp = Join-Path $build ([guid]::NewGuid().ToString() + '.zip')
+    $expected = @('LumaPier.exe', 'README.md', 'LICENCE') + @(Get-ChildItem -LiteralPath $runtime -File -Recurse | ForEach-Object {
+        [IO.Path]::GetRelativePath($appDir, $_.FullName).Replace('\', '/')
+    })
+    $archive = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($member in $expected) {
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $appDir $member), $member) | Out-Null
+        }
+    } finally { $archive.Dispose() }
+    $contents = [IO.Compression.ZipFile]::OpenRead($temp)
+    try {
+        $actual = @($contents.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+        if ($actual.Count -ne 107 -or (Compare-Object $expected $actual -CaseSensitive)) {
+            throw 'Unexpected distribution contents.'
+        }
+    } finally { $contents.Dispose() }
+    Move-Item -LiteralPath $temp -Destination $zip -Force
+    $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath "$zip.sha256" -Value "$hash  $name" -Encoding ascii
+    Write-Output "Verified $name and wrote its SHA-256 checksum."
+}

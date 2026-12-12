@@ -12,6 +12,8 @@
 3. 若 API 指向本机，请先建立管理员提供的本机转发，或启动本机服务。点击「检测 API」检查服务状态。点击「打开管理台」会在浏览器中打开 API 根地址下的 `/_admin/`，登录前请确认地址和连接可信。
 4. 点击「启动 RustDesk」并确认。默认只打开主控端。需要从其他设备连接本机时，可在启动前勾选「同时注册本机为可连接设备」。请只接受自己确认的请求，结束后退出 RustDesk。
 
+默认的主控模式会传入 `--no-server`，本机不会主动注册为可连接设备。此时原版窗口底部可能出现「未就绪，请检查网络连接」。请用光渡的「检测 API」单独检查管理服务，账号登录和地址簿可以独立工作。需要注册时，先完全退出原版，勾选注册选项后再启动。
+
 若已有安装或程序仍在运行，请改用「复制配置串」。打开 RustDesk 的「设置 › 网络 › ID/中继服务器」，点击粘贴图标「导入服务器配置」，核对并保存。该操作会修改原版网络设置，切换前请先导出并妥善保管原配置。
 
 ## 二、配置和分发
@@ -44,10 +46,18 @@ pwsh -NoProfile -File .\tools\lumapier-windows\build.ps1 -Bundle -Test
 
 `-Bundle` 从 [RustDesk 1.5.5 官方发行页](https://github.com/rustdesk/rustdesk/releases/tag/1.5.5) 获取 Windows x64 便携程序，使用本地缓存前同样检查 SHA-256 和发布者签名。按照上游打包格式解出原始文件，核验整套运行文件的指纹。启动前会再次核验，文件缺少或被改动时仍可使用配置功能。光渡启动器本身为本地编译，未附发布者签名。
 
-`-Test` 在独立目录验证编解码、导入导出、表单选择、启动参数及错误处理。省略 `-Bundle` 可以离线构建光渡。构建缓存位于 `target/lumapierBuild`，使用目录为 `target/lumapierWindows`。分发时只取 `LumaPier.exe`、`runtime`、`README.md` 和 `LICENCE`，不要附带私有配置。
+`-Test` 在独立目录验证编解码、导入导出、表单选择、启动参数及错误处理。省略 `-Bundle` 可以离线构建光渡。构建缓存位于 `target/lumapierBuild`，使用目录为 `target/lumapierWindows`。
+
+需要分发时运行以下命令。它包含原版校验和测试，仅将 `LumaPier.exe`、`runtime`、`README.md`、`LICENCE` 放入压缩包，并重新核对文件清单。构建目录会生成 `LumaPier-Windows-x64.zip` 与 `LumaPier-Windows-x64.zip.sha256`。不要直接分享含有私有配置的使用目录。
+
+```powershell
+pwsh -NoProfile -File .\tools\lumapier-windows\build.ps1 -Package
+```
 
 参照 [1.5.5 便携打包代码](https://github.com/rustdesk/rustdesk/blob/1.5.5/libs/portable/src/bin_reader.rs)、[上游配置导入导出](https://github.com/rustdesk/rustdesk/blob/1.5.5/flutter/lib/common.dart) 和 [RustDesk 自建服务器配置说明](https://rustdesk.com/docs/en/self-host/client-configuration/)。
 
 ## 五、验证边界
 
-在 Windows 11 x64 上核对了官方便携程序的签名和 SHA-256，验证了 104 个解包文件的指纹以及额外文件拒绝行为。光渡窗口可以读取本机配置并通过「检测 API」取得真实健康结果。使用隔离的空白配置验证了原版 `--version` 及 `--no-server` 窗口启动与正常退出。以上结果未覆盖两台设备之间的远控、文件传输或中继链路。
+在 Windows 11 x64 上核对了官方便携程序的签名和 SHA-256，验证了 104 个解包文件的指纹以及额外文件拒绝行为。光渡窗口可以读取本机配置并通过「检测 API」取得真实健康结果。使用隔离的空白配置验证了原版 `--version` 及 `--no-server` 窗口启动与正常退出。
+
+在独立测试后台使用一次性普通账户，通过原版 1.5.5 窗口完成登录。在后台加入合成联系人后，点击原版地址簿的刷新图标，界面显示了对应别名。在「可访问的设备」中刷新并选中测试分组，界面显示了正确的测试设备别名和主机名。随后从「设置 › 账户」登出，界面恢复为登录按钮。以上结果未覆盖本机作为被控端的注册、两台设备之间的远控、文件传输或中继链路。
