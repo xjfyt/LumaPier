@@ -1,4 +1,4 @@
-name: 光渡预发行版
+name: LumaPier 预发行版
 
 on:
   push:
@@ -8,7 +8,8 @@ on:
       - .github/lumapier-release.json
       - .github/workflows/lumapier-release.yml
       - tools/github-release.py
-      - docs/08-progress/03-beta9.md
+      - tools/test_github_release.py
+      - docs/08-progress/*-beta*.md
   workflow_dispatch:
 
 permissions:
@@ -29,7 +30,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: 离线回归发布规则
+        run: python3 -B tools/test_github_release.py
+      - name: 检查本次推送是否包含发布清单或版本说明
+        id: inputs
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] && git diff --quiet "$BEFORE" HEAD -- .github/lumapier-release.json 'docs/08-progress/*-beta*.md'; then
+            echo 'unchanged=true' >> "$GITHUB_OUTPUT"
+            echo '本次仅验证发布脚本。发布清单与版本说明未变，未执行候选版本预检。' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: 在主分支预检来源、包结构和校验清单
+        if: steps.inputs.outputs.unchanged != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -B tools/github-release.py stage
@@ -46,6 +60,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: 离线回归发布规则
+        run: python3 -B tools/test_github_release.py
       - name: 在匹配的版本标签上再次验收
         env:
           GH_TOKEN: ${{ github.token }}

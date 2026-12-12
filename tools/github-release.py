@@ -12,18 +12,38 @@ from zipfile import ZipFile
 
 REPO = "xjfyt/lumapier"
 BRANCH = "master"
+LEGACY_CHECKS = ("all", "android-x64-avd", "macos-ui")
+VERIFICATION_FILES = (
+    ".github/workflows/lumapier-verify.yml", ".github/scripts/verify_source.py",
+    ".github/scripts/test_verify_source.py", ".github/scripts/verify_android_avd.sh",
+    ".github/scripts/verify_apple.sh", ".github/scripts/verify_linux.sh",
+    ".github/scripts/verify_macos_ui.py", ".github/scripts/verify_windows.ps1",
+)
 WORKFLOWS = {
     "native": "lumapier-source.yml", "launcher": "lumapier-windows.yml",
-    "all": "lumapier-verify.yml", "android-x64-avd": "lumapier-verify.yml", "macos-ui": "lumapier-verify.yml",
+    **{key: "lumapier-verify.yml" for key in (*LEGACY_CHECKS, "full")},
 }
 MANIFEST = Path(".github/lumapier-release.json")
+BETA = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+-beta\.([0-9]+)")
 NOTES = Path("docs/08-progress/03-beta9.md")
-TITLE = "光渡 LumaPier 客户端"
+TITLE = "LumaPier 客户端"
 
 
 def require(ok, message):
     if not ok:
         raise SystemExit(message)
+
+
+def release_notes(version):
+    match = BETA.fullmatch(version)
+    require(match, "Expected a beta version")
+    paths = [NOTES] if version == "v0.1.0-beta.9" else list(
+        NOTES.parent.glob(f"[0-9][0-9]-beta{match[1]}.md"))
+    require(len(paths) == 1 and paths[0].is_file() and not paths[0].is_symlink(),
+            "Expected exactly one release note for this beta")
+    notes = paths[0].read_text(encoding="utf8")
+    require(version in notes and "## 一、" in notes and "## 二、" in notes, "Check release notes")
+    return notes
 
 
 def digest(path):
@@ -38,11 +58,12 @@ def api(path):
 def run_info(key, definition):
     number = definition["id"]
     sha = definition["commit"]
-    require(isinstance(number, int) and number > 0 and re.fullmatch("[0-9a-f]{40}", sha), "Invalid build selector")
+    require(type(number) is int and number > 0 and re.fullmatch("[0-9a-f]{40}", sha), "Invalid build selector")
     run = api(f"/actions/runs/{number}")
-    if key in ("all", "macos-ui", "android-x64-avd"):
+    if key in (*LEGACY_CHECKS, "full"):
         require(run["event"] == "push", "Package checks must use the tracked build selection")
-    require(run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO
+    require(run["id"] == number and run["status"] == "completed"
+            and run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO
             and run["head_branch"] == BRANCH and run["head_sha"] == sha
             and run["event"] in ("push", "workflow_dispatch") and run["conclusion"] == "success"
             and run["path"] == ".github/workflows/" + WORKFLOWS[key], f"Check failed for {key} run {number}")
@@ -51,7 +72,7 @@ def run_info(key, definition):
     return run
 
 
-def fetch(folder, definition):
+def fetch(folder, definition, verified_at=None):
     number = definition["id"]
     artifacts = api(f"/actions/runs/{number}/artifacts?per_page=100")["artifacts"]
     for name, pinned in definition["artifacts"].items():
@@ -60,7 +81,10 @@ def fetch(folder, definition):
         found = [a for a in artifacts if a["name"] == name and not a["expired"]]
         require(len(found) == 1 and found[0]["digest"] == pinned, f"Missing or changed artifact {name}")
         item = found[0]
-        require(item["workflow_run"]["head_sha"] == definition["commit"], "Unexpected artifact revision")
+        require(item["workflow_run"]["id"] == number and item["workflow_run"]["head_sha"] == definition["commit"],
+                "Unexpected artifact source")
+        if verified_at:
+            require(item["created_at"] <= verified_at, "Repeat full verification after rebuilding packages")
         archive = folder.parent / (name + ".zip")
         with archive.open("xb") as output:
             subprocess.run(["gh", "api", f"/repos/{REPO}/actions/artifacts/{item['id']}/zip"],
@@ -78,26 +102,41 @@ def fetch(folder, definition):
         print(f"PASS  {name} outer digest and size")
 
 
+def validate_full(native, full):
+    data = api(f"/actions/runs/{full['id']}/jobs?filter=latest&per_page=100")
+    jobs = data["jobs"]
+    names = {"plan"} | {f"Full {native['id']} / {target}" for target in native_formats()
+                        if not target.endswith(("-appimage", "-installers"))}
+    require(data["total_count"] == len(jobs) == len(names) and {job["name"] for job in jobs} == names
+            and all(job["run_id"] == full["id"] and job["head_sha"] == full["commit"]
+                    and job["status"] == "completed" and job["conclusion"] == "success" for job in jobs),
+            "Expected a successful plan and all 11 full package checks for this source run")
+    subprocess.run(["git", "merge-base", "--is-ancestor", native["commit"], full["commit"]], check=True)
+    subprocess.run(["git", "diff", "--quiet", full["commit"], "HEAD", "--", *VERIFICATION_FILES,
+                    ".github/scripts/lumapier_source.py"], check=True)
+
+
 def validate_sources(runs):
-    for key in ("all", "android-x64-avd", "macos-ui"):
+    for key in (("full",) if "full" in runs else LEGACY_CHECKS):
         selected = subprocess.check_output(["git", "show",
             runs[key]["commit"] + ":.github/lumapier-verify.txt"], text=True).split()
         require(selected == [str(runs["native"]["id"]), key], f"Mismatched verification for {key}")
+    exclusions = []
+    if "full" in runs:
+        validate_full(runs["native"], runs["full"])
+        exclusions = [":(exclude)" + path for path in VERIFICATION_FILES]
     subprocess.run(["git", "diff", "--quiet", runs["launcher"]["commit"], "HEAD",
                     "--", "tools/lumapier-windows", "LICENCE", ".github/workflows/lumapier-windows.yml"], check=True)
     subprocess.run(["git", "diff", "--quiet", runs["native"]["commit"], "HEAD", "--", ".",
                     ":(exclude)docs", ":(exclude)README.md", ":(exclude)AGENTS.md", ":(exclude).github/pull_request_template.md",
                     ":(exclude)tools/lumapier-windows", ":(exclude)tools/check-docs.ps1",
-                    ":(exclude)tools/github-release.py", ":(exclude).github/lumapier-verify.txt",
+                    ":(exclude)tools/github-release.py", ":(exclude)tools/test_github_release.py",
+                    ":(exclude).github/lumapier-verify.txt", *exclusions,
                     ":(exclude).github/lumapier-release.json", ":(exclude).github/workflows/lumapier-release.yml"], check=True)
 
 
-def package(source, output, runs):
-    sys.path.insert(0, str(Path(".github/scripts").resolve()))
-    from verify_source import verify_package
-    native = runs["native"]
-    os.environ.update(SOURCE_COMMIT=native["commit"], SOURCE_RUN=str(native["id"]))
-    formats = {
+def native_formats():
+    return {
         **{f"windows-{arch}": [".zip"] for arch in ("x64", "arm64")},
         **{f"windows-{arch}-installers": [".exe", ".msi"] for arch in ("x64", "arm64")},
         **{f"linux-{arch}": [".deb", ".rpm", "-suse.rpm"] for arch in ("x64", "arm64")},
@@ -106,6 +145,14 @@ def package(source, output, runs):
         **{f"android-{arch}": [".apk"] for arch in ("arm64", "armv7", "x64", "universal")},
         "ios-arm64-unsigned": [".ipa"],
     }
+
+
+def package(source, output, runs):
+    sys.path.insert(0, str(Path(".github/scripts").resolve()))
+    from verify_source import verify_package
+    native = runs["native"]
+    os.environ.update(SOURCE_COMMIT=native["commit"], SOURCE_RUN=str(native["id"]))
+    formats = native_formats()
     launcher = "LumaPier-Launcher-Windows-x64"
     require(set(native["artifacts"]) == {"LumaPier-" + key for key in formats}
             and set(runs["launcher"]["artifacts"]) == {launcher}, "Check release targets")
@@ -130,26 +177,34 @@ def package(source, output, runs):
         shutil.copyfile(path, output / path.name)
 
 
-def stage(work, plan):
+def release_inputs(plan):
+    notes = release_notes(plan["version"])
     runs = plan["runs"]
-    require(set(runs) == WORKFLOWS.keys(), "Unexpected or missing workflow")
+    checks = LEGACY_CHECKS if plan["version"] == "v0.1.0-beta.9" else ("full",)
+    require(set(runs) == {"native", "launcher", *checks}, "Unexpected or missing workflow")
+    for key, definition in runs.items():
+        fields = {"id", "commit", "artifacts"} if key in ("native", "launcher") else {"id", "commit"}
+        require(set(definition) == fields, f"Unexpected or missing fields for {key}")
+    return runs, notes
+
+
+def stage(work, plan):
+    runs, notes = release_inputs(plan)
     source, output = work / "artifacts", work / "release"
     source.mkdir()
     output.mkdir()
-    for key, definition in runs.items():
-        run_info(key, definition)
+    records = {key: run_info(key, definition) for key, definition in runs.items()}
     validate_sources(runs)
-    for definition in runs.values():
+    for key, definition in runs.items():
         if "artifacts" in definition:
-            fetch(source, definition)
+            verified_at = records["full"]["created_at"] if key == "native" and "full" in records else None
+            fetch(source, definition, verified_at)
     package(source, output, runs)
     files = sorted(p.name for p in output.iterdir())
     require(len(files) == 25, "Incorrect release asset count")
     build = {"repository": REPO, "version": plan["version"], "revision": os.environ["GITHUB_SHA"],
              "distribution": "prerelease", "runs": runs, "assets": files}
     (output / "BUILDINFO.json").write_text(json.dumps(build, indent=2, sort_keys=True) + "\n", encoding="utf8")
-    notes = NOTES.read_text(encoding="utf8")
-    require(plan["version"] in notes and "## 一、" in notes and "## 二、" in notes, "Check release notes")
     prefix = f"https://github.com/{REPO}/releases/download/{plan['version']}/"
     links = set(re.findall(r"\]\(" + re.escape(prefix) + r"([^\s)]+)\)", notes))
     require(links == {*files, "BUILDINFO.json", "SHA256SUMS"}, "Check the download links in the release notes")
@@ -222,7 +277,7 @@ def publish(output, tag):
 def main():
     plan = json.loads(MANIFEST.read_text(encoding="utf8"))
     tag = plan["version"]
-    require(re.fullmatch(r"v\d+\.\d+\.\d+-beta\.\d+", tag), "Expected a beta version")
+    require(BETA.fullmatch(tag), "Expected a beta version")
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.environ["GITHUB_REPOSITORY"] == REPO
             and os.environ["GITHUB_REF"] in ("refs/heads/" + BRANCH, "refs/tags/" + tag)
             and subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == os.environ["GITHUB_SHA"],
