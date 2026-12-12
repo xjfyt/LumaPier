@@ -72,7 +72,7 @@ offline() {
         # Android netd installs IPv4 and IPv6 discard routes on dummy0.
         if echo "$routes" | grep "^default " | grep -Evq "^default dev dummy0( |$)"; then exit 14; fi
         if echo "$routes" | grep -Eq "^default dev dummy0( |$)"; then
-            ip -d link show dev dummy0 | grep -Eq "^[[:space:]]*dummy([[:space:]]|$)" || exit 15
+            ip link show type dummy | grep -Eq "^[0-9]+: dummy0:" || exit 15
         fi
         exit 0
     ' >/dev/null
