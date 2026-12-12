@@ -1,1 +1,1 @@
-all
+windows macos linux android ios-arm64

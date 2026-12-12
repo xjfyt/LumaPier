@@ -59,7 +59,7 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 需要验证 APK 启动时，在同一验收入口选取已经生成 `LumaPier-android-x64` 的主分支运行编号，将 `targets` 单独写为 `android-x64-avd`。也可在验收清单中写「运行编号 android-x64-avd」。`all`、`android` 和 `android-x64` 都不会自动启动模拟器。任务复用该次 APK，不重新编译。
 
-通过包校验后，[模拟器脚本](../../.github/scripts/verify_android_avd.sh)在[支持 Android 硬件加速的 GitHub Linux 运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)上准备一次性 [AOSP Android 14 x86_64 模拟器](https://developer.android.com/studio/run/emulator-commandline)。模拟器和调试工具只能访问独立网络空间的回环接口。安装前与启动前，额外确认飞行模式已开启、Wi-Fi 已关闭、没有出站默认路由。[Android 自带的丢弃路由](https://android.googlesource.com/platform/system/netd/+/refs/heads/android14-mainline-healthfitness-release/server/DummyNetwork.cpp)只能指向经过检查的 `dummy0` 虚拟接口。
+通过包校验后，[模拟器脚本](../../.github/scripts/verify_android_avd.sh)在[支持 Android 硬件加速的 GitHub Linux 运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)上准备一次性 [AOSP Android 14 x86_64 模拟器](https://developer.android.com/studio/run/emulator-commandline)。模拟器和调试工具只能访问独立网络空间的回环接口。安装前与启动前，额外确认飞行模式已开启、Wi-Fi 已关闭、系统没有活动默认网络。路由表只允许保留 [Android 指向 `dummy0` 的默认丢弃路由](https://android.googlesource.com/platform/system/netd/+/refs/heads/android14-mainline-healthfitness-release/server/DummyNetwork.cpp)。
 
 检查安装、主界面保持前台五秒、被控服务未启用、卸载后软件包不存在。不会授予额外权限或操作设备连接，不提取应用日志和截图。缺少硬件加速、系统镜像不可用或无法确认隔离时，不能计为通过。结果不代表 ARM 手机、通用 APK 或真实会话的体验。
 
@@ -80,15 +80,30 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 ## 五、构建记录与排查
 
+### 1、按平台核对结果
+
+三轮构建合计覆盖 11 个目标。下表的验收从 GitHub 取回对应的 15 组归档、23 件产物，核对归档和文件摘要。Windows、Linux 和 Android 使用 `2c42d61110f8`，macOS 使用 `56fa444f137e`，iOS 使用 `ae4070c20b3e`。各行链接指向实际运行记录。
+
+| 目标 | 运行器镜像 | 已核对的结果 |
+|---|---|---|
+| [Windows x64 和 ARM64](https://github.com/xjfyt/lumapier/actions/runs/49010419323) | `windows-2022`、`windows-11-vs2026-arm64` | 两个目标均返回版本 1.5.5，主窗口离线可见且有响应。 |
+| [Linux x64 和 ARM64](https://github.com/xjfyt/lumapier/actions/runs/49010419323) | `ubuntu-22.04`、`ubuntu-22.04-arm` | 两个目标均返回版本 1.5.5，在独立网络空间中显示窗口。 |
+| [macOS x64 和 ARM64](https://github.com/xjfyt/lumapier/actions/runs/49010286751) | `macos-26`、`macos-26-arm64` | 两种架构的 ZIP 和 DMG 中的主程序、应用信息一致。确认断网后主程序均返回 1.5.5，主窗口连续可见三秒。 |
+| [Android ARM64、ARMv7、x64 和通用](https://github.com/xjfyt/lumapier/actions/runs/49010419323) | `ubuntu-24.04` | 四个 APK 均通过签名、包名、版本和原生库架构检查。 |
+| [Android x64 模拟器](https://github.com/xjfyt/lumapier/actions/runs/49008913937) | `ubuntu-24.04` | 在 Android 14 模拟器中离线安装 x64 APK。主界面保持前台五秒，未启用被控服务，卸载后确认包已移除。 |
+| [iOS ARM64](https://github.com/xjfyt/lumapier/actions/runs/49010406727) | `macos-26-arm64` | 未签名 IPA 的应用目录、版本和主程序架构检查通过。已核对真机平台标记，未安装。 |
+
+### 2、排查构建问题
+
 2026-12-13 的[首轮构建](https://github.com/xjfyt/lumapier/actions/runs/48995161453)对应 `ae4070c20b3e`。Windows x64 与 ARM64 均生成 ZIP、EXE、MSI，Linux x64 与 ARM64 均生成 DEB、RPM、SUSE RPM、AppImage。iOS 生成未签名 IPA，Android 生成 ARMv7、x64 两份 APK。该轮 Android ARM64 遇到 Maven Central 限流，通用 APK 随之跳过。macOS 两种架构均完成应用编译，打包时遇到 `lipo` 参数顺序错误。
 
 从 GitHub 取回首轮 Windows 两个架构的安装包和 iOS 制品后，独立复算归档和内部文件的摘要，均与构建记录相符。Windows 自解压 EXE 的机器类型和 MSI 平台标识分别匹配 x64、ARM64。iOS 的主程序为 ARM64，应用版本为 1.5.5，构建号为 73。以上为静态检查，未执行安装。
 
-[首轮独立验收](https://github.com/xjfyt/lumapier/actions/runs/49002868572)取回源码构建的制品，七个目标均通过检查。Windows 和 Linux 的 x64、ARM64 均返回版本 1.5.5，四个目标都在隔离环境中显示主窗口。Windows 另验证了窗口响应。Android ARMv7 和 x64 的 APK 签名、包名、版本及 ABI 正确。iOS 未签名 IPA 通过应用目录、版本与 ARM64 架构检查。
-
 [第二轮构建](https://github.com/xjfyt/lumapier/actions/runs/48999876203)对应 `56fa444f1`，仅重跑 macOS 和 Android。修正了 `lipo` 参数顺序。[Android 打包脚本](../../.github/scripts/build_android_apk.sh)在临时网络错误时最多重试一次。[Gradle 初始化脚本](../../.github/scripts/lumapier-central.gradle)将 Maven Central 和[已重定向到 Central 的 JCenter](https://jfrog.com/blog/jcenter-sunset/) 请求改用 [Google Cloud 的 Central 镜像](https://docs.cloud.google.com/docs/buildpacks/java)。
 
-这一轮已生成 macOS ARM64 的 ZIP 和 DMG，Android 三个架构的独立 APK 均通过构建。通用 APK 作业已取回本轮三份原生库，随后因打包机上缺少单架构作业安装的 Java 路径而停止。打包脚本现优先使用已安装的 OpenJDK 17，路径不存在时改用 [Ubuntu 24.04 运行器](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md)提供的 `JAVA_HOME_17_X64`。
+这一轮已生成 macOS x64 和 ARM64 的 ZIP 和 DMG，Android 三个架构的独立 APK 均通过构建。通用 APK 作业已取回本轮三份原生库，随后因打包机上缺少单架构作业安装的 Java 路径而停止。打包脚本现优先使用已安装的 OpenJDK 17，路径不存在时改用 [Ubuntu 24.04 运行器](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md)提供的 `JAVA_HOME_17_X64`。
+
+[第三轮构建](https://github.com/xjfyt/lumapier/actions/runs/49004221903)对应 `2c42d61110f8`，已生成三个单架构 APK 和约 84.5 MB 的通用 APK。macOS x64、ARM64 和 iOS 在下载 CocoaPods 依赖时均遇到域名解析失败。后续工作流将这两个平台的 [CocoaPods CDN 并发数](https://github.com/CocoaPods/Core/blob/1.17.0/lib/cocoapods-core/cdn_source.rb)设为 8。只有构建失败且日志明确显示 CocoaPods 官方 CDN 域名解析失败或网络超时，[重试脚本](../../.github/scripts/retry_cocoapods.sh)才会等待 30 秒重跑原命令，同类错误持续时再等 90 秒做最后一次尝试。依赖源与版本保持不变，重跑旧提交仍使用旧配置。
 
 [上游 Flutter 工作流](../../.github/workflows/flutter-build.yml)提供版本和构建步骤基线。光渡工作流仅选择编译、校验和打包步骤。桥接文件由 GitHub CI 的 [bridge.yml](../../.github/workflows/bridge.yml) 生成，保留上游固定的生成器和两套 Flutter 依赖锁。不要在本机运行桥生成器。
 

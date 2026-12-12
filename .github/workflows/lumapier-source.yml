@@ -401,7 +401,7 @@ jobs:
             sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
             echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
           fi
-          ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
+          bash .github/scripts/retry_cocoapods.sh ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.job.extra-build-args }}
       - name: Check the application and prepare ZIP and DMG
         shell: bash
         run: |
@@ -1102,7 +1102,7 @@ jobs:
         run: |
           set -euo pipefail
           cd flutter
-          flutter build ios --release --no-codesign --no-pub
+          bash ../.github/scripts/retry_cocoapods.sh flutter build ios --release --no-codesign --no-pub
           mkdir Payload
           app=(build/ios/iphoneos/*.app)
           test "${#app[@]}" = 1
