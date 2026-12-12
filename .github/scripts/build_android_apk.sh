@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+# Universal builds use the runner's JDK without the per-ABI apt install.
+if [[ ! -x "$JAVA_HOME/bin/java" ]]; then
+    export JAVA_HOME="${JAVA_HOME_17_X64:?A hosted JDK 17 is required}"
+fi
 export PATH="$JAVA_HOME/bin:$PATH"
 export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$HOME/.gradle}"
 mkdir -p "$GRADLE_USER_HOME/init.d"
