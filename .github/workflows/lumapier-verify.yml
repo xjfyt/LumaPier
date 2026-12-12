@@ -7,13 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: LumaPier source builds run on master with uploaded packages
+        description: 本仓 master 分支源码构建的运行编号
         required: true
         type: string
       targets:
-        description: Platforms or targets, or a separate offline test (android-x64-avd, macos-ui, macos-x64-ui, macos-arm64-ui)
-        required: true
+        description: full 完整离线验收，all 常规验收，或单项（见 docs/06-build/02-source.md）
+        required: false
         type: string
+        default: full
 
 permissions:
   actions: read
@@ -32,6 +33,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
+      - name: Check selection and source requirements
+        run: python3 .github/scripts/test_verify_source.py
       - id: select
         name: Require a source build from this repository's master branch
         env:
@@ -42,7 +45,7 @@ jobs:
 
   verify:
     needs: plan
-    name: Verify ${{ matrix.job.id }}${{ matrix.job.avd && '-avd' || matrix.job.macos_ui && '-ui' || '' }}
+    name: ${{ matrix.job.label }}
     runs-on: ${{ matrix.job.os }}
     timeout-minutes: 15
     strategy:
@@ -78,9 +81,13 @@ jobs:
       - name: Windows version and offline window
         if: matrix.job.platform == 'windows'
         shell: pwsh
+        env:
+          WINDOWS_UI: ${{ matrix.job.windows_ui && 'true' || 'false' }}
         run: ./.github/scripts/verify_windows.ps1
-      - name: Debian version and window in a private network namespace
+      - name: Linux versions and windows in private network namespaces
         if: matrix.job.platform == 'linux'
+        env:
+          LINUX_FORMATS: ${{ matrix.job.linux_formats && 'true' || 'false' }}
         run: bash .github/scripts/verify_linux.sh
       - name: Inspect Apple application bundle and architecture
         if: matrix.job.platform == 'macos' || matrix.job.platform == 'ios'

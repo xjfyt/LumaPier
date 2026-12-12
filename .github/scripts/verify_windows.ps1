@@ -3,6 +3,47 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'tru
     $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REF -ne 'refs/heads/master') {
     throw 'This smoke test only runs on disposable GitHub-hosted Windows runners.'
 }
+
+function Test-LumaPierWindowCycle([System.Diagnostics.Process]$Application) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class LumaPierTestWindow {
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint owner);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+    public static bool BelongsTo(IntPtr window, uint pid) {
+        uint owner;
+        return GetWindowThreadProcessId(window, out owner) != 0 && owner == pid;
+    }
+}
+'@
+    $handle = $Application.MainWindowHandle
+    # SW_SHOWMINNOACTIVE and SW_SHOWNOACTIVATE avoid switching to another window.
+    foreach ($command in 7, 4) {
+        if ($Application.HasExited -or -not [LumaPierTestWindow]::BelongsTo($handle, $Application.Id) -or
+            -not [LumaPierTestWindow]::ShowWindowAsync($handle, $command)) {
+            throw 'Unable to change the test window state.'
+        }
+        $ready = $false
+        for ($attempt = 0; $attempt -lt 50; $attempt++) {
+            Start-Sleep -Milliseconds 200
+            $Application.Refresh()
+            if ($Application.HasExited -or -not [LumaPierTestWindow]::BelongsTo($handle, $Application.Id)) {
+                throw 'Test window disappeared or changed owner.'
+            }
+            if ([LumaPierTestWindow]::IsIconic($handle) -ne ($command -eq 7)) { continue }
+            if ($command -eq 4 -and (-not [LumaPierTestWindow]::IsWindowVisible($handle) -or
+                $Application.MainWindowHandle -ne $handle -or -not $Application.Responding)) { continue }
+            $ready = $true
+            break
+        }
+        if (-not $ready) { throw 'The test window did not minimize or restore within ten seconds.' }
+    }
+    Write-Output 'The same offline Windows window minimized, restored and responded.'
+}
+
 $folder = Join-Path $env:RUNNER_TEMP 'unpacked/rustdesk'
 $exe = (Get-Item -LiteralPath (Join-Path $folder 'rustdesk.exe')).FullName
 if (Get-Process -Name rustdesk -ErrorAction SilentlyContinue) { throw 'An instance already exists.' }
@@ -54,6 +95,7 @@ try {
             $child.Refresh()
             if (-not $child.HasExited -and $child.MainWindowHandle -ne 0 -and $child.Responding) {
                 Write-Output 'The offline RustDesk main window is visible and responding.'
+                if ($env:WINDOWS_UI -eq 'true') { Test-LumaPierWindowCycle $child }
                 return
             }
         }

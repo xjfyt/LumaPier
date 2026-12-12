@@ -9,10 +9,10 @@ on:
   workflow_dispatch:
     inputs:
       targets:
-        description: Platforms or architectures, comma or space separated (see docs/06-build/02-source.md)
+        description: all 包含全部 11 个目标，或填写平台和架构（见 docs/06-build/02-source.md）
         type: string
         required: true
-        default: windows macos linux android
+        default: all
 
 permissions:
   contents: read
@@ -673,6 +673,18 @@ jobs:
             esac
             popd
             python3 ./build.py --flutter --skip-cargo
+            if [[ "${{ matrix.job.arch }}" == "x86_64" ]]; then
+              check_dir=$(mktemp -d) || exit 1
+              check="$check_dir/check-managed-permissions"
+              rustc --edition=2021 --test src/server/managed_permissions.rs -o "$check" || exit 1
+              cases=$("$check" --list) || exit 1
+              grep -Fxq 'tests::denials_never_turn_on_a_local_capability: test' <<< "$cases" || exit 1
+              grep -Fxq 'tests::only_restricted_switches_are_locked: test' <<< "$cases" || exit 1
+              "$check" || exit 1
+              pushd /workspace/flutter
+              flutter test --no-pub --timeout 60s || exit 1
+              popd
+            fi
             for name in rustdesk*??.deb; do
               mv "$name" "${name%%.deb}-${{ matrix.job.arch }}.deb"
             done

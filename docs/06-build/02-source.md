@@ -9,7 +9,7 @@
 
 ## 一、选一次构建
 
-在 GitHub Actions 中打开「多平台源码构建」（`LumaPier source builds`），点击「运行工作流」（`Run workflow`）。选择提交所在的分支或标签，在 `targets` 填写下表的目标。可用空格或英文逗号分隔。例如 `windows-arm64,linux-x64` 只构建这两个架构和必要的依赖。默认选择 `windows macos linux android`，`all` 额外包含 iOS。
+在 GitHub Actions 中打开「多平台源码构建」（`LumaPier source builds`），点击「运行工作流」（`Run workflow`）。后续需要独立验收时选择 `master`。保留默认目标 `all` 会构建全部 11 个目标，包括未签名的 iOS 包。按需构建时在 `targets` 填下表的目标，用空格或英文逗号分隔。例如 `windows-arm64,linux-x64` 只构建这两个架构和必要的依赖。
 
 也可将目标写入[构建清单](../../.github/lumapier-targets.txt)。推送到 `master` 的改动包含这个文件时触发构建。其他代码、文档、标签和拉取请求不会单独触发这份工作流。有权限的维护者可选择「重新运行失败的作业」（`Re-run failed jobs`）重试同一提交。修正源码后应对新提交启动构建，避免重复运行旧代码。
 
@@ -20,7 +20,9 @@
 | Linux | `linux`、`linux-x64`、`linux-arm64` | DEB、RPM、SUSE RPM。另用本次构建的 DEB 制作 AppImage |
 | Android | `android-arm64`、`android-armv7`、`android-x64` | 对应 ABI 的测试 APK |
 | Android 通用 | `android`、`android-universal` | 先编译上述三个 ABI，再汇总本轮的原生库生成通用 APK |
-| iOS | `ios-arm64` | 未签名 IPA，供检查应用结构和后续自有签名使用 |
+| iOS | `ios`、`ios-arm64`、`ios-arm64-unsigned` | 未签名 IPA，供检查应用结构和后续自有签名使用 |
+
+Linux x64 在原构建容器内执行两组回归。先用 `rustc --edition=2021 --test` 编译[权限限制模块](../../src/server/managed_permissions.rs)，核对禁止项不会开启本地能力、只有受限开关被锁定这两项用例均存在，再运行该模块的全部测试。此项不等同于完整的 Rust 工作区测试。随后复用同一套 Flutter 3.24.5、桥接文件和锁定依赖，在 `flutter` 目录执行 `flutter test --no-pub --timeout 60s`，自动纳入 `test` 目录中的 `*_test.dart`。组件测试检查请求同意、菜单防误触、等待首帧等界面行为，不发起真实远控会话。
 
 ## 二、下载和核对
 
@@ -49,29 +51,55 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 ## 三、复验已有制品
 
-在[制品独立验收](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-verify.yml)中选择 `master`，将源码构建网页地址中 `/actions/runs/` 后的数字填入 `run_id`，再填 `targets`。例如用 `windows linux` 验收两个平台的四个架构。也可以在[验收清单](../../.github/lumapier-verify.txt)写一行「运行编号 空格 目标」，推送到 `master` 时只有该清单的变化会触发验收。验收不会重编译。单独指定 `android-universal` 仅检查通用 APK。
+### 1、用一个运行编号复验全平台
 
-只接受本仓 `master` 上正在运行或已结束的源码构建。指定目标的全部制品完成上传后即可验收，其他平台可以继续构建。Windows 需同时具备 ZIP 和安装包，Linux 需同时具备发行包和 AppImage。验收先核对 GitHub 制品摘要，再核对 `build.json` 中的仓库、提交、运行编号和目标，逐个复算清单里的 SHA-256。缺失、额外或变动的文件会导致验收失败。
+1. 等待主分支源码构建全部成功，从构建网页地址中复制 `/actions/runs/` 后的数字。使用同一轮已有制品时无需重新编译。
+2. 打开[制品独立验收](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-verify.yml)，选择 `master`，在 `run_id` 填写构建编号，保留 `targets` 默认值 `full`。本次验收包含常规包检查、Windows 窗口最小化和恢复、双架构 macOS 窗口、两种 Linux 架构上各四种包的窗口，以及 Android x64 和通用 APK 的两个离线模拟器。
+3. 确认 `plan` 及 11 个 `Full 运行编号 / 目标` 作业全部成功。不同目标并行执行，个别失败可以在该轮点「重新运行失败的作业」。构建和验收各触发一次，构建结束时不会自动启动验收。
+
+需要保留用于发布的版本记录时，第 2 步改为在[验收清单](../../.github/lumapier-verify.txt)写一行「构建运行编号 空格 full」，单独推送到 `master`。无需再手动运行一次。该清单和构建清单各自触发不同的工作流，同次推送修改两份清单会并行启动，验收不会等待刚开始的新构建。
+
+完整验收只接受本仓 `master` 上已经成功结束的源码构建。计划阶段核对 15 份最终归档的名称、运行编号、提交、非空大小、有效期和摘要格式，输出每份归档的编号和 SHA-256。缺包、同名重复、归档已过期或来源不符时停止。下载时再由 GitHub Actions 核对外层归档摘要，解压后核对 `build.json` 中的仓库、提交、运行编号和目标，逐个复算清单里的 SHA-256。缺失、额外或变动的文件会导致验收失败。
+
+### 2、只验收指定包
+
+手动运行和验收清单使用相同的目标名称。常规验收允许本仓 `master` 上正在运行或已结束的源码构建。指定目标的全部制品上传后即可验收，其他平台可以继续构建。Windows 需同时具备 ZIP 和安装包，Linux 需同时具备发行包和 AppImage。
+
+| `targets` 示例 | 运行范围 |
+|---|---|
+| `all` | 旧版全平台常规检查，见下表。保留 Windows 和 Linux DEB 窗口测试。 |
+| `windows linux` | 常规检查两个平台的四个架构，可换成第一节的其他平台或架构。 |
+| `windows-ui`、`windows-x64-ui`、`windows-arm64-ui` | 在全部或指定 Windows 架构上额外验证窗口最小化、恢复和响应。 |
+| `android-universal` | 只检查通用 APK，构建相同目标时才会编译三个 ABI。 |
+| `linux-formats` | 在 x64 和 ARM64 上分别测试四种 Linux 包。单独复查可选 `linux-x64-formats` 或 `linux-arm64-formats`。 |
+| `android-x64-avd`、`android-universal-avd` | 二选一，在离线模拟器上试用对应 APK。 |
+| `macos-ui`、`macos-x64-ui`、`macos-arm64-ui` | 三选一，试运行两套或单个 macOS 包。 |
+
+`full` 和带 `-formats`、`-avd`、`-ui` 后缀的目标须单独填写，不能与其他目标组合。单项验收适合定位问题，不替代发布时要求的完整验收。
 
 | 平台 | 在 GitHub 托管运行器上执行的检查 |
 |---|---|
 | [Windows](../../.github/scripts/verify_windows.ps1) | 检查 ZIP 中应用与核心 DLL 的 PE 架构，核对 EXE 和 MSI 摘要。阻断应用的进出站网络，执行 `--version` 和 `--no-server`，确认新进程的主窗口可见且有响应。 |
-| [Linux](../../.github/scripts/verify_linux.sh) | 核对 DEB、两种 RPM 和 AppImage 架构。仅解开 DEB，不执行安装脚本。在独立网络命名空间、临时用户目录和 Xvfb 显示器中检查版本及 `--no-server` 窗口。 |
+| [Linux](../../.github/scripts/verify_linux.sh) | 核对 DEB、两种 RPM 和 AppImage 架构。常规验收解开 DEB，在独立网络命名空间、临时用户目录和 Xvfb 显示器中检查版本及 `--no-server` 窗口。 |
 | [macOS](../../.github/scripts/verify_apple.sh) | 只读挂载 DMG，对照 ZIP 中的应用主程序和 Info.plist，核对版本与架构后卸载。 |
 | Android | 检查 APK 签名、包名、版本、各 ABI 下的 Rust 与 Flutter 原生库。 |
 | [iOS](../../.github/scripts/verify_apple.sh) | 解开未签名 IPA，检查应用目录、版本与 ARM64 可执行文件，并用 `xcrun vtool` 确认目标平台为 iOS 真机。 |
 
-窗口检查只在一次性托管环境中执行，隔离条件不满足就停止。流程不登录账号、不连接其他设备、不收集截图。安装包摘要与结构检查不覆盖安装升级、真机启动或远程会话。
+窗口检查只在一次性托管环境中执行，隔离条件不满足就停止。Windows 的完整验收和 `-ui` 验收只对本次启动的进程操作，切换窗口状态前后均核对同一窗口的进程归属。恢复后要求窗口可见且有响应，不向桌面发送键鼠操作。流程不登录账号、不连接其他设备、不收集截图。安装包摘要与结构检查不覆盖安装升级、真机启动或远程会话。
 
-### 1、单独试运行 Android x64
+### 3、试运行四种 Linux 包
 
-需要验证 APK 启动时，在同一验收入口选取已经生成 `LumaPier-android-x64` 的主分支运行编号，将 `targets` 单独写为 `android-x64-avd`。也可在验收清单中写「运行编号 android-x64-avd」。`all`、`android` 和 `android-x64` 都不会自动启动模拟器。任务复用该次 APK，不重新编译。
+`full` 和 `-formats` 在同架构的 Ubuntu 运行器上依次解开 DEB、RPM、SUSE RPM、AppImage。每次都使用新用户目录、独立显示器和隔离网络，检查版本及同一进程的可见窗口。AppImage 使用 `--appimage-extract` 解开后运行 `AppRun`。流程不安装软件包、不执行安装脚本，也不验证 FUSE 挂载、系统服务或在 Fedora、openSUSE 上的原生安装体验。
+
+### 4、试运行 Android x64 和通用 APK
+
+完整验收将两个 APK 分别安装到全新的 x86_64 模拟器中。单独复验时，确认源构建已有 `LumaPier-android-x64` 或 `LumaPier-android-universal`，再填对应的 `-avd` 目标。`all`、`android` 和普通 APK 目标不会自动启动模拟器。
 
 通过包校验后，[模拟器脚本](../../.github/scripts/verify_android_avd.sh)在[支持 Android 硬件加速的 GitHub Linux 运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)上准备一次性 [AOSP Android 14 x86_64 模拟器](https://developer.android.com/studio/run/emulator-commandline)。模拟器和调试工具只能访问独立网络空间的回环接口。安装前与启动前，额外确认飞行模式已开启、Wi-Fi 已关闭、系统没有活动默认网络。路由表只允许保留 [Android 指向 `dummy0` 的默认丢弃路由](https://android.googlesource.com/platform/system/netd/+/refs/heads/android14-mainline-healthfitness-release/server/DummyNetwork.cpp)。
 
-检查安装、主界面保持前台五秒、被控服务未启用、卸载后软件包不存在。不会授予额外权限或操作设备连接，不提取应用日志和截图。缺少硬件加速、系统镜像不可用或无法确认隔离时，不能计为通过。结果不代表 ARM 手机、通用 APK 或真实会话的体验。
+安装后要求主界面保持前台五秒。回到模拟器桌面，再次进入应用时确认进程未变。随后停止测试应用，冷启动后确认新进程的主界面仍在前台。期间复核网络隔离及被控服务未启用，卸载后确认软件包已移除。不会授予额外权限或操作设备连接，不提取应用日志和截图。缺少硬件加速、系统镜像不可用或无法确认隔离时，不能计为通过。通用 APK 只覆盖 x86_64 环境，不能据此推断 ARM 手机或真实会话体验。
 
-### 2、单独试运行 macOS
+### 5、试运行 macOS
 
 在验收入口单独填 `macos-arm64-ui` 或 `macos-x64-ui`，分别在 Apple 芯片或 Intel 托管运行器试运行同架构应用。指定构建同时提供两套 ZIP 和 DMG 时可填 `macos-ui`。普通的 `macos` 和 `all` 只检查包。
 
@@ -90,7 +118,7 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 ### 1、预发行版的文件来源
 
-本版 Windows x64 中文启动器和原生应用分开构建。按文件名和 `BUILDINFO.json` 选择对应运行记录，核对发行页的 `SHA256SUMS`。不应混用不同轮次的摘要。
+`v0.1.0-beta.9` 的 Windows x64 中文启动器和原生应用分开构建。按文件名和 `BUILDINFO.json` 选择对应运行记录，核对发行页的 `SHA256SUMS`。不应混用不同轮次的摘要。
 
 | 项目 | 提交或来源 | 可核对的内容 |
 | --- | --- | --- |
@@ -154,8 +182,8 @@ Apple 平台另用 LLVM 读取 ZIP 或 IPA 内的 Mach-O 头，并对照 `Info.p
 
 ## 六、预发行版验收与发布
 
-1. 选择同一轮已完整通过的原生构建。将其运行编号及 `all`、`macos-ui`、`android-x64-avd` 分三次写入 `.github/lumapier-verify.txt`，每次单独提交并推送主分支。三项验收须通过，保留相应运行编号和提交。发布只接受这类可由提交复核所选目标的验收记录。
-2. 另选一轮带光渡启动器的 Windows 构建。核对当前随包说明、授权文件、运行程序和打包代码与该轮一致。按 `.github/lumapier-release.json` 的格式填写版本、五次运行记录和 16 份外层归档摘要。更新中文说明后，在主分支执行预检。仅更改发布说明和验收清单不必重编原生程序。
+1. 选择同一轮已完整通过的原生构建，按第三节将其运行编号及 `full` 写入验收清单并推送。完整验收通过后，保留验收的运行编号和提交，供发布预检复核。历史版本的 `all`、`macos-ui`、`android-x64-avd` 三轮验收记录仍可独立追溯。手动试运行不作为清单中的发布证据。
+2. 另选一轮带光渡启动器的 Windows 构建。核对当前随包说明、授权文件、运行程序和打包代码与该轮一致。按 [发布清单](../../.github/lumapier-release.json)的格式填写版本、原生构建、启动器构建及完整验收记录，固定 16 份外层归档摘要。更新中文说明后，在主分支执行预检。仅更改发布说明和验收清单不必重编原生程序。
 3. 仅在获得版本授权和预检成功后，向同一提交推送对应的预发布标签。标签任务再次核对构建来源、架构、归档、内层文件和摘要，先创建草稿。23 份原生测试文件、启动器与同名校验文件、总清单、来源记录及中文说明共 28 份附件。草稿中全部大小和摘要与待发清单一致时，才使用 [GitHub CLI](https://cli.github.com/manual/gh_release_edit) 标为预发行版。
 4. 重新查看公开附件及 `BUILDINFO.json`。中断后可对相同标签重跑，流程只补传缺项，已上传文件不会被覆盖。草稿中有未完成的附件时先人工核对失败项。制品过期、来源或运行代码变化时重新构建，不能复用旧摘要。
 

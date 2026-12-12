@@ -44,14 +44,15 @@ JOBS = {
 
 def plan(text):
     selected = set(re.split(r"[\s,]+", text.strip()))
-    supported = {"all", "ios-arm64", "android-universal", *JOBS}
+    ios = {"ios", "ios-arm64", "ios-arm64-unsigned"}
+    supported = {"all", *ios, "android-universal", *JOBS}
     supported.update(job["id"] for jobs in JOBS.values() for job in jobs)
     if not selected or selected - supported:
         raise SystemExit("Unsupported target. See docs/06-build/02-source.md")
     universal = bool({"android", "all", "android-universal"} & selected)
     if universal:
         selected.add("android")
-    result = {"universal": universal, "ios": bool({"all", "ios-arm64"} & selected)}
+    result = {"universal": universal, "ios": bool({"all", *ios} & selected)}
     for platform, jobs in JOBS.items():
         result[platform] = [j for j in jobs if {"all", platform, j["id"]} & selected]
     return result

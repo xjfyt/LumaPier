@@ -10,19 +10,29 @@ from zipfile import ZipFile
 
 from lumapier_source import JOBS, check_android, check_windows, digest
 
+EXTRA_TESTS = {
+    "windows_ui": ("-ui", ("windows", "windows-x64", "windows-arm64")),
+    "avd": ("-avd", ("android-x64", "android-universal")),
+    "macos_ui": ("-ui", ("macos", "macos-x64", "macos-arm64")),
+    "linux_formats": ("-formats", ("linux", "linux-x64", "linux-arm64")),
+}
+
 
 def targets(text):
-    # This opt-in device test is never implied by "all" or an Android package selection.
-    if text.strip() == "android-x64-avd":
-        return [{"id": "android-x64", "os": "ubuntu-24.04", "platform": "android", "avd": True}]
     jobs = [{"id": job["id"], "os": job.get("os", "ubuntu-24.04"), "platform": platform}
             for platform, rows in JOBS.items() for job in rows]
-    if text.strip() in ("macos-ui", "macos-x64-ui", "macos-arm64-ui"):
-        selected = text.strip().removesuffix("-ui")
-        return [{**job, "macos_ui": True} for job in jobs if selected in (job["platform"], job["id"])]
     jobs += [{"id": "android-universal", "os": "ubuntu-24.04", "platform": "android"},
              {"id": "ios-arm64-unsigned", "os": "macos-26", "platform": "ios"}]
-    names = set(re.split(r"[\s,]+", text.strip()))
+    # Keep "all" and regular platform selections independent of the extended smoke tests.
+    mode = text.strip()
+    if mode == "full":
+        for job in jobs:
+            job.update({flag: True for flag, (_, allowed) in EXTRA_TESTS.items() if job["id"] in allowed})
+        return jobs
+    for flag, (suffix, allowed) in EXTRA_TESTS.items():
+        if mode.endswith(suffix) and (selected := mode.removesuffix(suffix)) in allowed:
+            return [{**job, flag: True} for job in jobs if selected in (job["platform"], job["id"])]
+    names = set(re.split(r"[\s,]+", mode))
     if "ios-arm64" in names:
         names.remove("ios-arm64")
         names.add("ios-arm64-unsigned")
@@ -42,20 +52,57 @@ def source_commit(run, repo):
     return run["head_sha"]
 
 
+def get_json(url):
+    request = Request(url, headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]})
+    with urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+def check_artifacts(data, jobs, run_id, commit):
+    expected = {"LumaPier-" + job["id"] for job in jobs}
+    for job in jobs:
+        suffix = {"windows": "-installers", "linux": "-appimage"}.get(job["platform"])
+        if suffix:
+            expected.add("LumaPier-" + job["id"] + suffix)
+    items = [item for item in data["artifacts"] if item["name"].startswith("LumaPier-")]
+    missing = sorted(expected - {item["name"] for item in items})
+    if missing:
+        raise SystemExit("Missing packages: " + ", ".join(missing))
+    if data["total_count"] != len(data["artifacts"]) or len(items) != len(expected):
+        raise SystemExit("Partial artifact list, duplicate or unexpected native package")
+    for item in items:
+        source = item["workflow_run"]
+        if (source["id"] != int(run_id) or source["head_sha"] != commit
+                or item["expired"] is not False or item["size_in_bytes"] <= 0
+                or not re.fullmatch("sha256:[0-9a-f]{64}", item.get("digest") or "")):
+            raise SystemExit(f"Invalid or expired artifact: {item['name']}")
+        print(item["name"], item["id"], item["digest"])
+
+
 def plan():
     if os.environ["GITHUB_EVENT_NAME"] == "push":
         config = Path(".github/lumapier-verify.txt").read_text(encoding="utf8")
         run_id, selected = config.strip().split(maxsplit=1)
     else:
-        run_id, selected = os.environ["SOURCE_RUN"], os.environ["TARGETS"]
+        run_id, selected = os.environ["SOURCE_RUN"], os.environ.get("TARGETS") or "full"
     if not re.fullmatch("[1-9][0-9]{0,19}", run_id):
         raise SystemExit("Expected a numeric run ID")
     jobs = targets(selected)
     repo = os.environ["GITHUB_REPOSITORY"]
-    request = Request(f"https://api.github.com/repos/{repo}/actions/runs/{run_id}",
-                      headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]})
-    with urlopen(request, timeout=30) as response:
-        commit = source_commit(json.load(response), repo)
+    url = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}"
+    run = get_json(url)
+    commit = source_commit(run, repo)
+    full = selected.strip() == "full"
+    if full:
+        if run["status"] != "completed" or run["conclusion"] != "success":
+            raise SystemExit("Full verification requires a successful, completed source build")
+        check_artifacts(get_json(url + "/artifacts?per_page=100"), jobs, run_id, commit)
+    for job in jobs:
+        if full:
+            job["label"] = f"Full {run_id} / {job['id']}"
+        else:
+            suffix = next((s for flag, (s, _) in EXTRA_TESTS.items() if job.get(flag)), "")
+            job["label"] = f"Verify {job['id']}{suffix}"
     print(f"Checking {repo} source run {run_id} at {commit}")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
         print(f"run_id={run_id}\ncommit={commit}\njobs={json.dumps(jobs)}", file=output)
