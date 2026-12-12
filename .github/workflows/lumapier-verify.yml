@@ -1,0 +1,97 @@
+name: LumaPier package checks
+
+on:
+  push:
+    branches: [master]
+    paths: [.github/lumapier-verify.txt]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: LumaPier source builds run on master with uploaded packages
+        required: true
+        type: string
+      targets:
+        description: Platforms or individual targets, comma or space separated
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run_id: ${{ steps.select.outputs.run_id }}
+      commit: ${{ steps.select.outputs.commit }}
+      jobs: ${{ steps.select.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - id: select
+        name: Require a source build from this repository's master branch
+        env:
+          SOURCE_RUN: ${{ inputs.run_id }}
+          TARGETS: ${{ inputs.targets }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/verify_source.py plan
+
+  verify:
+    needs: plan
+    name: Verify ${{ matrix.job.id }}
+    runs-on: ${{ matrix.job.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    env:
+      SOURCE_RUN: ${{ needs.plan.outputs.run_id }}
+      SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
+      TARGET: ${{ matrix.job.id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.run_id }}
+          name: LumaPier-${{ matrix.job.id }}
+          path: ${{ runner.temp }}/packages/LumaPier-${{ matrix.job.id }}
+          digest-mismatch: error
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        if: matrix.job.platform == 'windows' || matrix.job.platform == 'linux'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.plan.outputs.run_id }}
+          name: LumaPier-${{ matrix.job.id }}-${{ matrix.job.platform == 'windows' && 'installers' || 'appimage' }}
+          path: ${{ runner.temp }}/packages/LumaPier-${{ matrix.job.id }}-${{ matrix.job.platform == 'windows' && 'installers' || 'appimage' }}
+          digest-mismatch: error
+      - name: Check source, archive contents, architecture and SHA-256
+        shell: bash
+        run: python3 .github/scripts/verify_source.py check
+      - name: Windows version and offline window
+        if: matrix.job.platform == 'windows'
+        shell: pwsh
+        run: ./.github/scripts/verify_windows.ps1
+      - name: Debian version and window in a private network namespace
+        if: matrix.job.platform == 'linux'
+        run: bash .github/scripts/verify_linux.sh
+      - name: Inspect Apple application bundle and architecture
+        if: matrix.job.platform == 'macos' || matrix.job.platform == 'ios'
+        run: bash .github/scripts/verify_apple.sh
+      - name: Check APK signature, package ID and version
+        if: matrix.job.platform == 'android'
+        run: |
+          set -euo pipefail
+          apk=("$RUNNER_TEMP/packages/LumaPier-$TARGET/"*.apk)
+          verifier=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$verifier" verify --verbose "${apk[0]}"
+          info=$("$(dirname "$verifier")/aapt" dump badging "${apk[0]}")
+          grep -Fq "package: name='com.carriez.flutter_hbb'" <<< "$info"
+          grep -Fq "versionName='$ENGINE_VERSION'" <<< "$info"
