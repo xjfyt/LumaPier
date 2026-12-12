@@ -1,14 +1,16 @@
-# LumaPier · 光渡
+# LumaPier 客户端
 
 [下载预发布版](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9) · [首次使用](docs/02-getting-started/01-download.md) · [文档中心](docs/README.md) · [服务端和管理台](https://github.com/xjfyt/lumapier-server) · [开源许可](LICENCE)
 
-光渡是基于 RustDesk 的开源远程桌面项目。Windows 用户可以用中文启动器切换自建服务器、检查管理服务、打开网页客户端或进入管理台。桌面端的登录、地址簿和远程会话沿用 RustDesk 界面。
+LumaPier 是基于 RustDesk 的开源远程桌面项目。Windows 用户可以用中文启动器切换自建服务器、检查管理服务、打开网页客户端或进入管理台。桌面端的登录、地址簿和远程会话沿用 RustDesk 界面。
 
-![光渡 Windows 启动器，左侧选择服务器配置，右侧可打开桌面、网页或管理台](docs/assets/windows-launcher.png)
+下图为[主分支的 Windows 启动器](docs/08-progress/04-current.md)。已发布的 beta.9 保留原界面，下载后请按对应版本的说明操作。
+
+![LumaPier Windows 启动器，左侧选择服务器配置，右侧可打开桌面、网页或管理台](docs/assets/windows-launcher.png)
 
 ## 一、选择下载包
 
-第一次使用 Windows x64，建议选带光渡启动器的 **`LumaPier-Windows-x64.zip`**。已安装 RustDesk 的用户也可以[导入服务器配置](docs/README-ZH.md)，无需重复安装。
+第一次使用 Windows x64，建议选带 LumaPier 启动器的 **`LumaPier-Windows-x64.zip`**。已安装 RustDesk 的用户也可以[导入服务器配置](docs/README-ZH.md)，无需重复安装。
 
 | 需要 | 在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)查找 |
 |---|---|
@@ -19,7 +21,7 @@
 
 附件以版本页实际列出的文件为准。选中平台后，按[下载与校验步骤](docs/02-getting-started/01-download.md)核对 `SHA256SUMS` 和 `BUILDINFO.json`。如果暂未提供所需附件，可查看 [Windows 启动器构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml)或[多平台源码构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-source.yml)。
 
-`v0.1.0-beta.9` 是这批发行文件的标签。启动器单独版本为 `0.1.0`，随附的官方 RustDesk 为 `1.5.5`。官方发布者签名只覆盖原始便携程序。光渡启动器和重新打包的 ZIP 没有光渡发布者签名。校验摘要可以核对文件内容，仍需确认下载来源。
+`v0.1.0-beta.9` 是这批发行文件的标签。启动器单独版本为 `0.1.0`，随附的官方 RustDesk 为 `1.5.5`。官方发布者签名只覆盖原始便携程序。LumaPier 启动器和重新打包的 ZIP 没有 LumaPier 发布者签名。校验摘要可以核对文件内容，仍需确认下载来源。
 
 ## 二、首次接入自建服务器
 
@@ -51,9 +53,9 @@ pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package
 
 ## 四、项目来源与许可
 
-### 1、光渡仓库
+### 1、LumaPier 仓库
 
-本仓保留 RustDesk 源码和历史。[光渡启动器](tools/lumapier-windows/README.md)是独立的 Windows 工具，保留上游签名检查、官方更新信任和原有 Rust、Flutter 引擎。[CrossDesk](docs/07-inspired/projects/crossdesk.md)的连接反馈启发了接入前的管理服务耗时显示。
+本仓保留 RustDesk 源码和历史。[LumaPier 启动器](tools/lumapier-windows/README.md)是独立的 Windows 工具，保留上游签名检查、官方更新信任和原有 Rust、Flutter 引擎。[CrossDesk](docs/07-inspired/projects/crossdesk.md)的连接反馈启发了接入前的管理服务耗时显示。
 
 请仅管理已获授权的设备。保留上游版权声明，遵守 [GNU AGPL v3 许可](LICENCE)。参与开发前请阅读[开发约定](AGENTS.md)。[提交一般问题](https://github.com/xjfyt/lumapier/issues)前先移除账户、设备标识和完整配置。涉及安全问题时，按[报告指南](docs/SECURITY.md)私下联系。
 

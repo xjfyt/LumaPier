@@ -5,7 +5,7 @@
 > **维护提示** — 更新 RustDesk 基线时，核对[上游中文原文](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/docs/CODE_OF_CONDUCT-ZH.md)和社区联系方式。<br>
 > **最后验证** — 2026-12-13
 
-下文保留 RustDesk 上游的社区准则和处理方式。其中的监督邮箱属于 RustDesk。报告光渡客户端安全问题请查阅[光渡安全问题报告指南](SECURITY.md)。
+下文保留 RustDesk 上游的社区准则和处理方式。其中的监督邮箱属于 RustDesk。报告 LumaPier 客户端安全问题请查阅[LumaPier 安全问题报告指南](SECURITY.md)。
 
 ## 一、我们的承诺
 

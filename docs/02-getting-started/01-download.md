@@ -1,15 +1,15 @@
-# 从下载到第一次打开光渡客户端
+# 从下载到第一次打开 LumaPier 客户端
 
 > **状态** — CURRENT · 现行客户端试用和选包指南<br>
 > **对应代码** — [Windows 接入工具](../../tools/lumapier-windows/README.md) · [源码构建](../../.github/workflows/lumapier-source.yml) · [制品验收](../../.github/workflows/lumapier-verify.yml)<br>
 > **维护提示** — 下载入口、包名、签名、安装行为或平台验证范围变化时更新本页。<br>
 > **最后验证** — 2026-12-13
 
-**在 Windows x64 上第一次使用光渡，建议选带中文启动器的 `LumaPier-Windows-x64.zip`。** 已安装 RustDesk 的用户可按[已有客户端接入步骤](../README-ZH.md)导入服务器配置，无需重复安装。其他平台的源码构建包保留 RustDesk 名称、界面和应用标识。
+**在 Windows x64 上第一次使用 LumaPier，建议选带中文启动器的 `LumaPier-Windows-x64.zip`。** 已安装 RustDesk 的用户可按[已有客户端接入步骤](../README-ZH.md)导入服务器配置，无需重复安装。其他平台的源码构建包保留 RustDesk 名称、界面和应用标识。
 
 ## 一、选择适合设备的包
 
-先在[光渡预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)查找附件。除启动器外，从本仓源码生成的文件都在平台和架构后带有 12 位提交号。例如选择通用安卓包时，查找以 `LumaPier-android-universal-` 开头、以 `.apk` 结尾的文件。
+先在[LumaPier 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)查找附件。除启动器外，从本仓源码生成的文件都在平台和架构后带有 12 位提交号。例如选择通用安卓包时，查找以 `LumaPier-android-universal-` 开头、以 `.apk` 结尾的文件。
 
 | 设备 | 怎样看架构 | 在发行附件中选什么 |
 |---|---|---|
@@ -28,7 +28,7 @@
 3. 在下载目录核对所选文件的 SHA-256。Windows 用户在 PowerShell 中运行 `Get-FileHash -Algorithm SHA256 -LiteralPath '文件名'`，macOS 用户在终端运行 `shasum -a 256 '文件名'`，Linux 用户运行 `sha256sum '文件名'`。将命令中的“文件名”替换成下载文件的完整名称。手机用户可先在电脑核对 APK，再传到自己的测试设备。
 4. 将计算出的 64 位十六进制值与 `.sha256` 或 `SHA256SUMS` 中同名文件的值比较，忽略大小写。找不到对应文件名或数值不同时停止使用。校验通过后，直接按第三节操作。
 
-发行标签、启动器和远程桌面程序独立编号。这一批的标签为 `v0.1.0-beta.9`，启动器诊断中显示 `0.1.0`，随包的官方 RustDesk 显示 `1.5.5`。原版签名仅覆盖官方便携程序，光渡启动器和重新打包的 ZIP 均无光渡发布者签名。摘要一致只能确认文件内容与清单相符。
+发行标签、启动器和远程桌面程序独立编号。这一批的标签为 `v0.1.0-beta.9`，启动器诊断中显示 `0.1.0`，随包的官方 RustDesk 显示 `1.5.5`。原版签名仅覆盖官方便携程序，LumaPier 启动器和重新打包的 ZIP 均无 LumaPier 发布者签名。摘要一致只能确认文件内容与清单相符。
 
 ### 2、从持续集成任务下载测试包
 
@@ -42,13 +42,13 @@
 
 **影响范围**　安装 [Windows MSI](../../res/msi/Package/Components/RustDesk.wxs)、[Linux DEB](../../res/DEBIAN/postinst) 或 [RPM](../../res/rpm-flutter.spec) 可能创建并启动系统服务，影响整台设备。未经设备所有者同意不要安装，也不要接受不明连接请求。若系统提示无法验证发布者，请保留系统保护并向管理员核实来源和签名。
 
-### 1、带光渡启动器的 Windows 包
+### 1、带 LumaPier 启动器的 Windows 包
 
 1. 将核对过的 `LumaPier-Windows-x64.zip` 完整解压到新目录，保留 `LumaPier.exe` 和 `runtime` 的相对位置。
 2. 用普通用户双击 `LumaPier.exe`。看到下图窗口和右上角的「已校验」后，按[中文使用指南](../README-ZH.md)导入管理员提供的配置，检测 API 并确认启动。
 3. 出现 RustDesk 主窗口即完成首次启动。默认仅从本机发起连接，底部的「未就绪」不能单独判断登录是否可用。
 
-![光渡启动器，左侧可打开配置文件，右侧可选择启动 RustDesk 或网页连接](../assets/windows-launcher.png)
+![LumaPier 启动器，左侧可打开配置文件，右侧可选择启动 RustDesk 或网页连接](../assets/windows-launcher.png)
 
 图中是演示配置。请勿将真实配置、设备编号、口令或完整窗口截图发到公开位置。
 
@@ -78,7 +78,7 @@ Windows、Linux 和 macOS 的 x64 与 ARM64 主程序均已在托管运行器通
 
 | 平台 | 正式分发前需落实 |
 |---|---|
-| Windows | 光渡启动器和源码产物没有光渡发布者签名。发行方应给 EXE、MSI 使用受信任的[代码签名和时间戳](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)。包内官方原版的签名仅覆盖其自身 |
+| Windows | LumaPier 启动器和源码产物没有 LumaPier 发布者签名。发行方应给 EXE、MSI 使用受信任的[代码签名和时间戳](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)。包内官方原版的签名仅覆盖其自身 |
 | macOS | 站外分发通常要用自己的 [Developer ID](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) 签名并完成[公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) |
 | Linux | 按发行渠道管理软件包和仓库的签名密钥，例如 [APT 仓库签名](https://manpages.debian.org/bookworm/apt/apt-secure.8.en.html)。校验文件摘要不能证明发布者身份 |
 | Android | 使用自有应用标识及可持续升级的[发布签名](https://developer.android.com/studio/publish/app-signing)，妥善保管签名材料。当前 APK 使用临时调试证书 |

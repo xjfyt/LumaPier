@@ -2,10 +2,10 @@
 
 > **状态** — CURRENT · 现行 GitHub Actions 测试构建<br>
 > **对应代码** — [源码构建](../../.github/workflows/lumapier-source.yml) · [构建目标与打包](../../.github/scripts/lumapier_source.py) · [独立验收](../../.github/workflows/lumapier-verify.yml) · [来源与摘要验证](../../.github/scripts/verify_source.py)<br>
-> **维护提示** — 调整平台、工具链、上游补丁、安装包格式或签名方式时更新本页，按架构重跑验证。<br>
+> **维护提示** — 调整平台、工具链、上游补丁、安装包格式、签名方式或发布条件时更新本页，按影响范围重跑验证。<br>
 > **最后验证** — 2026-12-13
 
-[光渡多平台源码构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-source.yml)从选定提交编译 Rust 和 Flutter，应用内沿用 RustDesk 名称、安装标识和界面。带光渡启动器、可导入服务器配置的官方原版 Windows 包请看 [Windows 分发](01-windows.md)。
+[LumaPier 多平台源码构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-source.yml)从选定提交编译 Rust 和 Flutter，应用内沿用 RustDesk 名称、安装标识和界面。带 LumaPier 启动器、可导入服务器配置的官方原版 Windows 包请看 [Windows 分发](01-windows.md)。
 
 ## 一、选一次构建
 
@@ -30,7 +30,7 @@ Linux x64 在原构建容器内执行两组回归。先用 `rustc --edition=2021
 
 在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)按[平台指南](../02-getting-started/01-download.md)选择附件。下载个别文件时，仅对照 `SHA256SUMS` 中的同名条目比较摘要。使用全清单命令校验部分下载会提示其他文件缺失。
 
-发行附件中的 `BUILDINFO.json` 分别记录发行和构建来源。核对原生包时，将文件名中的 12 位提交号与 `runs.native.commit` 的前 12 位比较。带光渡启动器的 ZIP 从 `runs.launcher` 对应的任务取得，发行标签对应的提交见 `revision`。三个提交可以不同。
+发行附件中的 `BUILDINFO.json` 分别记录发行和构建来源。核对原生包时，将文件名中的 12 位提交号与 `runs.native.commit` 的前 12 位比较。带 LumaPier 启动器的 ZIP 从 `runs.launcher` 对应的任务取得，发行标签对应的提交见 `revision`。三个提交可以不同。
 
 ### 2、持续集成任务的完整制品
 
@@ -110,7 +110,7 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 ## 四、签名和试用边界
 
 - 构建只申请仓库内容读取权限。独立验收额外申请 Actions 读取权限，用于下载同仓指定构建的制品。两者均不调用上游发布流程，不使用发布证书，不上传 GitHub Releases，也不修改客户端的官方更新信任。
-- Windows 源码包没有光渡发布者签名。macOS 包没有开发者分发签名和公证。首次试用请选择隔离环境，保留原有安装和配置。
+- Windows 源码包没有 LumaPier 发布者签名。macOS 包没有开发者分发签名和公证。首次试用请选择隔离环境，保留原有安装和配置。
 - Android 使用各构建机临时生成的调试证书签署 release 模式的 APK，签名可随运行和作业改变。现有官方包或其他构建的同包名应用可能不接受覆盖安装。优先在空白模拟器或独立测试设备验证。
 - iOS 的未签名 IPA 不能直接用于真机安装或商店发布。需要开发者自行准备合法的签名和描述文件。手动构建时选择 `all` 或 `ios-arm64` 可纳入 iOS。
 
@@ -130,7 +130,7 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 三次独立验收都从原生构建 `49011212867` 取包。表中最后三行的提交只选择检查项目。运行器镜像分别为 Windows 的 `windows-2022`、`windows-11-vs2026-arm64`，Linux 的 `ubuntu-22.04`、`ubuntu-22.04-arm`，macOS 的 `macos-26`、`macos-26-arm64`，Android 的 `ubuntu-24.04` 及 iOS 的 `macos-26-arm64`。
 
-在本机另以只读方式打开两份 MSI。Windows Installer 摘要中的平台分别为 x64 和 Arm64，产品版本以 1.5.5 开头。文件表中的名称和字节数与对应 ZIP 全部匹配，x64 有 104 份、ARM64 有 105 份。两份自解压 EXE 的 PE 架构分别为 `0x8664` 和 `0xAA64`。此项没有运行安装程序。安装属性保留 RustDesk 原有名称，这些包由光渡的持续集成任务生成。
+在本机另以只读方式打开两份 MSI。Windows Installer 摘要中的平台分别为 x64 和 Arm64，产品版本以 1.5.5 开头。文件表中的名称和字节数与对应 ZIP 全部匹配，x64 有 104 份、ARM64 有 105 份。两份自解压 EXE 的 PE 架构分别为 `0x8664` 和 `0xAA64`。此项没有运行安装程序。安装属性保留 RustDesk 原有名称，这些包由 LumaPier 的持续集成任务生成。
 
 Linux 两种架构各解读 DEB、RPM、SUSE RPM、AppImage 中的主程序、`librustdesk.so` 和 `libflutter_linux_gtk.so`。同架构的两份动态库在四种包内各自摘要相同。主程序的代码段与只读数据段一致，符号表、动态链接信息等存在打包差异。不要用某一格式的整包摘要校验另一种格式。
 
@@ -176,17 +176,55 @@ Apple 平台另用 LLVM 读取 ZIP 或 IPA 内的 Mach-O 头，并对照 `Info.p
 
 [第三轮构建](https://github.com/xjfyt/lumapier/actions/runs/49004221903)对应 `2c42d61110f8`，已生成三个单架构 APK 和约 84.5 MB 的通用 APK。macOS x64、ARM64 和 iOS 在下载 CocoaPods 依赖时均遇到域名解析失败。后续工作流将这两个平台的 [CocoaPods CDN 并发数](https://github.com/CocoaPods/Core/blob/1.17.0/lib/cocoapods-core/cdn_source.rb)设为 8。只有构建失败且日志明确显示 CocoaPods 官方 CDN 域名解析失败或网络超时，[重试脚本](../../.github/scripts/retry_cocoapods.sh)才会等待 30 秒重跑原命令，同类错误持续时再等 90 秒做最后一次尝试。依赖源与版本保持不变，重跑旧提交仍使用旧配置。
 
-[上游 Flutter 工作流](../../.github/workflows/flutter-build.yml)提供版本和构建步骤基线。光渡工作流仅选择编译、校验和打包步骤。桥接文件由 GitHub CI 的 [bridge.yml](../../.github/workflows/bridge.yml) 生成，保留上游固定的生成器和两套 Flutter 依赖锁。不要在本机运行桥生成器。
+[上游 Flutter 工作流](../../.github/workflows/flutter-build.yml)提供版本和构建步骤基线。LumaPier 工作流仅选择编译、校验和打包步骤。桥接文件由 GitHub CI 的 [bridge.yml](../../.github/workflows/bridge.yml) 生成，保留上游固定的生成器和两套 Flutter 依赖锁。不要在本机运行桥生成器。
 
 工具链或版本变化时，先核对 `Cargo.toml`、`flutter/pubspec.yaml`、子模块版本、vcpkg 基线、Flutter 引擎摘要和 `.github/patches/`。跨架构问题优先检查对应矩阵的第一个失败步骤。Windows 安装包失败时可能已有通过架构检查的 ZIP。AppImage 依赖同轮的 Linux 包，通用 APK 依赖全部三个 Android ABI。
 
 ## 六、预发行版验收与发布
 
-1. 选择同一轮已完整通过的原生构建，按第三节将其运行编号及 `full` 写入验收清单并推送。完整验收通过后，保留验收的运行编号和提交，供发布预检复核。历史版本的 `all`、`macos-ui`、`android-x64-avd` 三轮验收记录仍可独立追溯。手动试运行不作为清单中的发布证据。
-2. 另选一轮带光渡启动器的 Windows 构建。核对当前随包说明、授权文件、运行程序和打包代码与该轮一致。按 [发布清单](../../.github/lumapier-release.json)的格式填写版本、原生构建、启动器构建及完整验收记录，固定 16 份外层归档摘要。更新中文说明后，在主分支执行预检。仅更改发布说明和验收清单不必重编原生程序。
-3. 仅在获得版本授权和预检成功后，向同一提交推送对应的预发布标签。标签任务再次核对构建来源、架构、归档、内层文件和摘要，先创建草稿。23 份原生测试文件、启动器与同名校验文件、总清单、来源记录及中文说明共 28 份附件。草稿中全部大小和摘要与待发清单一致时，才使用 [GitHub CLI](https://cli.github.com/manual/gh_release_edit) 标为预发行版。
-4. 重新查看公开附件及 `BUILDINFO.json`。中断后可对相同标签重跑，流程只补传缺项，已上传文件不会被覆盖。草稿中有未完成的附件时先人工核对失败项。制品过期、来源或运行代码变化时重新构建，不能复用旧摘要。
+### 1、收齐三次运行记录
+
+先在 `master` 运行一次 `all` 源码构建。成功后按第三节单独推送[验收清单](../../.github/lumapier-verify.txt)，用一次 `full` 验收覆盖 11 个目标。另选一轮[Windows 启动器构建](01-windows.md)。三次运行都须来自本仓主分支，已结束且成功，所选提交都要包含在待发布提交的历史中。
+
+后续版本的[发布清单](../../.github/lumapier-release.json)在 `runs` 中只填下表三项。每个 `id` 是对应运行的正整数编号，`commit` 是该次运行的 40 位小写提交号。`artifacts` 以制品名为键，值为 GitHub 外层 ZIP 的 `sha256:` 加 64 位小写十六进制摘要。不要填包内文件的摘要。
+
+| 记录 | 必填字段 | 来源要求 |
+|---|---|---|
+| `native` | `id`、`commit`、`artifacts` | 源码构建，可由推送或手动触发。11 份主制品、2 份 Windows 安装包制品、2 份 Linux AppImage 制品，共 15 份 |
+| `full` | `id`、`commit` | 推送触发的完整验收。填写验收本身的编号，验收提交中的选择内容必须为 `<native.id> full` |
+| `launcher` | `id`、`commit`、`artifacts` | 启动器打包，可由推送或手动触发。只填 `LumaPier-Launcher-Windows-x64` |
+
+[发布脚本](../../tools/github-release.py)要求该轮验收恰有 `plan` 和 11 个 `Full <native.id> / <目标>` 作业，均属于 `full.id` 和 `full.commit` 且全部成功。下面列出作业名中的目标，不使用平台别名。
+
+| 平台 | 目标 |
+|---|---|
+| Windows | `windows-x64`、`windows-arm64` |
+| macOS | `macos-x64`、`macos-arm64` |
+| Linux | `linux-x64`、`linux-arm64` |
+| Android | `android-arm64`、`android-armv7`、`android-x64`、`android-universal` |
+| iOS | `ios-arm64-unsigned` |
+
+仅 `v0.1.0-beta.9` 沿用历史的 `all`、`macos-ui`、`android-x64-avd` 三轮记录。后续版本不接受拼接单项结果、手动验收记录或混填两种格式。
+
+### 2、判断需要重跑哪一轮
+
+- 原生源码、构建清单、打包脚本或源码构建工作流有变化，重新构建并验收。原生提交必须在验收提交的历史中。原生归档若在完整验收创建后被重新上传，即使沿用同一构建编号，也要新建一轮完整验收。
+- 只改独立验收工作流或其专用脚本，可以复用有效的原生制品。用新验收提交重新触发 `full`，确保验收代码与待发布版本一致。
+- 启动器目录、随包说明、`LICENCE` 或启动器工作流变化，重新选取匹配的启动器包。仅更新发布清单和中文版本说明无需重新编译原生程序。
+
+### 3、核对版本说明与候选附件
+
+在清单的 `version` 填写 `v主版本.次版本.补丁号-beta.N`，各段都使用数字。每个新版本在 `docs/08-progress/` 下新增唯一的 `两位序号-betaN.md`。例如 `v0.1.0-beta.10` 对应文件名末尾的 `-beta10.md`。保留历史文件，按[文档约定](../00-doc-rules.md)更新索引。正文写明完整版本号，至少包含「一、」和「二、」两章。
+
+用 Markdown 直接链接 `https://github.com/xjfyt/lumapier/releases/download/<版本>/<文件名>` 下的 27 个文件，包含 23 份原生文件、启动器 ZIP 和同名校验文件、`BUILDINFO.json`、`SHA256SUMS`。原生文件名保留 `native.commit` 的前 12 位。说明本身生成第 28 个附件 `RELEASE.zh-CN.md`，无需在说明内链接自身。
+
+### 4、区分脚本回归、预检与发布
+
+1. 在仓库根目录运行 `python3 -B tools/test_github_release.py` 离线检查规则。仅修改发布脚本、测试或[发布工作流](../../.github/workflows/lumapier-release.yml)时，主分支作业只跑回归，不重新下载历史制品。
+2. 将清单和对应说明一起推送到 `master`，或在该分支手动运行「LumaPier 预发行版」。确认 `stage` 步骤已执行并成功。预检核对来源、代码差异、16 份未过期归档的大小和摘要、原生包版本和内部文件、启动器白名单以及说明链接。制品过期时重新取得对应构建和验收记录。
+3. 获得该版本发布授权且预检成功后，给已检查的同一提交推送与 `version` 完全一致的标签。标签作业重跑回归和预检。只有草稿 28 份附件的名称、大小及摘要均与清单相符时，才使用 [GitHub CLI](https://cli.github.com/manual/gh_release_edit) 标为预发行版，不设为最新稳定版。
+4. 再次核对公开附件与 `BUILDINFO.json`。中断后可对同一标签重跑，草稿仅补传缺项。遇到未完成的上传或已有文件不一致时，先核实草稿，不覆盖已有附件。
 
 列表出现延迟时，脚本会保留[创建草稿](https://docs.github.com/en/rest/releases/releases#create-a-release)返回的编号，分次等待并核对同一标签。等待合计 30 秒后仍未找到时会停止。在 Releases 页核实草稿、版本标签和提交后，重跑该次发布的失败作业即可。不要移动已发布的标签或重复创建同名草稿。
 
-[返回文档中心](../README.md)
+[Windows 启动器构建](01-windows.md) · [按平台下载](../02-getting-started/01-download.md) · [返回文档中心](../README.md)

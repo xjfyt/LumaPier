@@ -7,7 +7,7 @@
 
 ## 一、构建入口
 
-在 Windows x64 上使用 PowerShell 7.2 或更高版本及 .NET Framework 4.8 的 C# 编译器。从仓库根目录选择以下命令。只构建光渡接入工具无需下载 Flutter、编译 Rust 或初始化子模块。
+在 Windows x64 上使用 PowerShell 7.2 或更高版本及 .NET Framework 4.8 的 C# 编译器。从仓库根目录选择以下命令。只构建 LumaPier 接入工具无需下载 Flutter、编译 Rust 或初始化子模块。
 
 ```powershell
 pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Test
@@ -25,7 +25,7 @@ pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package
 
 ## 二、制品核对
 
-1. 原版来源、版本与固定摘要见 [RustDesk 来源记录](../07-inspired/projects/rustdesk.md)。缓存文件也必须通过 SHA-256 和发布者签名验证。光渡启动器由本地或 CI 编译，未附发布者签名。
+1. 原版来源、版本与固定摘要见 [RustDesk 来源记录](../07-inspired/projects/rustdesk.md)。缓存文件也必须通过 SHA-256 和发布者签名验证。LumaPier 启动器由本地或 CI 编译，未附发布者签名。
 2. 当前白名单包含 `LumaPier.exe`、`README.md`、`LICENCE` 和 `runtime/` 下的 104 个原版文件，共 107 项。不应出现任何 `profiles/`、用户文件或测试产物。管理台另行分发的预配置包会多出一个配置文件，需用对应的新摘要核对。
 3. 如需复建，请选用新的源码目录。核对 ZIP 的校验值，再解压到独立空目录试运行。校验文件用于核实对应的那一份 ZIP，不保证不同时间的独立构建得到相同摘要。
 
@@ -43,7 +43,7 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
 
 在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)查找 `LumaPier-Windows-x64.zip` 和 `LumaPier-Windows-x64.zip.sha256`。两个文件要取自同一批次。在下载目录将上节命令中的 `$archive` 改为 `'./LumaPier-Windows-x64.zip'`，核对通过后再解压。
 
-启动器和发行包使用独立版本。[程序集版本](../../tools/lumapier-windows/Window.cs)为 `0.1.0.0`，[诊断报告](../../tools/lumapier-windows/ApiHealth.cs)显示前三段 `0.1.0`，原版桌面程序版本为 `1.5.5`。校验值覆盖光渡 ZIP 的完整字节内容，原版发布者签名只覆盖构建时取得的官方便携程序。
+启动器和发行包使用独立版本。[程序集版本](../../tools/lumapier-windows/Window.cs)为 `0.1.0.0`，[诊断报告](../../tools/lumapier-windows/ApiHealth.cs)显示前三段 `0.1.0`，原版桌面程序版本为 `1.5.5`。校验值覆盖 LumaPier ZIP 的完整字节内容，原版发布者签名只覆盖构建时取得的官方便携程序。
 
 ### 2、从构建任务中取件
 
@@ -53,8 +53,8 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
 
 | 入口 | 触发与影响 |
 |---|---|
-| [光渡 Windows 启动器](../../.github/workflows/lumapier-windows.yml) | 指定路径变更及手动执行时只读检出，先做文档严格检查。拉取请求执行离线测试。主分支或手动构建执行 `-Package` 并重新解压、验证摘要和文件指纹。只上传基础 ZIP 和摘要，保留 14 天 |
-| [多平台源码构建](02-source.md) | 从本仓编译原生程序，按平台输出安装包。Windows 源码构建物与含光渡启动器的基础 ZIP 使用各自的校验流程 |
+| [LumaPier Windows 启动器](../../.github/workflows/lumapier-windows.yml) | 指定路径变更及手动执行时只读检出，先做文档严格检查。拉取请求执行离线测试。主分支或手动构建执行 `-Package` 并重新解压、验证摘要和文件指纹。只上传基础 ZIP 和摘要，保留 14 天 |
+| [多平台源码构建](02-source.md) | 从本仓编译原生程序，按平台输出安装包。Windows 源码构建物与含 LumaPier 启动器的基础 ZIP 使用各自的校验流程 |
 | [原版 Rust 检查](../../.github/workflows/ci.yml) 与 [Flutter 检查](../../.github/workflows/flutter-ci.yml) | 仅手动触发。修改原版功能时根据实际影响选择平台进行验证 |
 | [Flutter 每夜构建](../../.github/workflows/flutter-nightly.yml)、[标签构建](../../.github/workflows/flutter-tag.yml)、[F-Droid](../../.github/workflows/fdroid.yml) | 保留手动入口，可能使用签名材料或产生发行内容。普通推送、标签和定时事件均不会触发 |
 | [证书根列表更新](../../.github/workflows/update-webpki-roots.yml)、[缓存维护](../../.github/workflows/clear-cache.yml) | 仅手动触发。前者会写分支并申请合并，后者清理仓库缓存 |

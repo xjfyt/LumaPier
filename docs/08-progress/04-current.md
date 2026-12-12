@@ -1,0 +1,106 @@
+# LumaPier 客户端本轮变更与回归范围
+
+> **状态** — CURRENT · 已完成本地检查，多平台结果待核对<br>
+> **对应代码** — [被控端权限](../../src/server/managed_permissions.rs)、[连接入口](../../flutter/lib/desktop/pages/connection_page.dart)、[Windows 启动器](../../tools/lumapier-windows/Window.xaml)、[制品验收](../../.github/scripts/verify_source.py)、[发布检查](../../tools/github-release.py)<br>
+> **维护提示** — 源码构建结束、独立验收完成或发布候选版本变化时，按提交和运行编号补记证据与未覆盖项。<br>
+> **最后验证** — 2026-12-13
+
+## 一、本轮范围
+
+以 `38db58196` 为起点，[截至 670aadf44 的差异](https://github.com/xjfyt/lumapier/compare/38db58196a58b55a8001c40af205cf73a669088a...670aadf4441c2d8e35d042d98145941b33328e55)包括被控端权限、原生连接入口和多平台工作流。后续的 Windows 启动器和品牌调整对应 `c2951fcfd`，发布检查对应 `6b07feb0f`。二者分别验证，不计入先前的源码构建结果。
+
+- 使用已发布的 [v0.1.0-beta.9](03-beta9.md) 时，请看该版说明和[原验收范围](02-regression.md)。本页不会改变历史附件、摘要和验证结果。
+- 带启动器的 Windows 便携包仍配套官方 RustDesk 1.5.5。下文的 Rust 和 Flutter 改动只进入从本仓重新编译的原生客户端。更新启动器不会改变官方原版的权限行为。
+
+## 二、被控端权限与连接入口
+
+### 1、明确拒绝的权限
+
+[权限改动](https://github.com/xjfyt/lumapier/commit/da6afdc73331504c0625fae0cccebf46814b29e4)针对单次连接。管理规则不代替被控端确认。没有收到受限项目时沿用既有开关逻辑。
+
+| 文件 | 行为变化与原因 |
+|---|---|
+| `src/server.rs` | 挂接权限处理模块，使被控端会话复用同一套拒绝项判断。 |
+| `src/server/managed_permissions.rs` | 新增拒绝项筛选和开关映射。区分明确拒绝、允许和未指定，避免原先忽略该字段的 Android 端受策略影响而打开本地能力。 |
+| `src/server/connection.rs` | Android 仅接收明确拒绝项。会话向连接管理器传递受限开关，并拒绝重新开启这些开关的请求，使实际行为与界面一致。 |
+| `src/ipc.rs` | 登录消息增加可选的 `locked_permissions`。缺失时按空列表读取，空列表不写出，保留原消息兼容性。 |
+| `src/ui_cm_interface.rs` | 将每个连接的受限开关从登录消息传给连接管理器，避免一个连接的限制影响其他连接。 |
+| `flutter/lib/models/server_model.dart` | 读取和回写该列表，旧数据缺少字段时保持空列表，刷新界面时保留已有的限制。 |
+| `flutter/lib/desktop/pages/server_page.dart` | 同意窗口在原有修改条件上逐项核对键鼠、剪贴板、文件复制粘贴、音频、重启、录制、屏蔽输入和隐私模式，避免显示可用但实际被拒绝的开关。各平台只显示原本支持的项目。 |
+| `flutter/test/managed_permissions_test.dart` | 新增模型往返测试，覆盖旧数据和指定开关列表，防止刷新时丢失或扩大限制。 |
+
+### 2、桌面和移动端发起连接
+
+[连接入口改动](https://github.com/xjfyt/lumapier/commit/36b387bb81f4b1d1f57a5b04dc49ae067df0c6f2)保留原有连接回调和确认流程。
+
+| 文件 | 行为变化与原因 |
+|---|---|
+| `flutter/lib/common/widgets/connection_page_title.dart` | 按主题调整图标和强调色，标题可占两行，保留帮助提示和标题语义，减少较长译文挤占操作区的问题。 |
+| `flutter/lib/desktop/pages/connection_page.dart` | 输入区可用宽度达到 500 个逻辑像素时横排，较窄时将操作区移到下方。候选框随输入框宽度变化，聚焦时突出显示边框。 |
+| `flutter/lib/mobile/pages/connection_page.dart` | 使用同一套主题反馈，调整候选框宽度，增加清除和连接提示，连接按钮提供 48 × 48 的触控区域，减少误触。 |
+| `flutter/test/remote_id_autocomplete_test.dart` | 用长译文、深色主题和 360 × 640 窄窗覆盖布局切换，检查近期设备刷新和窗口缩放后光标位置不变。 |
+
+## 三、Windows 启动器与品牌
+
+| 文件 | 行为变化与原因 |
+|---|---|
+| `tools/lumapier-windows/Window.xaml` | 标题和页眉只显示 LumaPier。分栏放置配置与启动操作，运行状态和诊断入口独立显示，小窗口可滚动到最后一个输入框。 |
+| `tools/lumapier-windows/Window.cs` | 统一程序属性和帮助窗口中的产品名，便于在系统文件信息与应用内核对。配置加载、显式注册和启动路径不变。 |
+| `tools/lumapier-windows/ApiHealth.cs` | 健康提示与诊断版本行统一显示 LumaPier，保留中文建议和脱敏范围，不增加请求。 |
+| `tools/lumapier-windows/Client.cs` | 普通用户运行提示改用同一名称，保留原运行权限检查。 |
+| `tools/lumapier-windows/Tests.cs` | 增加控件布局、键盘焦点、紧凑窗口滚动和只读诊断检查，避免缩放后部分操作不可达。 |
+| `tools/lumapier-windows/README.md` | 随包中文说明与窗口使用相同的产品名，区分发行标签、启动器版本和官方原版版本。 |
+
+继续从 `profiles/local.json` 读取本机配置。默认只打开主控窗口，注册本机仍需用户勾选，编辑配置会重置该选择。既有配置无需迁移。
+
+## 四、构建、独立验收与发布
+
+### 1、平台和制品
+
+| 文件 | 行为变化与原因 |
+|---|---|
+| `.github/lumapier-targets.txt` | 选择 `all`，在同一提交中生成 11 个目标的制品，便于按一个运行编号复核。 |
+| `.github/workflows/lumapier-source.yml` | 手动构建默认包含未签名 iOS。Linux x64 在原构建环境中先核对两项 Rust 用例再运行模块测试和 Flutter 测试，减少重复准备工具链。 |
+| `.github/scripts/lumapier_source.py` | 接受 `ios`、`ios-arm64`、`ios-arm64-unsigned`，使构建和验收能使用一致的目标名。 |
+| `.github/workflows/lumapier-verify.yml` | 独立验收默认选 `full`，按平台传递扩展检查选项，保留 `all` 常规检查及单项复验。 |
+| `.github/scripts/verify_source.py` | 完整验收要求主分支构建成功并核对同一轮 15 份归档的来源、完整性和有效期，拒绝缺失、重复或过期制品。 |
+| `.github/scripts/test_verify_source.py` | 新增计划测试，检查 11 个目标、单项选择及异常来源，防止把未完成的构建算作完整验收。 |
+| `.github/scripts/verify_windows.ps1` | 对本次隔离启动的窗口检查最小化、恢复和响应，确认进程归属，避免操作其他窗口。 |
+| `.github/scripts/verify_linux.sh` | 完整验收对每个架构的 DEB、RPM、SUSE RPM 和 AppImage 分别解包，以独立用户目录、网络空间与虚拟显示器检查版本和窗口，覆盖打包差异。 |
+| `.github/scripts/verify_android_avd.sh` | x64 和通用 APK 分别在离线模拟器中检查安装、前台、返回桌面后恢复、冷启动和卸载，检查被控服务未启动。 |
+
+### 2、候选版本的发布检查
+
+| 文件 | 行为变化与原因 |
+|---|---|
+| `.github/workflows/lumapier-release.yml` | 单改发布工具时先做离线回归，避免反复下载历史制品。清单或版本说明变更、主分支手动预检和对应标签作业仍执行严格检查。 |
+| `tools/github-release.py` | 仅 beta.9 接受历史三轮验收。后续 beta 要求推送触发的 `full`、同一构建编号下的 11 个目标与 `plan` 全部成功，检查原生和启动器来源、验收代码、制品生成时间、摘要与版本说明，防止复用不相符的验收结果。 |
+| `tools/test_github_release.py` | 新增离线用例，检查缺少或重复版本说明、来源不一致、历史格式混用和作业缺项等情况。 |
+
+构建完成后需另行启动验收。仅手动试跑 `full` 可供排查，发布证据使用推送到主分支的验收清单。完整步骤见[构建和发布手册](../06-build/02-source.md)。
+
+## 五、中文入口与资料
+
+| 文件 | 行为变化与原因 |
+|---|---|
+| `README.md`、`docs/README-ZH.md` | 首页和中文使用指南统一显示 LumaPier，便于按下载页和程序名称选包。 |
+| `docs/README.md`、`docs/00-doc-rules.md` | 文档索引与维护规则采用同一名称，新增本页入口，区分待验证的当前代码与已发行版本。 |
+| `docs/02-getting-started/01-download.md`、`docs/11-hosts/01-windows/01-overview.md` | 下载和 Windows 运行说明对齐启动器名称，避免混淆两种 Windows 包。 |
+| `docs/06-build/01-windows.md`、`docs/06-build/02-source.md` | 分别说明启动器打包范围和原生客户端的构建、完整验收与发布检查，避免将脚本回归误作候选版本预检。 |
+| `docs/07-inspired/projects/crossdesk.md`、`docs/07-inspired/projects/rustdesk.md` | 更新项目名称，保留功能借鉴、原版来源和签名范围。 |
+| `docs/assets/README.md` | 标明示例图由编译版窗口离屏渲染，区分内存合成的诊断样例与真实服务响应。 |
+| `docs/assets/windows-launcher.png`、`docs/assets/windows-diagnostics.png` | 使用新窗口和合成数据更新主界面与诊断示例，便于读者对应按钮和脱敏字段。 |
+| `docs/CODE_OF_CONDUCT-ZH.md`、`docs/CONTRIBUTING-ZH.md`、`docs/SECURITY.md` | 区分 LumaPier 与上游的贡献、安全报告和行为准则入口。 |
+| `.github/ISSUE_TEMPLATE/bug_report.yaml`、`.github/ISSUE_TEMPLATE/config.yml` | 按当前名称提示填写版本，并引导管理台问题到服务端仓库。 |
+
+## 六、证据和未覆盖项
+
+| 检查 | 本轮证据 | 边界 |
+|---|---|---|
+| 被控端权限 | Windows 上用 `rustc --edition=2021 --test` 单独编译权限模块，两项测试通过 | 仅验证拒绝项筛选和开关映射，不代表真实会话、移动设备或整个 Rust 工作区通过 |
+| 连接入口 | `36b387bb8` 的提交记录列出 13 组布局宽度、构建补丁位置和原回调检查 | 这些检查未覆盖移动真机触控，Flutter 组件测试以源码构建日志为准 |
+| Windows 启动器 | 隔离副本运行 `build.ps1 -Test`，51 项通过。使用编译后的窗口资源、合成配置和模拟的 HTTP 503，在 100%、125%、150%、200% 下分别检查 824 × 568 与 700 × 350 的主界面和诊断页，共 16 个离屏场景 | 未使用真实配置、未建立远程会话，也未重新签名或发布安装包 |
+| 构建与发布规则 | 三项验收计划测试、四项发布规则测试及三个工作流的 actionlint 检查通过 | 离线模拟不会上传附件或创建版本，不能证明实际平台已通过 |
+| 原生平台 | [源码构建 49029060401](https://github.com/xjfyt/lumapier/actions/runs/49029060401) 对应 `670aadf44`，记录时运行中 | Flutter 组件、各平台产物及后续 `full` 结果待核对。未签名 IPA 仅检查结构与目标平台，不表示 iOS 真机可安装 |
+
+[历史变更记录](01-changelog.md) · [已发布的 beta.9](03-beta9.md) · [返回文档中心](../README.md)
