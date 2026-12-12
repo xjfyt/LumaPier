@@ -25,4 +25,11 @@ test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" 
 name=$(plutil -extract CFBundleExecutable raw -o - "$app/Info.plist")
 test -x "$binary/$name"
 lipo "$binary/$name" -verify_arch "$arch"
+if [[ "$TARGET" == ios-arm64-unsigned ]]; then
+    xcrun vtool -arch arm64 -show-build "$binary/$name" | grep -E '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' >/dev/null
+    echo 'Verified an iOS device executable.'
+fi
 echo "Verified $TARGET $ENGINE_VERSION application bundle ($arch)."
+if [[ "$TARGET" == macos-* && "${MACOS_UI:-}" == true ]]; then
+    python3 .github/scripts/verify_macos_ui.py "$work/extracted/RustDesk.app/Contents/MacOS/RustDesk"
+fi

@@ -51,7 +51,7 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 | [Linux](../../.github/scripts/verify_linux.sh) | 核对 DEB、两种 RPM 和 AppImage 架构。仅解开 DEB，不执行安装脚本。在独立网络命名空间、临时用户目录和 Xvfb 显示器中检查版本及 `--no-server` 窗口。 |
 | [macOS](../../.github/scripts/verify_apple.sh) | 只读挂载 DMG，对照 ZIP 中的应用主程序和 Info.plist，核对版本与架构后卸载。 |
 | Android | 检查 APK 签名、包名、版本、各 ABI 下的 Rust 与 Flutter 原生库。 |
-| [iOS](../../.github/scripts/verify_apple.sh) | 解开未签名 IPA，检查应用目录、版本与 ARM64 可执行文件。 |
+| [iOS](../../.github/scripts/verify_apple.sh) | 解开未签名 IPA，检查应用目录、版本与 ARM64 可执行文件，并用 `xcrun vtool` 确认目标平台为 iOS 真机。 |
 
 窗口检查只在一次性托管环境中执行，隔离条件不满足就停止。流程不登录账号、不连接其他设备、不收集截图。安装包摘要与结构检查不覆盖安装升级、真机启动或远程会话。
 
@@ -59,9 +59,17 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 需要验证 APK 启动时，在同一验收入口选取已经生成 `LumaPier-android-x64` 的主分支运行编号，将 `targets` 单独写为 `android-x64-avd`。也可在验收清单中写「运行编号 android-x64-avd」。`all`、`android` 和 `android-x64` 都不会自动启动模拟器。任务复用该次 APK，不重新编译。
 
-通过包校验后，[模拟器脚本](../../.github/scripts/verify_android_avd.sh)在[支持 Android 硬件加速的 GitHub Linux 运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)上准备一次性 [AOSP Android 14 x86_64 模拟器](https://developer.android.com/studio/run/emulator-commandline)。模拟器和调试工具只能访问独立网络空间的回环接口。安装前与启动前，额外检查模拟器飞行模式、无线网络和默认路由。
+通过包校验后，[模拟器脚本](../../.github/scripts/verify_android_avd.sh)在[支持 Android 硬件加速的 GitHub Linux 运行器](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)上准备一次性 [AOSP Android 14 x86_64 模拟器](https://developer.android.com/studio/run/emulator-commandline)。模拟器和调试工具只能访问独立网络空间的回环接口。安装前与启动前，额外确认飞行模式已开启、Wi-Fi 已关闭、没有出站默认路由。[Android 自带的丢弃路由](https://android.googlesource.com/platform/system/netd/+/refs/heads/android14-mainline-healthfitness-release/server/DummyNetwork.cpp)只能指向经过检查的 `dummy0` 虚拟接口。
 
 检查安装、主界面保持前台五秒、被控服务未启用、卸载后软件包不存在。不会授予额外权限或操作设备连接，不提取应用日志和截图。缺少硬件加速、系统镜像不可用或无法确认隔离时，不能计为通过。结果不代表 ARM 手机、通用 APK 或真实会话的体验。
+
+### 2、单独试运行 macOS
+
+在验收入口单独填 `macos-arm64-ui` 或 `macos-x64-ui`，分别在 Apple 芯片或 Intel 托管运行器试运行同架构应用。指定构建同时提供两套 ZIP 和 DMG 时可填 `macos-ui`。普通的 `macos` 和 `all` 只检查包。
+
+[窗口检查](../../.github/scripts/verify_macos_ui.py)使用临时主目录。先通过系统的 `sandbox-exec` 禁止网络操作，使用本次任务独占的回环套接字验证 IPv4、IPv6 的 TCP 和 UDP 请求均因权限被拒绝，再对解包的程序调用 `--version` 和 `--no-server`。验收要求同一进程的主窗口持续可见三秒，不读取画面，不申请屏幕录制或辅助功能权限。工具缺失、隔离无法确认、系统拒绝执行或运行器没有图形会话时，检查失败。保留 Gatekeeper 和签名检查。
+
+此项只适用于 macOS 桌面包。当前 IPA 按 `iphoneos` 编译，iOS 模拟器需要[专用的依赖与构建目标](https://developer.apple.com/documentation/technotes/tn3117-resolving-build-errors-for-apple-silicon)。[Flutter 构建模式](https://docs.flutter.dev/testing/build-modes)也限制模拟器使用发布模式。当前验收不覆盖 iOS 真机或模拟器启动。
 
 ## 四、签名和试用边界
 

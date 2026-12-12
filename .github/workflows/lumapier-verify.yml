@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       targets:
-        description: Platforms or targets, or android-x64-avd alone for an offline emulator
+        description: Platforms or targets, or a separate offline test (android-x64-avd, macos-ui, macos-x64-ui, macos-arm64-ui)
         required: true
         type: string
 
@@ -42,7 +42,7 @@ jobs:
 
   verify:
     needs: plan
-    name: Verify ${{ matrix.job.avd && 'android-x64-avd' || matrix.job.id }}
+    name: Verify ${{ matrix.job.id }}${{ matrix.job.avd && '-avd' || matrix.job.macos_ui && '-ui' || '' }}
     runs-on: ${{ matrix.job.os }}
     timeout-minutes: 15
     strategy:
@@ -84,6 +84,8 @@ jobs:
         run: bash .github/scripts/verify_linux.sh
       - name: Inspect Apple application bundle and architecture
         if: matrix.job.platform == 'macos' || matrix.job.platform == 'ios'
+        env:
+          MACOS_UI: ${{ matrix.job.macos_ui && 'true' || 'false' }}
         run: bash .github/scripts/verify_apple.sh
       - name: Check APK signature, package ID and version
         if: matrix.job.platform == 'android'

@@ -17,6 +17,9 @@ def targets(text):
         return [{"id": "android-x64", "os": "ubuntu-24.04", "platform": "android", "avd": True}]
     jobs = [{"id": job["id"], "os": job.get("os", "ubuntu-24.04"), "platform": platform}
             for platform, rows in JOBS.items() for job in rows]
+    if text.strip() in ("macos-ui", "macos-x64-ui", "macos-arm64-ui"):
+        selected = text.strip().removesuffix("-ui")
+        return [{**job, "macos_ui": True} for job in jobs if selected in (job["platform"], job["id"])]
     jobs += [{"id": "android-universal", "os": "ubuntu-24.04", "platform": "android"},
              {"id": "ios-arm64-unsigned", "os": "macos-26", "platform": "ios"}]
     names = set(re.split(r"[\s,]+", text.strip()))

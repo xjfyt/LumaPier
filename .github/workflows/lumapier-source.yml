@@ -390,6 +390,8 @@ jobs:
           cargo -V
           rustc -V
       - name: Build rustdesk
+        env:
+          COCOAPODS_CDN_MAX_CONCURRENCY: "8"
         run: |
           if [ "${{ matrix.job.target }}" = "aarch64-apple-darwin" ]; then
             MIN_MACOS_VERSION="12.3"
@@ -1094,6 +1096,8 @@ jobs:
         run: |
           flutter pub get --enforce-lockfile
       - name: Bundle the unsigned iOS application
+        env:
+          COCOAPODS_CDN_MAX_CONCURRENCY: "8"
         shell: bash
         run: |
           set -euo pipefail
