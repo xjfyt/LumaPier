@@ -92,6 +92,15 @@ namespace LumaPier
             catch (IOException) { Check(File.ReadAllText(path) == report.Text, "Save only the displayed report"); }
         }
 
+        private static void Layout(Window window, int width, int height)
+        {
+            var page = (FrameworkElement)window.Content;
+            var size = new Size(width, height);
+            page.Measure(size);
+            page.Arrange(new Rect(size));
+            page.UpdateLayout();
+        }
+
         private static void Controls(string folder)
         {
             var window = new Launcher(folder).Window;
@@ -100,6 +109,17 @@ namespace LumaPier
             var register = (CheckBox)window.FindName("Register");
             Check((string)profiles.SelectedItem == "本机配置" && host.Text == "id.invalid:21116", "Local profile selected");
             Check(register.IsChecked == false && !((Button)window.FindName("Start")).IsEnabled, "Safe startup defaults");
+            var editor = (ScrollViewer)window.FindName("Editor");
+            var key = (TextBox)window.FindName("Key");
+            Layout(window, 824, 568);
+            Check(editor.ScrollableHeight == 0 && profiles.Focusable && profiles.IsTabStop &&
+                host.ViewportWidth > 0 && host.IsTabStop && register.IsTabStop, "Profile editor fits and supports keyboard navigation");
+            Layout(window, 700, 350);
+            editor.ScrollToBottom();
+            Layout(window, 700, 350);
+            var corner = key.TranslatePoint(new Point(key.ActualWidth, key.ActualHeight), editor);
+            Check(editor.VerticalOffset > 0 && corner.Y > 0 && corner.Y <= editor.ActualHeight &&
+                corner.X <= editor.ActualWidth && key.ViewportWidth > 0, "Last field remains reachable in compact windows");
             register.IsChecked = true;
             host.Text = "manual.invalid";
             Check(profiles.SelectedIndex == 0 && register.IsChecked == false && host.Text == "manual.invalid", "Reset consent after edit");
@@ -113,8 +133,13 @@ namespace LumaPier
             Check(((TextBlock)window.FindName("Notice")).Text == "请先填写 API 根地址。", "Empty API guidance");
             details.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var text = (TextBox)window.FindName("DiagnosticText");
-            Check(text.IsReadOnly && text.Text.Contains("未发送请求") && ((ScrollViewer)window.FindName("Editor")).Visibility == Visibility.Collapsed,
+            Check(text.IsReadOnly && text.Text.Contains("未发送请求") && editor.Visibility == Visibility.Collapsed,
                 "Invalid input report hides the profile");
+            Layout(window, 700, 350);
+            text.ScrollToEnd();
+            Layout(window, 700, 350);
+            Check(text.ViewportHeight >= 50 && text.VerticalOffset > 0 && text.IsTabStop,
+                "Compact diagnostic shows two lines and scrolls to the report footer");
             ((Button)window.FindName("Back")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             ((TextBox)window.FindName("Api")).Text = "http://desk.invalid";
             Check(details.Visibility == Visibility.Collapsed && text.Text.Length == 0, "Discard diagnostics after edits");

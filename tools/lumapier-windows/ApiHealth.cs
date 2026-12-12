@@ -54,7 +54,7 @@ namespace LumaPier
                         : "请管理员检查健康入口、代理转发和访问策略。";
                     break;
                 case Outcome.Unconfirmed:
-                    Summary = "未能确认 API 和数据库均正常，请核对光渡服务的健康状态。";
+                    Summary = "未能确认 API 和数据库均正常，请核对 LumaPier 服务的健康状态。";
                     reason = "健康状态未确认";
                     action = "请管理员检查数据库状态和健康响应格式。";
                     break;
@@ -72,7 +72,7 @@ namespace LumaPier
                 "下一步建议    " + action, "",
                 "检测时间      " + DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture),
                 "操作系统      Windows " + (Environment.Is64BitOperatingSystem ? "64" : "32") + " 位",
-                "光渡启动器    " + typeof(ApiReport).Assembly.GetName().Version.ToString(3));
+                "启动器版本    LumaPier " + typeof(ApiReport).Assembly.GetName().Version.ToString(3));
         }
 
         internal void Save(string path)
@@ -114,7 +114,7 @@ namespace LumaPier
 
         internal static void Validate(byte[] payload)
         {
-            const string message = "未能确认 API 和数据库均正常，请核对光渡服务的健康状态。";
+            const string message = "未能确认 API 和数据库均正常，请核对 LumaPier 服务的健康状态。";
             try {
                 using (var reader = JsonReaderWriterFactory.CreateJsonReader(payload, new XmlDictionaryReaderQuotas { MaxDepth = 6 })) {
                     var root = XElement.Load(reader);

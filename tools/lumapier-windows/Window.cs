@@ -12,7 +12,7 @@ using System.Windows.Media;
 using Ellipse = System.Windows.Shapes.Ellipse;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("光渡 LumaPier")]
+[assembly: AssemblyTitle("LumaPier")]
 [assembly: AssemblyProduct("LumaPier")]
 [assembly: AssemblyDescription("Windows 服务器配置与 RustDesk 启动工具")]
 [assembly: AssemblyVersion("0.1.0.0")]
@@ -89,7 +89,7 @@ namespace LumaPier
                 "3. 如需保存全部四项设置或指定中继，请在原版网络设置中导入并确认。\n\n" +
                 "4. 点击「网页连接」可以直接使用浏览器。请核对地址后登录，并请对方确认连接请求。\n\n" +
                 "配置串可以还原服务器信息，请只通过可信渠道分享。使用本机转发时，请先建立隧道。",
-                "光渡使用说明", MessageBoxButton.OK, MessageBoxImage.Information));
+                "LumaPier 使用说明", MessageBoxButton.OK, MessageBoxImage.Information));
             Window.Loaded += async delegate {
                 try {
                     var ready = await Task.Run(() => Client.Verify(Client.Runtime));

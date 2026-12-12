@@ -67,7 +67,7 @@ namespace LumaPier
             var info = StartOptions(profile, register);
             using (var identity = WindowsIdentity.GetCurrent()) {
                 if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
-                    throw new ProfileError("请以普通用户运行光渡，避免触发原版 RustDesk 的提权支持模式。");
+                    throw new ProfileError("请以普通用户运行 LumaPier，避免触发原版 RustDesk 的提权支持模式。");
             }
             const string existing = "检测到已安装或运行中的 RustDesk。请复制配置串，在原版客户端导入。";
             using (var uninstall = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\RustDesk"))

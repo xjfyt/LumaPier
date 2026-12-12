@@ -23,7 +23,7 @@ body:
     id: version
     attributes:
       label: 系统及版本 / Platform and versions
-      description: 请写明系统、光渡和 RustDesk 版本，涉及服务端时提供版本号。
+      description: 请写明系统、LumaPier 和 RustDesk 版本，涉及服务端时提供版本号。
     validations:
       required: true
   - type: textarea
