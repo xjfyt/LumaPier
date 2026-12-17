@@ -1,15 +1,15 @@
-# 光渡 LumaPier 客户端开发约定
+# LumaPier 客户端开发约定
 
-> **状态** — CURRENT · 光渡客户端开发约定与 RustDesk 上游工程规则中文译文<br>
-> **对应代码** — [光渡 Windows 接入工具](tools/lumapier-windows/README.md)、[RustDesk 源码基线的开发约定](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/AGENTS.md)<br>
-> **维护提示** — 调整光渡开发流程或更新 RustDesk 基线时核对适用范围和上游原文。<br>
+> **状态** — CURRENT · LumaPier 客户端开发约定与 RustDesk 上游工程规则中文译文<br>
+> **对应代码** — [LumaPier Windows 接入工具](tools/lumapier-windows/README.md)、[RustDesk 源码基线的开发约定](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/AGENTS.md)<br>
+> **维护提示** — 调整 LumaPier 开发流程或更新 RustDesk 基线时核对适用范围和上游原文。<br>
 > **最后验证** — 2026-12-13
 
-## 一、光渡仓库
+## 一、LumaPier 仓库
 
 - 默认在主分支 `master` 工作。先检查分支和未提交改动，保留其他人的工作。按事项用中文提交，正文注明原因、事项、关联、改动、验证和实际共同作者。
 - 从[文档中心](docs/README.md)和[文档约定](docs/00-doc-rules.md)进入。配置、入口、版本、兼容行为或验证状态有变化时，在同一事项更新对应说明。
-- 光渡 Windows 工具位于 `tools/lumapier-windows/`。工具变更优先留在该目录，保持上游 RustDesk 默认会话路径、原版签名和更新信任。不要在本地运行桥代码生成器。
+- LumaPier Windows 工具位于 `tools/lumapier-windows/`。工具变更优先留在该目录，保持上游 RustDesk 默认会话路径、原版签名和更新信任。不要在本地运行桥代码生成器。
 - 在 Windows x64 使用 `pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Test` 验证工具。分发时使用 `-Package` 并核对压缩包与校验文件，不打包运行目录中的私有配置。
 - 联调使用已授权的独立测试服务与一次性账户。不要改动用户已有安装或配置，不在仓库、日志、截图和发布包中保存真实设备标识、服务器配置、密钥或凭据。
 - 启动器按[Windows 工作流说明](docs/06-build/01-windows.md)验证。多平台原生客户端按[构建清单或手动选择](docs/06-build/02-source.md)构建并保留测试制品。下方 RustDesk 原仓的临时分支、PR 和自动 CI 流程仅用于向上游贡献，不能据此向外发布或推送。
