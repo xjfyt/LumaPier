@@ -367,6 +367,22 @@ fn tcp_punch_allowed() -> bool {
             || crate::get_webrtc_enabled())
 }
 
+// Only classify the outer winner. A relay response can itself race WebRTC, and
+// an unknown ICE pair is conservatively treated as non-direct by both races.
+fn connection_route(typ: &str, direct: bool, via_connect: bool, force_relay: bool) -> &'static str {
+    if direct {
+        "direct"
+    } else if typ == "WebRTC" {
+        "webrtc_relay_or_unknown"
+    } else if force_relay {
+        "classic_relay_forced"
+    } else if via_connect {
+        "relay_fallback"
+    } else {
+        "relay_response"
+    }
+}
+
 impl Client {
     const CLIENT_CLIPBOARD_NAME: &'static str = "client-clipboard";
 
@@ -390,7 +406,39 @@ impl Client {
         debug_assert!(peer == interface.get_id());
         interface.update_direct(None);
         interface.update_received(false);
-        match Self::_start(peer, key, token, conn_type, interface.clone()).await {
+        let started = Instant::now();
+        let result = Self::_start(peer, key, token, conn_type, interface.clone()).await;
+        static ROUTE_LOG: LogThrottle = LogThrottle::new(Duration::from_secs(5));
+        if let Some(count) = ROUTE_LOG.due() {
+            let force_relay = interface.is_force_relay();
+            let (transport, route) = match &result {
+                Ok(((stream, direct, _, _, typ), _, via_connect)) => {
+                    let transport = match stream {
+                        Stream::WebSocket(_) => "WebSocket",
+                        Stream::Tcp(_) if !*direct => "TCP",
+                        _ => *typ,
+                    };
+                    (
+                        transport,
+                        connection_route(typ, *direct, *via_connect, force_relay),
+                    )
+                }
+                Err(_) => ("none", "failed"),
+            };
+            // These are current local settings, not a claim that every option was attempted.
+            log::info!(
+                "connection sample: route={route} transport={transport} setup_ms={} \
+                 force_classic_relay={force_relay} policy_relay={} \
+                 local_options_now[tcp={} udp={} ipv6={} webrtc={}] attempts_since_sample={count}",
+                started.elapsed().as_millis(),
+                interface.is_policy_relay(),
+                crate::get_tcp_punch_enabled(),
+                crate::get_udp_punch_enabled(),
+                crate::get_ipv6_punch_enabled(),
+                crate::get_webrtc_enabled(),
+            );
+        }
+        match result {
             Err(err) => {
                 let err_str = err.to_string();
                 if err_str.starts_with("Failed") {
@@ -5595,7 +5643,7 @@ async fn udp_nat_connect(
 
 #[cfg(test)]
 mod webrtc_race_tests {
-    use super::race_transports_prefer_webrtc;
+    use super::{connection_route, race_transports_prefer_webrtc};
     use hbb_common::{
         anyhow::anyhow,
         futures::future::{BoxFuture, FutureExt},
@@ -5603,6 +5651,27 @@ mod webrtc_race_tests {
         tokio::time::{sleep, Duration, Instant},
         ResultType,
     };
+
+    #[test]
+    fn route_sample_distinguishes_final_winners_from_relay_fallback() {
+        assert_eq!(connection_route("WebRTC", true, false, true), "direct");
+        assert_eq!(
+            connection_route("WebRTC", false, true, false),
+            "webrtc_relay_or_unknown"
+        );
+        assert_eq!(
+            connection_route("Relay", false, true, false),
+            "relay_fallback"
+        );
+        assert_eq!(
+            connection_route("Relay", false, false, false),
+            "relay_response"
+        );
+        assert_eq!(
+            connection_route("WebSocket", false, true, true),
+            "classic_relay_forced"
+        );
+    }
 
     fn ok_after(ms: u64, tag: &'static str) -> BoxFuture<'static, ResultType<&'static str>> {
         async move {
