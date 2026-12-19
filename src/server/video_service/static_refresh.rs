@@ -7,7 +7,6 @@ use scrap::{
     CodecFormat, EncodeInput,
 };
 use std::{
-    collections::HashSet,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -64,7 +63,7 @@ fn max_repeat_frames(codec: CodecFormat, quality: f32, backend: HardwareBackend)
 
 #[derive(Debug)]
 pub(super) struct FrameEncodeResult {
-    pub(super) send_conn_ids: HashSet<i32>,
+    pub(super) sent: bool,
     pub(super) vpx_no_output: bool,
 }
 
@@ -160,7 +159,7 @@ impl<'a> StaticRefresh<'a> {
         // The latest input is still cached, so allow repeats even without output;
         // otherwise the final update may never be sent once capture becomes idle.
         self.on_encoded(
-            !result.send_conn_ids.is_empty()
+            result.sent
                 || (matches!(self.codec_format, CodecFormat::VP8 | CodecFormat::VP9)
                     && result.vpx_no_output),
         );
@@ -186,7 +185,7 @@ impl<'a> StaticRefresh<'a> {
         now: Instant,
         ms: i64,
         encoder: &mut Encoder,
-        frame_controller: &mut VideoFrameController,
+        frame_controller: &VideoFrameController,
     ) -> ResultType<()> {
         let spf = spf.max(Duration::from_secs(1) / MAX_REPEAT_FPS);
         self.repeat_output_limit = self.repeat_output_limit.max(max_repeat_frames(
@@ -283,8 +282,7 @@ impl<'a> StaticRefresh<'a> {
                 .unwrap()
                 .as_mut()
                 .map(|r| r.write_message(&msg, self.width, self.height));
-            let send_conn_ids = self.sp.send_video_frame(msg);
-            frame_controller.set_send(now, send_conn_ids);
+            frame_controller.send(|| self.sp.send_video_frame(msg));
             // Static refinement must not count as motion for adaptive bitrate.
         }
         Ok(())
@@ -404,7 +402,7 @@ mod tests {
                 Instant::now(),
                 0,
                 &mut encoder,
-                &mut VideoFrameController::new(0),
+                &VideoFrameController::new(0),
             )
             .unwrap();
     }
@@ -589,7 +587,7 @@ mod tests {
                     Instant::now(),
                     0,
                     &mut encoder,
-                    &mut VideoFrameController::new(0),
+                    &VideoFrameController::new(0),
                 )
                 .unwrap();
         }
@@ -638,7 +636,7 @@ mod tests {
                         Instant::now(),
                         0,
                         &mut encoder,
-                        &mut VideoFrameController::new(0),
+                        &VideoFrameController::new(0),
                     )
                     .unwrap();
             }
