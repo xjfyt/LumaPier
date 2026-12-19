@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行 GitHub Actions 测试构建<br>
 > **对应代码** — [源码构建](../../.github/workflows/lumapier-source.yml) · [构建目标与打包](../../.github/scripts/lumapier_source.py) · [独立验收](../../.github/workflows/lumapier-verify.yml) · [来源与摘要验证](../../.github/scripts/verify_source.py)<br>
 > **维护提示** — 调整平台、工具链、上游补丁、安装包格式、签名方式或发布条件时更新本页，按影响范围重跑验证。<br>
-> **最后验证** — 2026-12-19
+> **最后验证** — 2026-12-20
 
 [LumaPier 多平台源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)从选定提交编译 Rust 和 Flutter，默认界面显示 LumaPier，原生窗口、安装标识和协议继续兼容 RustDesk。自定义名称与标志保持原样。带 LumaPier 启动器、可导入服务器配置的官方原版 Windows 包请看 [Windows 分发](01-windows.md)。
 
@@ -183,6 +183,8 @@ Apple 平台另用 LLVM 读取 ZIP 或 IPA 内的 Mach-O 头，并对照 `Info.p
 工具链或版本变化时，先核对 `Cargo.toml`、`flutter/pubspec.yaml`、子模块版本、vcpkg 基线、Flutter 引擎摘要和 `.github/patches/`。跨架构问题优先检查对应矩阵的第一个失败步骤。Windows 安装包失败时可能已有通过架构检查的 ZIP。AppImage 依赖同轮的 Linux 包，通用 APK 依赖全部三个 Android ABI。
 
 ## 六、预发行版验收与发布
+
+完整验收读取打包后的显示名称。Android 的四种 APK 通过 `aapt` 核对默认应用标签，macOS 的 DMG、ZIP 与 iOS 的 IPA 通过 `Info.plist` 核对 `CFBundleDisplayName`。Linux 的 DEB、RPM 核对菜单和链接处理程序的名称为 LumaPier，保留 `rustdesk` 链接协议。AppImage 的外部名称由兼容打包配方生成，保留 `rustdesk`。操作系统名称检查不替代离线窗口与安装测试。
 
 ### 1、收齐三次运行记录
 

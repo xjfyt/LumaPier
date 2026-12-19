@@ -22,6 +22,7 @@ else
     binary="$app"
 fi
 test "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist")" = "$ENGINE_VERSION"
+test "$(plutil -extract CFBundleDisplayName raw -o - "$app/Info.plist")" = LumaPier
 name=$(plutil -extract CFBundleExecutable raw -o - "$app/Info.plist")
 test -x "$binary/$name"
 lipo "$binary/$name" -verify_arch "$arch"

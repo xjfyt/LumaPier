@@ -47,6 +47,17 @@ case "$PACKAGE" in
     *) exit 1 ;;
 esac
 test -x usr/share/rustdesk/rustdesk
+case "$PACKAGE" in
+    *.deb) menus=usr/share/applications ;;
+    *.rpm) menus=usr/share/rustdesk/files ;;
+    *.AppImage) menus= ;;  # AppImageBuilder supplies its own entry.
+esac
+if [[ -n "$menus" ]]; then
+    for file in rustdesk.desktop rustdesk-link.desktop; do
+        test "$(awk '/^Name=/ {print; exit}' "$menus/$file")" = 'Name=LumaPier'
+    done
+    grep -Fxq 'MimeType=x-scheme-handler/rustdesk;' "$menus/rustdesk-link.desktop"
+fi
 if [[ "$entry" == ./rustdesk ]]; then cd usr/share/rustdesk; fi
 version=$(timeout 20 "$entry" --version </dev/null 2>"$HOME/version.err")
 grep -Fxq "$ENGINE_VERSION" <<< "$version"

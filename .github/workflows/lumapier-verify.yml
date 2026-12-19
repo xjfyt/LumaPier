@@ -94,7 +94,7 @@ jobs:
         env:
           MACOS_UI: ${{ matrix.job.macos_ui && 'true' || 'false' }}
         run: bash .github/scripts/verify_apple.sh
-      - name: Check APK signature, package ID and version
+      - name: Check APK signature, package ID, display name and version
         if: matrix.job.platform == 'android'
         run: |
           set -euo pipefail
@@ -104,6 +104,7 @@ jobs:
           info=$("$(dirname "$verifier")/aapt" dump badging "${apk[0]}")
           grep -Fq "package: name='com.carriez.flutter_hbb'" <<< "$info"
           grep -Fq "versionName='$ENGINE_VERSION'" <<< "$info"
+          grep -Fxq "application-label:'LumaPier'" <<< "$info"
       - name: Install, start and uninstall on an offline AOSP emulator
         if: matrix.job.avd == true
         run: bash .github/scripts/verify_android_avd.sh
