@@ -210,7 +210,7 @@
             </DockPanel>
             <DockPanel>
               <Button Name="Health" DockPanel.Dock="Right" Content="检测 API" Margin="9,0,0,0" Width="89"
-                      ToolTip="向所选 API 请求 /health，显示服务状态和本次请求耗时"/>
+                      ToolTip="请求 /api/client-health，仅在返回 404 时尝试同一服务器的 /health，显示服务状态和总耗时"/>
               <TextBox Name="Api" AutomationProperties.Name="API 根地址"/>
             </DockPanel>
             <DockPanel Style="{StaticResource Label}">

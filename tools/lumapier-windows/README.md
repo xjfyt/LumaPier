@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行 Windows x64 试用版<br>
 > **对应代码** — `Profile.cs`、`Client.cs`、`ApiHealth.cs`、`Window.xaml`、`Window.cs`、`build.ps1` 和 `Tests.cs`<br>
 > **维护提示** — 更新原版版本、启动方式、配置字段、健康接口或管理台路径时，同步修改本页与测试。<br>
-> **最后验证** — 2026-12-19
+> **最后验证** — 2026-12-20
 
 ## 一、下载与校验
 
@@ -49,9 +49,11 @@ SHA-256 用于检查文件是否一致。构建时验证的官方发布者签名
 
 ## 四、如何看检测结果
 
-参考 [CrossDesk 的连接延迟显示](https://github.com/kunkundi/crossdesk/blob/58378cca5629abb7dc884df5827bc9ddecab321c/apps/desktop/src/gui/runtime/connection_latency.h)，LumaPier 在接入前显示一次管理 API 请求的耗时。这个数值包含 HTTP 处理时间，不能代表远程画面延迟、ID 注册或中继质量。
+参考 [CrossDesk 的连接延迟显示](https://github.com/kunkundi/crossdesk/blob/58378cca5629abb7dc884df5827bc9ddecab321c/apps/desktop/src/gui/runtime/connection_latency.h)，LumaPier 在接入前显示本次检测的总耗时。这个数值包含 HTTP 处理时间及可能的旧版重试，不能代表远程画面延迟、ID 注册或中继质量。
 
-仅在点击「检测 API」时向表单中的 API 根地址发送一次 `GET /health`。不发送账号、公钥、Cookie 或系统凭据，不跟随重定向，不使用系统代理。客户端等待 5 秒，响应需为 HTTP 200，且 JSON 的 `status` 与 `database.status` 均为 `ok`。失败时先确认本机转发、证书、入口地址和服务状态，修改地址后重新检测。
+仅在点击「检测 API」时向表单中的 API 根地址发送 `GET /api/client-health`。只有此路径返回 HTTP 404 且检测预算尚有余量时，才向同一协议、主机和端口的 `/health` 再请求一次，兼容旧版。两次请求合计最多等待 5 秒，响应正文累计上限 8,192 字节。不发送账号、公钥、Cookie 或系统凭据，不跟随重定向，不使用系统代理。
+
+最终响应需为 HTTP 200，且 JSON 的 `status` 与 `database.status` 均为 `ok`。若最终仍为 404，请核对 API 地址、客户端与服务端版本以及代理转发规则。其他错误请检查本机转发、证书和服务状态，修改地址后重新检测。
 
 ## 五、构建与核验
 

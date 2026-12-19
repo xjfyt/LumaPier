@@ -3,8 +3,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Runtime.Serialization.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using System.Xml.Linq;
@@ -28,7 +30,7 @@ namespace LumaPier
             string reason, action;
             switch (outcome) {
                 case Outcome.Healthy:
-                    Summary = "API 和数据库正常，本次请求耗时 " + duration + "。";
+                    Summary = "API 和数据库正常，本次检测耗时 " + duration + "。";
                     reason = "无";
                     action = "可以继续登录，设备在线状态需单独确认。";
                     break;
@@ -67,7 +69,7 @@ namespace LumaPier
             Text = string.Join(Environment.NewLine,
                 "服务状态      " + (Healthy ? "API 和数据库正常" : "尚未确认"),
                 "请求响应      " + response,
-                "请求耗时      " + duration,
+                "检测耗时      " + duration,
                 "失败类型      " + reason,
                 "下一步建议    " + action, "",
                 "检测时间      " + DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture),
@@ -87,21 +89,36 @@ namespace LumaPier
     {
         internal static async Task<ApiReport> Measure(string text)
         {
-            var url = new Uri(Profile.RequiredApi(text) + "/health");
-            var options = new HttpClientHandler {
+            var root = new Uri(Profile.RequiredApi(text));
+            using (var handler = new HttpClientHandler {
                 AllowAutoRedirect = false, UseCookies = false, UseDefaultCredentials = false, UseProxy = false
-            };
-            using (var client = new HttpClient(options) { Timeout = TimeSpan.FromSeconds(5), MaxResponseContentBufferSize = 8192 }) {
-                var timer = Stopwatch.StartNew();
-                try {
-                    using (var response = await client.GetAsync(url).ConfigureAwait(false)) {
-                        timer.Stop();
-                        return Inspect((int)response.StatusCode,
-                            await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false), timer.ElapsedMilliseconds);
+            })
+            using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                return await Probe(root, handler, deadline.Token).ConfigureAwait(false);
+        }
+
+        internal static async Task<ApiReport> Probe(Uri root, HttpMessageHandler handler, CancellationToken deadline)
+        {
+            var timer = Stopwatch.StartNew();
+            var remaining = 8192;
+            var path = "/api/client-health";
+            try {
+                while (true) {
+                    // Buffer limits are fixed after a client's first request. Reuse the handler
+                    // but give a legacy retry only the remaining bytes and time.
+                    using (var client = new HttpClient(handler, false) { MaxResponseContentBufferSize = remaining })
+                    using (var response = await client.GetAsync(new Uri(root, path), deadline).ConfigureAwait(false)) {
+                        var body = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                        deadline.ThrowIfCancellationRequested();
+                        if (response.StatusCode != HttpStatusCode.NotFound || path == "/health")
+                            return Inspect((int)response.StatusCode, body, timer.ElapsedMilliseconds);
+                        remaining -= body.Length;
+                        if (remaining <= 0) return new ApiReport(ApiReport.Outcome.Unreachable, timer.ElapsedMilliseconds);
+                        path = "/health";
                     }
-                } catch (TaskCanceledException) { return new ApiReport(ApiReport.Outcome.TimedOut, timer.ElapsedMilliseconds); }
-                  catch (HttpRequestException) { return new ApiReport(ApiReport.Outcome.Unreachable, timer.ElapsedMilliseconds); }
-            }
+                }
+            } catch (OperationCanceledException) { return new ApiReport(ApiReport.Outcome.TimedOut, timer.ElapsedMilliseconds); }
+              catch (HttpRequestException) { return new ApiReport(ApiReport.Outcome.Unreachable, timer.ElapsedMilliseconds); }
         }
 
         internal static ApiReport Inspect(int code, byte[] body, long elapsed)

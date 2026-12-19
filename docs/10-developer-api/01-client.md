@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行 Windows 工具与 RustDesk 1.5.5 接入约定<br>
 > **对应代码** — [Profile.cs](../../tools/lumapier-windows/Profile.cs)、[Client.cs](../../tools/lumapier-windows/Client.cs)、[ApiHealth.cs](../../tools/lumapier-windows/ApiHealth.cs)<br>
 > **维护提示** — 配置字段、路径、权限、健康响应或原版客户端版本变化时复测。<br>
-> **最后验证** — 2026-12-19（本轮相关改动，历史验收按原日期）
+> **最后验证** — 2026-12-20（本轮相关改动，历史验收按原日期）
 
 ## 一、配置输入与输出
 
@@ -22,7 +22,7 @@
 
 | 入口 | 用户动作 | 行为和失败反馈 |
 |---|---|---|
-| `GET /health` | 点击「检测 API」 | 对当前 API 根地址执行一次无身份请求，不发送 Cookie、配置内容或系统凭据，不跟随跳转，不使用系统代理。请求超时设为 5 秒，响应缓冲上限 8 KiB |
+| `GET /api/client-health` | 点击「检测 API」 | 匿名请求当前 API 根地址，仅在 HTTP 404 时允许同源回退一次到 `GET /health`。不发送 Cookie、配置内容或系统凭据，不跟随跳转，不使用系统代理。两次请求共用 5 秒和累计 8 KiB 正文上限 |
 | `/webclient/` | 点击「网页连接」并确认 | 仅使用 HTTPS 或本机回环地址。交给默认浏览器打开同源网页客户端，用户在网页中独立登录。需要服务端提供网页和相应 WebSocket 转发 |
 | `/_admin/` | 点击「打开管理台」并确认 | 使用默认浏览器打开同源管理入口。用户在浏览器内独立登录，启动器不代为登录 |
 
@@ -30,7 +30,7 @@
 
 ### 1、健康响应
 
-只有 HTTP 200 且 JSON 对象中的 `status` 和 `database.status` 均为字符串 `ok` 才显示正常。`database` 和这两个状态字段在各自层级必须唯一。其余字段不参与判断。最小成功响应为 `{"status":"ok","database":{"status":"ok"}}`。
+LumaPierServer 的新接口只返回服务与数据库状态，反向代理可继续隐藏含版本、提交和运行时间的 `/health`。返回 404 的旧服务若也屏蔽了 `/health`，请从服务器本机复查。只有 HTTP 200 且 JSON 对象中的 `status` 和 `database.status` 均为字符串 `ok` 才显示正常。`database` 和这两个状态字段在各自层级必须唯一。其余字段不参与判断。最小成功响应为 `{"status":"ok","database":{"status":"ok"}}`。
 
 [管理服务](https://github.com/xjfyt/LumaPierServer/blob/main/crates/server/src/http/observability.rs)的数据库检查失败时可返回 HTTP 503。启动器按 HTTP 状态提示检查服务和数据库，不直接显示错误正文。重定向、请求超时、连接失败、响应过大以及状态缺失或异常都不能算作成功。健康入口不可用时仍可管理配置。
 

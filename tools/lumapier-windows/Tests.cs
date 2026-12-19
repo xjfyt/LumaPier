@@ -1,7 +1,10 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -75,6 +78,44 @@ namespace LumaPier
             Invalid(() => ApiHealth.Validate(Encoding.UTF8.GetBytes("{\"status\":\"ok\"}")), "Missing database status");
             Invalid(() => ApiHealth.Validate(Encoding.UTF8.GetBytes(health.Replace("{\"status\"", "{\"status\":\"down\",\"status\""))), "Conflicting service status");
             Invalid(() => ApiHealth.Validate(Encoding.UTF8.GetBytes("<html>offline</html>")), "Unexpected service response");
+        }
+
+        private sealed class HealthHandler : HttpMessageHandler
+        {
+            internal int Calls;
+            internal int FirstCode, LegacyCode;
+            internal string FirstBody;
+            internal const string Ok = "{\"status\":\"ok\",\"database\":{\"status\":\"ok\"}}";
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+            {
+                var path = Calls++ == 0 ? "/api/client-health" : "/health";
+                if (Calls > 2 || request.Method != HttpMethod.Get || request.RequestUri.AbsoluteUri != "https://api.invalid:8443" + path)
+                    throw new Exception("Unexpected health request");
+                return Task.FromResult(new HttpResponseMessage((HttpStatusCode)(Calls == 1 ? FirstCode : LegacyCode)) {
+                    Content = new StringContent(Calls == 1 ? FirstBody : Ok)
+                });
+            }
+        }
+
+        private static void HealthRequests()
+        {
+            var root = new Uri("https://api.invalid:8443/");
+            foreach (var code in new[] { 200, 302, 403, 404, 503 }) {
+                using (var handler = new HealthHandler { FirstCode = code, FirstBody = HealthHandler.Ok, LegacyCode = 200 }) {
+                    var result = ApiHealth.Probe(root, handler, CancellationToken.None).GetAwaiter().GetResult();
+                    Check(handler.Calls == (code == 404 ? 2 : 1) && result.Healthy == (code == 200 || code == 404),
+                        "Only a missing health endpoint allows legacy fallback: " + code);
+                }
+            }
+            using (var handler = new HealthHandler { FirstCode = 404, FirstBody = "", LegacyCode = 404 }) {
+                var result = ApiHealth.Probe(root, handler, CancellationToken.None).GetAwaiter().GetResult();
+                Check(handler.Calls == 2 && result.Text.Contains("HTTP 404"), "Stop after a second 404");
+            }
+            using (var handler = new HealthHandler { FirstCode = 404, FirstBody = new string('x', 8191), LegacyCode = 200 }) {
+                var result = ApiHealth.Probe(root, handler, CancellationToken.None).GetAwaiter().GetResult();
+                Check(handler.Calls == 2 && !result.Healthy && result.Text.Contains("请求未完成"), "Retries share the response limit");
+            }
         }
 
         private static void Reports(string folder)
@@ -166,6 +207,7 @@ namespace LumaPier
             var folder = Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Guid.NewGuid().ToString())).FullName;
             try {
                 Profiles(folder);
+                HealthRequests();
                 Controls(folder);
                 Reports(folder);
                 Console.WriteLine("LumaPier: {0} checks passed.", passed);
