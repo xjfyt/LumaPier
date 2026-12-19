@@ -68,6 +68,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       tabController.onSelected = (id) {
         final remotePage = tabController.widget(id);
         if (remotePage is RemotePage) {
+          // PageView builds lazily. A new page will notify us after mounting.
+          if (!remotePage.isMounted) return;
           final ffi = remotePage.ffi;
           bind.setCurSessionId(sessionId: ffi.sessionId);
         }
@@ -202,7 +204,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
                 final remotePage = tabController.state.value.tabs
                     .firstWhere((tab) => tab.key == key)
                     .page as RemotePage;
-                if (remotePage.ffi.ffiModel.pi.isSet.isTrue && e.buttons == 2) {
+                if (e.buttons == 2 &&
+                    remotePage.isMounted &&
+                    remotePage.ffi.ffiModel.pi.isSet.isTrue) {
                   showRightMenu(
                     (CancelFunc cancelFunc) {
                       return _tabMenuBuilder(key, cancelFunc);
@@ -507,6 +511,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           .join(',');
     } else if (call.method == kWindowEventGetSessionIdList) {
       return tabController.state.value.tabs
+          .where((e) => (e.page as RemotePage).isMounted)
           .map((e) => '${e.key},${(e.page as RemotePage).ffi.sessionId}')
           .toList()
           .join(';');
@@ -530,8 +535,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         tabController.closeBy(id);
       }
     } else if (call.method == kWindowEventRemoteWindowCoords) {
+      if (tabController.length == 0) return null;
       final remotePage =
           tabController.state.value.selectedTabInfo.page as RemotePage;
+      if (!remotePage.isMounted) return null;
       final ffi = remotePage.ffi;
       final displayRect = ffi.ffiModel.displaysRect();
       if (displayRect != null) {

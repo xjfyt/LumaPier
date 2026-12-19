@@ -95,6 +95,7 @@ CancelFunc showRightMenu(ToastBuilder builder,
 class DesktopTabController {
   final state = DesktopTabState().obs;
   final DesktopTabType tabType;
+  bool _remoteJumpPending = false;
 
   /// index, key
   Function(int, String)? onRemoved;
@@ -121,8 +122,9 @@ class DesktopTabController {
       assert(toIndex >= 0);
     }
     try {
-      // tabPage has not been initialized, call `onSelected` at the end of initState
-      jumpTo(toIndex, callOnSelected: false);
+      // New pages notify us after initState. Existing remote pages stay mounted.
+      jumpTo(toIndex,
+          callOnSelected: tabType == DesktopTabType.remoteScreen && index >= 0);
     } catch (e) {
       // call before binding controller will throw
       debugPrint("Failed to jumpTo: $e");
@@ -136,7 +138,17 @@ class DesktopTabController {
     final key = state.value.tabs[index].key;
     final currentSelected = state.value.selected;
     int toIndex = 0;
-    if (index == len - 1) {
+    if (tabType == DesktopTabType.remoteScreen && len == 1) {
+      clear();
+      onRemoved?.call(index, key);
+      return;
+    } else if (tabType == DesktopTabType.remoteScreen) {
+      // Keep the same peer when a background tab closes. If the current
+      // peer closes, prefer its right neighbour, then its left neighbour.
+      toIndex = index < currentSelected
+          ? currentSelected - 1
+          : min(currentSelected, len - 2);
+    } else if (index == len - 1) {
       toIndex = max(0, currentSelected - 1);
     } else if (index < len - 1 && index < currentSelected) {
       toIndex = max(0, currentSelected - 1);
@@ -150,13 +162,15 @@ class DesktopTabController {
   /// For addTab, tabPage has not been initialized, set [callOnSelected] to false,
   /// and call [onSelected] at the end of initState
   bool jumpTo(int index, {bool callOnSelected = true}) {
-    if (!isDesktop || index < 0) {
+    if (!isDesktop ||
+        index < 0 ||
+        (tabType == DesktopTabType.remoteScreen && index >= length)) {
       return false;
     }
     state.update((val) {
       if (val != null) {
         val.selected = index;
-        Future.delayed(Duration(milliseconds: 100), (() {
+        void showPage(int index) {
           if (val.pageController.hasClients) {
             val.pageController.jumpToPage(index);
           }
@@ -166,11 +180,24 @@ class DesktopTabController {
             val.scrollController
                 .scrollToItem(index, center: false, animate: true);
           }
-        }));
+        }
+
+        if (tabType == DesktopTabType.remoteScreen) {
+          // Wait for PageView layout, then apply only the latest selection.
+          if (_remoteJumpPending) return;
+          _remoteJumpPending = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _remoteJumpPending = false;
+            if (val.selected < val.tabs.length) showPage(val.selected);
+          });
+          WidgetsBinding.instance.ensureVisualUpdate();
+        } else {
+          Future.delayed(Duration(milliseconds: 100), () => showPage(index));
+        }
       }
     });
-    if ((isDesktop && (bind.isIncomingOnly() || bind.isOutgoingOnly())) ||
-        callOnSelected) {
+    if (callOnSelected ||
+        (isDesktop && (bind.isIncomingOnly() || bind.isOutgoingOnly()))) {
       if (state.value.tabs.length > index) {
         final key = state.value.tabs[index].key;
         onSelected?.call(key);
@@ -187,6 +214,9 @@ class DesktopTabController {
     for (int i = 0; i < state.value.tabs.length; i++) {
       final tab = state.value.tabs[i];
       if (tab.key == key) {
+        if (!isCamera && !(tab.page as RemotePage).isMounted) {
+          return (tab.page as RemotePage).display == display && jumpTo(i);
+        }
         final ffi = isCamera
             ? (tab.page as ViewCameraPage).ffi
             : (tab.page as RemotePage).ffi;
@@ -213,6 +243,10 @@ class DesktopTabController {
 
   void clear() {
     state.value.tabs.clear();
+    if (tabType == DesktopTabType.remoteScreen) {
+      state.value.selected = 0;
+      state.value.scrollController.itemCount = 0;
+    }
     state.refresh();
   }
 
@@ -572,6 +606,14 @@ class _DesktopTabState extends State<DesktopTab>
               /// to-do refactor, separate connection state and UI state for remote session.
               /// [workaround] PageView children need an immutable list, after it has been passed into PageView
               final tabLen = state.value.tabs.length;
+              // A remote tab can close and another open before the next frame.
+              // In that case the cached pages are no longer the same prefix.
+              if (tabType == DesktopTabType.remoteScreen &&
+                  tabLen >= _tabWidgets.length &&
+                  _tabWidgets.asMap().entries.any((entry) => !identical(
+                      entry.value, state.value.tabs[entry.key].page))) {
+                _tabWidgets = [];
+              }
               if (tabLen == _tabWidgets.length) {
                 return _tabWidgets;
               } else if (_tabWidgets.isNotEmpty &&
