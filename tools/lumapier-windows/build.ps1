@@ -156,4 +156,5 @@ if ($Package) {
     $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath "$zip.sha256" -Value "$hash  $name" -Encoding ascii
     Write-Output "Verified $name and wrote its SHA-256 checksum."
+    & (Join-Path $PSScriptRoot 'measure-package.ps1') -Path $zip
 }

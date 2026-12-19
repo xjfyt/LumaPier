@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行本地构建和托管持续集成<br>
 > **对应代码** — [构建脚本](../../tools/lumapier-windows/build.ps1)、[测试](../../tools/lumapier-windows/Tests.cs)、[专用 CI](../../.github/workflows/lumapier-windows.yml)<br>
 > **维护提示** — 更新工具链、上游版本、制品清单或工作流触发策略时重跑相关步骤。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-19（本轮相关改动，历史验收按原日期）
 
 ## 一、构建入口
 
@@ -24,6 +24,8 @@ pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package
 运行目录位于 `target/lumapierWindows/`。已有本机配置会留在该目录，不能直接压缩整份目录分发。核对产物时请使用脚本生成的 `target/lumapierBuild/LumaPier-Windows-x64.zip` 和 `.zip.sha256` 文件。
 
 ## 二、制品核对
+
+打包时额外输出 ZIP 文件大小、解压后总量和组件分项。已有包可以直接执行 `pwsh -NoProfile -File ./tools/lumapier-windows/measure-package.ps1 -Path <压缩包路径>`。统计不修改 ZIP，不替代指纹和签名检查，也不表示运行内存或冷启动耗时。
 
 1. 原版来源、版本与固定摘要见 [RustDesk 来源记录](../07-inspired/projects/rustdesk.md)。缓存文件也必须通过 SHA-256 和发布者签名验证。LumaPier 启动器由本地或 CI 编译，未附发布者签名。
 2. 当前白名单包含 `LumaPier.exe`、`README.md`、`LICENCE` 和 `runtime/` 下的 104 个原版文件，共 107 项。不应出现任何 `profiles/`、用户文件或测试产物。管理台另行分发的预配置包会多出一个配置文件，需用对应的新摘要核对。

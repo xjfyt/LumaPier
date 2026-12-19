@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.Versioning;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -82,7 +83,13 @@ namespace LumaPier
                 Note("已复制上方诊断内容。");
             });
             OnClick("SaveReport", SaveReport);
-            OnClick("Start", Start);
+            var lifetime = new CancellationTokenSource();
+            var cancellation = lifetime.Token;
+            Window.Closed += delegate {
+                lifetime.Cancel();
+                lifetime.Dispose();
+            };
+            Find<Button>("Start").Click += async delegate { await Start(cancellation); };
             OnClick("Help", () => MessageBox.Show(Window,
                 "1. 打开管理员提供的本机配置文件，或粘贴 RustDesk 配置串。请核对服务器和公钥。\n\n" +
                 "2. 点击「检测 API」查看服务状态，点击「启动 RustDesk」打开原版。已有安装时请复制配置串，进入原版设置中的「网络」导入。\n\n" +
@@ -92,11 +99,13 @@ namespace LumaPier
                 "LumaPier 使用说明", MessageBoxButton.OK, MessageBoxImage.Information));
             Window.Loaded += async delegate {
                 try {
-                    var ready = await Task.Run(() => Client.Verify(Client.Runtime));
+                    var ready = await Task.Run(() => Client.Verify(Client.Runtime, cancellation), cancellation);
+                    if (cancellation.IsCancellationRequested) return;
                     Find<Button>("Start").IsEnabled = ready;
                     Find<Ellipse>("RuntimeDot").Fill = ready ? Brushes.SeaGreen : Brushes.DarkOrange;
                     Find<TextBlock>("RuntimeState").Text = ready ? "RustDesk 1.5.5 已校验" : "原版客户端缺失或有改动，仅可管理配置";
                 } catch (Exception) {
+                    if (cancellation.IsCancellationRequested) return;
                     Find<TextBlock>("RuntimeState").Text = "无法校验原版客户端，仅可管理配置";
                 }
             };
@@ -269,17 +278,37 @@ namespace LumaPier
             Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
         }
 
-        private void Start()
+        private async Task Start(CancellationToken cancellation)
         {
-            var profile = Current();
+            var button = Find<Button>("Start");
+            if (!button.IsEnabled || cancellation.IsCancellationRequested) return;
+            // Keep the confirmed configuration and registration choice fixed until launch.
+            var content = (FrameworkElement)Window.Content;
+            content.IsEnabled = false;
+            try {
+                var profile = Current();
+                var hostMode = register.IsChecked == true;
+                if (!ConfirmStart(profile, hostMode)) return;
+                button.Content = "正在复检 RustDesk…";
+                await Client.Start(profile, hostMode, cancellation);
+                Note(hostMode ? "已请求启动并注册本机。请核实对方身份后再接受连接。"
+                              : "已请求打开主控窗口。本机没有注册为被控端，底部可能显示「未就绪」。");
+            } catch (ProfileError ex) {
+                Note(ex.Message, true);
+            } catch (Exception) {
+                if (!cancellation.IsCancellationRequested) Note("无法校验或启动 RustDesk，请检查客户端文件及访问权限。", true);
+            } finally {
+                button.Content = "启动 RustDesk";
+                content.IsEnabled = true;
+            }
+        }
+
+        private bool ConfirmStart(Profile profile, bool hostMode)
+        {
             var url = Profile.ConsoleUrl(profile.Api);
-            var hostMode = register.IsChecked == true;
             var action = hostMode ? "本机会向服务器注册并可接收连接，请核实请求方身份。" : "本次仅打开主控窗口。";
             if (profile.Relay.Length > 0) action += "\n便携启动时中继由 ID 服务器下发，指定中继请在原版中导入。";
-            if (!Confirm(action + "\n\nID 服务器  " + profile.Host + "\nAPI  " + profile.Api + "\n\n原版客户端会使用当前 Windows 用户的 RustDesk 数据。", url)) return;
-            Client.Start(profile, hostMode);
-            Note(hostMode ? "已请求启动并注册本机。请核实对方身份后再接受连接。"
-                          : "已请求打开主控窗口。本机没有注册为被控端，底部可能显示「未就绪」。");
+            return Confirm(action + "\n\nID 服务器  " + profile.Host + "\nAPI  " + profile.Api + "\n\n原版客户端会使用当前 Windows 用户的 RustDesk 数据。", url);
         }
     }
 }

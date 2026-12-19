@@ -5,6 +5,8 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32;
 
 namespace LumaPier
@@ -30,7 +32,7 @@ namespace LumaPier
             }
         }
 
-        internal static bool Verify(string folder)
+        internal static bool Verify(string folder, CancellationToken cancellation = default(CancellationToken))
         {
             var root = new DirectoryInfo(folder);
             if (!root.Exists || (root.Attributes & FileAttributes.ReparsePoint) != 0) return false;
@@ -41,6 +43,7 @@ namespace LumaPier
             var manifest = new StringBuilder();
             using (var sha = SHA256.Create()) {
                 foreach (var name in names) {
+                    cancellation.ThrowIfCancellationRequested();
                     using (var file = File.OpenRead(Path.Combine(folder, name)))
                         manifest.Append(name).Append('\t').Append(Hex(sha.ComputeHash(file))).Append('\n');
                 }
@@ -62,8 +65,9 @@ namespace LumaPier
             return start;
         }
 
-        internal static void Start(Profile profile, bool register)
+        internal static async Task Start(Profile profile, bool register, CancellationToken cancellation)
         {
+            cancellation.ThrowIfCancellationRequested();
             var info = StartOptions(profile, register);
             using (var identity = WindowsIdentity.GetCurrent()) {
                 if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
@@ -74,7 +78,10 @@ namespace LumaPier
             using (var uninstall32 = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\RustDesk")) {
                 if (uninstall != null || uninstall32 != null) throw new ProfileError(existing);
             }
-            if (!Verify(Runtime)) throw new ProfileError("客户端文件缺失或校验失败，请重新解压完整软件包。");
+            // Resume on the window dispatcher so closing it cancels even a completed hash check.
+            var verified = await Task.Run(() => Verify(Runtime, cancellation), cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            if (!verified) throw new ProfileError("客户端文件缺失或校验失败，请重新解压完整软件包。");
             var running = Process.GetProcessesByName("rustdesk");
             foreach (var process in running) process.Dispose();
             if (running.Length != 0) throw new ProfileError(existing);

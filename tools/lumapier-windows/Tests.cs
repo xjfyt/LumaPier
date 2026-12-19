@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -66,6 +67,7 @@ namespace LumaPier
             Invalid(() => Client.StartOptions(new Profile("id.invalid", "", "", Key), false), "No implicit API fallback");
             Invalid(() => Client.StartOptions(new Profile("id.invalid", "", "https://api.invalid:21114", Key), false), "HTTPS port normalization");
             Check(!Client.Verify(folder), "Reject incomplete release");
+            Check(Client.Start(profile, false, new CancellationToken(true)).IsCanceled, "Closed window cancels launch before checking the machine");
             var health = "{\"status\":\"ok\",\"database\":{\"status\":\"ok\"}}";
             ApiHealth.Validate(Encoding.UTF8.GetBytes(health));
             passed++;
@@ -127,6 +129,11 @@ namespace LumaPier
             Check((string)profiles.SelectedItem == "配置 1" && host.Text == "id.invalid:21116", "Opaque profile selection");
             profiles.SelectedIndex = 0;
             Check(host.Text == "", "Manual edit state");
+            var start = (Button)window.FindName("Start");
+            start.IsEnabled = true;
+            start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(start.IsEnabled && host.IsEnabled && (string)start.Content == "启动 RustDesk", "Restore controls after profile validation fails");
+            start.IsEnabled = false;
             var details = (Button)window.FindName("Diagnostics");
             Check(details.Visibility == Visibility.Collapsed, "No diagnostic before checking");
             ((Button)window.FindName("Health")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

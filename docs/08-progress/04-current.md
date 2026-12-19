@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 已完成本地检查，多平台结果待核对<br>
 > **对应代码** — [被控端权限](../../src/server/managed_permissions.rs)、[连接入口](../../flutter/lib/desktop/pages/connection_page.dart)、[Windows 启动器](../../tools/lumapier-windows/Window.xaml)、[制品验收](../../.github/scripts/verify_source.py)、[发布检查](../../tools/github-release.py)<br>
 > **维护提示** — 源码构建结束、独立验收完成或发布候选版本变化时，按提交和运行编号补记证据与未覆盖项。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-19（本轮相关改动，历史验收按原日期）
 
 ## 一、本轮范围
 
@@ -102,5 +102,16 @@
 | Windows 启动器 | 隔离副本运行 `build.ps1 -Test`，51 项通过。使用编译后的窗口资源、合成配置和模拟的 HTTP 503，在 100%、125%、150%、200% 下分别检查 824 × 568 与 700 × 350 的主界面和诊断页，共 16 个离屏场景 | 未使用真实配置、未建立远程会话，也未重新签名或发布安装包 |
 | 构建与发布规则 | 三项验收计划测试、五项发布规则测试及三个工作流的 actionlint 检查通过 | 发布规则区分两份问题模板和实际原生构建输入 |
 | 原生平台 | 对应 `670aadf44` 的[源码构建](https://github.com/xjfyt/lumapier/actions/runs/49029060401)共通过 18 个作业，15 份最终制品已上传 | [完整制品验收](https://github.com/xjfyt/lumapier/actions/runs/50004387330)覆盖 11 个目标。iOS 为未签名 IPA，真机安装需另行验证 |
+
+## 七、2026-12-19 会话质量
+
+| 文件 | 变更原因与复核范围 |
+|---|---|
+| `src/hbbs_http/sync.rs`、`src/server/connection.rs` | [协商空闲上限和连接实例](../10-developer-api/01-client.md)，防止长间隔误离线、同号重连混写。检查最后连接结束、切换站点、失败重试与旧端缺省行为 |
+| `src/server/video_service.rs` | 在视频专用线程直接等待帧通知，移除逐次创建异步运行时。保留每次等待窗口和通知去重，尚需两位观看者与真实桌面回归 |
+| `src/client.rs` | 原生日志 `connection sample` 按进程限频 5 秒，记录选项、最终传输和建立连接耗时。选项不等于实际尝试，非直连 WebRTC 可能是未知路径，建立耗时不含登录和首帧 |
+| `tools/lumapier-windows/` | 启动器将完整文件复检移出界面线程，关闭时取消，防止重复启动。打包时附加[分项体积统计](../06-build/01-windows.md)，不改变安装内容 |
+
+本次 Windows 启动器 `-Test` 通过 53 项，另用合成 ZIP 核对分项加总。心跳调度、视频等待和连接分类分别在隔离环境验证局部逻辑。原生库测试在拉取 wezterm 的 `portable-pty` 依赖时停止，离线复查缺少锁定版本，本机也未配置 vcpkg 和 Flutter。没有在用户设备启动真实远控或执行签名与发布，完整原生端和多平台会话尚待验证。
 
 [历史变更记录](01-changelog.md) · [已发布的 beta.9](03-beta9.md) · [返回文档中心](../README.md)
