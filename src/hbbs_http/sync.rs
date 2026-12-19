@@ -1,7 +1,6 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 #[cfg(not(any(target_os = "ios")))]
@@ -15,51 +14,10 @@ use base::config::keys;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const UPLOAD_SYSINFO_TIMEOUT: Duration = Duration::from_secs(120);
-const TIME_CONN: Duration = Duration::from_secs(3);
-const MIN_IDLE_SECS: u64 = 15;
-const MAX_IDLE_SECS: u64 = 300;
-
 #[cfg(any(not(target_os = "ios"), test))]
-fn idle_heartbeat_interval() -> Duration {
-    let value = Config::get_option(keys::OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS);
-    let seconds = value.trim().parse::<u64>().unwrap_or(MIN_IDLE_SECS);
-    Duration::from_secs(seconds.clamp(MIN_IDLE_SECS, MAX_IDLE_SECS))
-}
-
-#[cfg(any(not(target_os = "ios"), test))]
-#[derive(Default)]
-struct HeartbeatSchedule {
-    url: String,
-    last_idle: Option<Instant>,
-    max_idle: Option<Duration>,
-}
-
-#[cfg(any(not(target_os = "ios"), test))]
-impl HeartbeatSchedule {
-    fn idle_due(&self, url: &str, configured: Duration) -> bool {
-        self.url != url
-            || self.last_idle.map_or(true, |at| {
-                at.elapsed() >= self.max_idle.map_or(configured, |cap| configured.min(cap))
-            })
-    }
-
-    fn sent(&mut self, url: String, idle: bool, at: Instant, reply: Option<&HashMap<&str, Value>>) {
-        // Retry clearing the last active snapshot on the next tick. During a
-        // sustained outage, idle clients must not poll at the active rate.
-        self.max_idle = match reply {
-            Some(fields) => fields
-                .get("max_idle_seconds")
-                .and_then(Value::as_u64)
-                .filter(|seconds| (MIN_IDLE_SECS..=MAX_IDLE_SECS).contains(seconds))
-                .map(Duration::from_secs),
-            None if self.url == url && self.last_idle.is_none() => Some(TIME_CONN),
-            None => Some(Duration::from_secs(MIN_IDLE_SECS)),
-        };
-        self.url = url;
-        self.last_idle = idle.then_some(at);
-    }
-}
+mod heartbeat;
+#[cfg(not(target_os = "ios"))]
+use heartbeat::{idle_heartbeat_interval, HeartbeatReply, HeartbeatSchedule, InfoUploaded, TIME_CONN};
 
 #[cfg(not(any(target_os = "ios")))]
 lazy_static::lazy_static! {
@@ -92,38 +50,6 @@ pub struct StrategyOptions {
     pub extra: HashMap<String, String>,
 }
 
-struct InfoUploaded {
-    uploaded: bool,
-    url: String,
-    last_uploaded: Option<Instant>,
-    id: String,
-    username: Option<String>,
-}
-
-impl Default for InfoUploaded {
-    fn default() -> Self {
-        Self {
-            uploaded: false,
-            url: "".to_owned(),
-            last_uploaded: None,
-            id: "".to_owned(),
-            username: None,
-        }
-    }
-}
-
-impl InfoUploaded {
-    fn uploaded(url: String, id: String, username: String) -> Self {
-        Self {
-            uploaded: true,
-            url,
-            last_uploaded: None,
-            id,
-            username: Some(username),
-        }
-    }
-}
-
 #[cfg(not(any(target_os = "ios")))]
 #[tokio::main(flavor = "current_thread")]
 async fn start_hbbs_sync_async() {
@@ -147,31 +73,16 @@ async fn start_hbbs_sync_async() {
                     continue;
                 }
                 let conns = Connection::alive_conns();
-                if info_uploaded.uploaded && (url != info_uploaded.url || id != info_uploaded.id) {
-                    info_uploaded.uploaded = false;
+                if info_uploaded.invalidate_if_changed(&url, &id) {
                     *PRO.lock().unwrap() = false;
                 }
-                // For Windows:
-                // We can't skip uploading sysinfo when the username is empty, because the username may
-                // always be empty before login. We also need to upload the other sysinfo info.
-                //
+                // Windows can start before login. Detect user changes on every tick, even
+                // while idle, but sample hardware only when a fresh report is needed.
                 // https://github.com/rustdesk/rustdesk/discussions/8031
-                // We still need to check the username after uploading sysinfo, because
-                // 1. The username may be empty when logining in, and it can be fetched after a while.
-                //    In this case, we need to upload sysinfo again.
-                // 2. The username may be changed after uploading sysinfo, and we need to upload sysinfo again.
-                //
-                // The Windows session will switch to the last user session before the restart,
-                // so it may be able to get the username before login.
-                // But strangely, sometimes we can get the username before login,
-                // we may not be able to get the username before login after the next restart.
-                let mut v = crate::get_sysinfo();
-                let sys_username = v["username"].as_str().unwrap_or_default().to_string();
-                // Though the username comparison is only necessary on Windows,
-                // we still keep the comparison on other platforms for consistency.
-                let need_upload = (!info_uploaded.uploaded || info_uploaded.username.as_ref() != Some(&sys_username)) &&
-                    info_uploaded.last_uploaded.map(|x| x.elapsed() >= UPLOAD_SYSINFO_TIMEOUT).unwrap_or(true);
-                if need_upload {
+                let sys_username = crate::sysinfo_username();
+                if let Some(mut v) = info_uploaded.pending_sysinfo(
+                    &sys_username, Instant::now().into_std(), crate::sysinfo_for_user,
+                ) {
                     v["version"] = json!(crate::VERSION);
                     v["id"] = json!(id);
                     v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
@@ -259,17 +170,20 @@ async fn start_hbbs_sync_async() {
                             } else if x == "ID_NOT_FOUND" {
                                 info_uploaded.last_uploaded = None; // next heartbeat will upload sysinfo again
                             } else {
-                                info_uploaded.last_uploaded = Some(Instant::now());
+                                info_uploaded.last_uploaded = Some(Instant::now().into_std());
                             }
                         }
                         _ => {
-                            info_uploaded.last_uploaded = Some(Instant::now());
+                            info_uploaded.last_uploaded = Some(Instant::now().into_std());
                         }
                     }
                 }
                 let idle = conns.is_empty();
-                if idle && !schedule.idle_due(&url, idle_heartbeat_interval()) {
-                    continue;
+                if idle {
+                    let value = Config::get_option(keys::OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS);
+                    if !schedule.idle_due(&url, idle_heartbeat_interval(&value), Instant::now().into_std()) {
+                        continue;
+                    }
                 }
                 let mut v = Value::default();
                 v["id"] = json!(id);
@@ -280,7 +194,7 @@ async fn start_hbbs_sync_async() {
                 }
                 let modified_at = LocalConfig::get_option("strategy_timestamp").parse::<i64>().unwrap_or(0);
                 v["modified_at"] = json!(modified_at);
-                let sent_at = Instant::now();
+                let sent_at = Instant::now().into_std();
                 let response = crate::post_request_with_status(url.clone(), v.to_string(), "").await;
                 match response {
                     Ok((200..=299, body)) => {
@@ -291,8 +205,12 @@ async fn start_hbbs_sync_async() {
                                 .ok()
                                 .filter(|fields| !fields.contains_key("error"))
                         };
-                        schedule.sent(url, idle, sent_at, reply.as_ref());
-                        let Some(mut rsp) = reply else { continue };
+                        let Some(mut rsp) = reply else {
+                            schedule.sent(url, idle, sent_at, HeartbeatReply::Failed);
+                            continue;
+                        };
+                        let max_idle = rsp.get("max_idle_seconds").and_then(Value::as_u64);
+                        schedule.sent(url, idle, sent_at, HeartbeatReply::Accepted(max_idle));
                         if rsp.remove("sysinfo").is_some() {
                             info_uploaded.uploaded = false;
                             config::Status::set("sysinfo_hash", "".to_owned());
@@ -328,11 +246,11 @@ async fn start_hbbs_sync_async() {
                     }
                     Ok((status, _)) => {
                         hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: HTTP {status}");
-                        schedule.sent(url, idle, sent_at, None);
+                        schedule.sent(url, idle, sent_at, HeartbeatReply::Failed);
                     }
                     Err(err) => {
                         hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: {err:?}");
-                        schedule.sent(url, idle, sent_at, None);
+                        schedule.sent(url, idle, sent_at, HeartbeatReply::Failed);
                     }
                 }
             }
@@ -578,69 +496,6 @@ mod tests {
         ]
         .concat();
         assert_eq!(switch_grant_signed_msg("id1", "c1", "1700000000"), expected);
-    }
-}
-
-#[cfg(test)]
-mod heartbeat_tests {
-    use super::{
-        config::OVERWRITE_SETTINGS, idle_heartbeat_interval, json, keys, Duration, HashMap,
-        HeartbeatSchedule, Instant, TIME_CONN,
-    };
-
-    #[tokio::test(start_paused = true)]
-    async fn switching_api_bypasses_the_idle_interval() {
-        let url = "https://a.example/api/heartbeat";
-        let other = "https://b.example/api/heartbeat";
-        let configured = Duration::from_secs(300);
-        let mut schedule = HeartbeatSchedule::default();
-        let reply = HashMap::from([("max_idle_seconds", json!(45))]);
-        schedule.sent(url.into(), true, Instant::now(), Some(&reply));
-        tokio::time::advance(Duration::from_secs(42)).await;
-        assert!(!schedule.idle_due(url, configured));
-        assert!(schedule.idle_due(url, Duration::from_secs(15)));
-        assert!(schedule.idle_due(other, configured));
-        tokio::time::advance(TIME_CONN).await;
-        assert!(schedule.idle_due(url, configured));
-        schedule.sent(other.into(), true, Instant::now(), Some(&HashMap::new()));
-        tokio::time::advance(Duration::from_secs(45)).await;
-        assert!(!schedule.idle_due(other, configured));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn clearing_last_connection_is_immediate_and_retries_once_before_backoff() {
-        let url = "https://a.example/api/heartbeat";
-        let configured = Duration::from_secs(120);
-        let mut schedule = HeartbeatSchedule::default();
-        let reply = HashMap::new();
-        schedule.sent(url.into(), false, Instant::now(), Some(&reply));
-        tokio::time::advance(TIME_CONN).await;
-        assert!(schedule.idle_due(url, configured));
-        schedule.sent(url.into(), true, Instant::now(), None);
-        tokio::time::advance(TIME_CONN).await;
-        assert!(schedule.idle_due(url, configured));
-        schedule.sent(url.into(), true, Instant::now(), None);
-        tokio::time::advance(TIME_CONN).await;
-        assert!(!schedule.idle_due(url, configured));
-        tokio::time::advance(Duration::from_secs(12)).await;
-        assert!(schedule.idle_due(url, configured));
-        schedule.sent(url.into(), true, Instant::now(), Some(&reply));
-        tokio::time::advance(Duration::from_secs(15)).await;
-        assert!(!schedule.idle_due(url, configured));
-    }
-
-    #[test]
-    fn configured_idle_heartbeat_interval() {
-        let key = keys::OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS;
-        let actual = ["", "invalid", "10", "60", "600"].map(|value| {
-            OVERWRITE_SETTINGS
-                .write()
-                .unwrap()
-                .insert(key.into(), value.into());
-            idle_heartbeat_interval().as_secs()
-        });
-        OVERWRITE_SETTINGS.write().unwrap().remove(key);
-        assert_eq!(actual, [15, 15, 15, 60, 300]);
     }
 }
 

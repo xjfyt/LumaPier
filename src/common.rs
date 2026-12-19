@@ -969,6 +969,21 @@ pub fn hostname() -> String {
 
 #[inline]
 pub fn get_sysinfo() -> serde_json::Value {
+    sysinfo_for_user(&sysinfo_username())
+}
+
+pub(crate) fn sysinfo_username() -> String {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let username = crate::platform::get_active_username();
+        if !cfg!(windows) || username != "SYSTEM" {
+            return username;
+        }
+    }
+    String::new()
+}
+
+pub(crate) fn sysinfo_for_user(username: &str) -> serde_json::Value {
     use hbb_common::sysinfo::System;
     let mut system = System::new();
     system.refresh_memory();
@@ -994,22 +1009,14 @@ pub fn get_sysinfo() -> serde_json::Value {
         os = format!("{os} - {}", system.os_version().unwrap_or_default());
     }
     let hostname = hostname(); // sys.hostname() return localhost on android in my test
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    let out;
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let mut out;
-    out = json!({
+    let mut out = json!({
         "cpu": format!("{cpu}{num_cpus}/{num_pcpus} cores"),
         "memory": format!("{memory}GB"),
         "os": os,
         "hostname": hostname,
     });
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        let username = crate::platform::get_active_username();
-        if !username.is_empty() && (!cfg!(windows) || username != "SYSTEM") {
-            out["username"] = json!(username);
-        }
+    if !username.is_empty() {
+        out["username"] = json!(username);
     }
     out
 }
