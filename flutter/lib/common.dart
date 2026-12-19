@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/app_identity.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -3859,6 +3860,25 @@ class _LogoState extends State<_Logo> {
             constraints: BoxConstraints(maxWidth: 300, maxHeight: 60),
             child: image,
           ).marginOnly(left: 12, right: 12, top: 12);
+        }
+        if (isDesktop &&
+            snapshot.connectionState == ConnectionState.done &&
+            !bind.isCustomClient()) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                loadIcon(22),
+                const SizedBox(width: 8),
+                Text(clientDisplayName(appName),
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w600)),
+              ]),
+            ),
+          );
         }
         return const Offstage();
       },
