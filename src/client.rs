@@ -101,6 +101,7 @@ mod audio_playback_recovery;
 #[cfg(all(test, not(target_os = "linux")))]
 #[path = "client/tests/audio_state_tests.rs"]
 mod audio_state_tests;
+mod connection_route;
 pub mod file_trait;
 pub mod helper;
 pub mod io_loop;
@@ -367,22 +368,6 @@ fn tcp_punch_allowed() -> bool {
             || crate::get_webrtc_enabled())
 }
 
-// Only classify the outer winner. A relay response can itself race WebRTC, and
-// an unknown ICE pair is conservatively treated as non-direct by both races.
-fn connection_route(typ: &str, direct: bool, via_connect: bool, force_relay: bool) -> &'static str {
-    if direct {
-        "direct"
-    } else if typ == "WebRTC" {
-        "webrtc_relay_or_unknown"
-    } else if force_relay {
-        "classic_relay_forced"
-    } else if via_connect {
-        "relay_fallback"
-    } else {
-        "relay_response"
-    }
-}
-
 impl Client {
     const CLIENT_CLIPBOARD_NAME: &'static str = "client-clipboard";
 
@@ -420,7 +405,7 @@ impl Client {
                     };
                     (
                         transport,
-                        connection_route(typ, *direct, *via_connect, force_relay),
+                        connection_route::classify(typ, *direct, *via_connect, force_relay),
                     )
                 }
                 Err(_) => ("none", "failed"),
@@ -5599,7 +5584,7 @@ async fn udp_nat_connect(
 
 #[cfg(test)]
 mod webrtc_race_tests {
-    use super::{connection_route, race_transports_prefer_webrtc};
+    use super::race_transports_prefer_webrtc;
     use hbb_common::{
         anyhow::anyhow,
         futures::future::{BoxFuture, FutureExt},
@@ -5607,27 +5592,6 @@ mod webrtc_race_tests {
         tokio::time::{sleep, Duration, Instant},
         ResultType,
     };
-
-    #[test]
-    fn route_sample_distinguishes_final_winners_from_relay_fallback() {
-        assert_eq!(connection_route("WebRTC", true, false, true), "direct");
-        assert_eq!(
-            connection_route("WebRTC", false, true, false),
-            "webrtc_relay_or_unknown"
-        );
-        assert_eq!(
-            connection_route("Relay", false, true, false),
-            "relay_fallback"
-        );
-        assert_eq!(
-            connection_route("Relay", false, false, false),
-            "relay_response"
-        );
-        assert_eq!(
-            connection_route("WebSocket", false, true, true),
-            "classic_relay_forced"
-        );
-    }
 
     fn ok_after(ms: u64, tag: &'static str) -> BoxFuture<'static, ResultType<&'static str>> {
         async move {

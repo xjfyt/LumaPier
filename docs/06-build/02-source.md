@@ -3,15 +3,15 @@
 > **状态** — CURRENT · 现行 GitHub Actions 测试构建<br>
 > **对应代码** — [源码构建](../../.github/workflows/lumapier-source.yml) · [构建目标与打包](../../.github/scripts/lumapier_source.py) · [独立验收](../../.github/workflows/lumapier-verify.yml) · [来源与摘要验证](../../.github/scripts/verify_source.py)<br>
 > **维护提示** — 调整平台、工具链、上游补丁、安装包格式、签名方式或发布条件时更新本页，按影响范围重跑验证。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-19
 
-[LumaPier 多平台源码构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-source.yml)从选定提交编译 Rust 和 Flutter，应用内沿用 RustDesk 名称、安装标识和界面。带 LumaPier 启动器、可导入服务器配置的官方原版 Windows 包请看 [Windows 分发](01-windows.md)。
+[LumaPier 多平台源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)从选定提交编译 Rust 和 Flutter，默认界面显示 LumaPier，原生窗口、安装标识和协议继续兼容 RustDesk。自定义名称与标志保持原样。带 LumaPier 启动器、可导入服务器配置的官方原版 Windows 包请看 [Windows 分发](01-windows.md)。
 
 ## 一、选一次构建
 
 在 GitHub Actions 中打开「多平台源码构建」（`LumaPier source builds`），点击「运行工作流」（`Run workflow`）。后续需要独立验收时选择 `master`。保留默认目标 `all` 会构建全部 11 个目标，包括未签名的 iOS 包。按需构建时在 `targets` 填下表的目标，用空格或英文逗号分隔。例如 `windows-arm64,linux-x64` 只构建这两个架构和必要的依赖。
 
-也可将目标写入[构建清单](../../.github/lumapier-targets.txt)。推送到 `master` 的改动包含这个文件时触发构建。其他代码、文档、标签和拉取请求不会单独触发这份工作流。有权限的维护者可选择「重新运行失败的作业」（`Re-run failed jobs`）重试同一提交。修正源码后应对新提交启动构建，避免重复运行旧代码。
+推送到 `master` 的改动涉及原生源码、Flutter、依赖、资源或相关构建脚本时，工作流自动使用[构建清单](../../.github/lumapier-targets.txt)。清单默认 `all`，包含桌面、Android 和 iOS。改动清单本身也会触发，清单缩小后会持续生效，临时选包建议用手动输入。只改普通文档、验收清单、发行清单或标签不会重新构建原生包，拉取请求也不会触发。有权限的维护者可选择「重新运行失败的作业」（`Re-run failed jobs`）重试同一提交。修正源码后应对新提交启动构建，避免重复运行旧代码。
 
 | 平台 | 目标 | 构建产物 |
 |---|---|---|
@@ -22,13 +22,15 @@
 | Android 通用 | `android`、`android-universal` | 先编译上述三个 ABI，再汇总本轮的原生库生成通用 APK |
 | iOS | `ios`、`ios-arm64`、`ios-arm64-unsigned` | 未签名 IPA，供检查应用结构和后续自有签名使用 |
 
-Linux x64 在原构建容器内执行两组回归。先用 `rustc --edition=2021 --test` 编译[权限限制模块](../../src/server/managed_permissions.rs)，核对禁止项不会开启本地能力、只有受限开关被锁定这两项用例均存在，再运行该模块的全部测试。此项不等同于完整的 Rust 工作区测试。随后复用同一套 Flutter 3.24.5、桥接文件和锁定依赖，在 `flutter` 目录执行 `flutter test --no-pub --timeout 60s`，自动纳入 `test` 目录中的 `*_test.dart`。组件测试检查请求同意、菜单防误触、等待首帧等界面行为，不发起真实远控会话。
+所有目标在 `plan` 阶段先用 `rustc --edition=2021 --test` 分别运行连接路径分类、播放队列与解码速率、采集回执和心跳调度的独立用例。检查非空后才启动平台作业。
+
+Linux x64 在原构建容器内执行两组回归。先用 `rustc --edition=2021 --test` 编译[权限限制模块](../../src/server/managed_permissions.rs)，核对禁止项不会开启本地能力、只有受限开关被锁定这两项用例均存在，再运行该模块的全部测试。此项不等同于完整的 Rust 工作区测试。随后复用同一套 Flutter 3.24.5、桥接文件和锁定依赖，在 `flutter` 目录执行 `flutter test --no-pub --timeout 60s`，自动纳入 `test` 目录中的 `*_test.dart`。组件与逻辑测试检查请求同意、菜单防误触、等待首帧、切换远程标签、移动输入和默认品牌等行为，不发起真实远控会话。
 
 ## 二、下载和核对
 
 ### 1、发行页的单个文件
 
-在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)按[平台指南](../02-getting-started/01-download.md)选择附件。下载个别文件时，仅对照 `SHA256SUMS` 中的同名条目比较摘要。使用全清单命令校验部分下载会提示其他文件缺失。
+在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)按[平台指南](../02-getting-started/01-download.md)选择附件。下载个别文件时，仅对照 `SHA256SUMS` 中的同名条目比较摘要。使用全清单命令校验部分下载会提示其他文件缺失。
 
 发行附件中的 `BUILDINFO.json` 分别记录发行和构建来源。核对原生包时，将文件名中的 12 位提交号与 `runs.native.commit` 的前 12 位比较。带 LumaPier 启动器的 ZIP 从 `runs.launcher` 对应的任务取得，发行标签对应的提交见 `revision`。三个提交可以不同。
 
@@ -54,7 +56,7 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 ### 1、用一个运行编号复验全平台
 
 1. 等待主分支源码构建全部成功，从构建网页地址中复制 `/actions/runs/` 后的数字。使用同一轮已有制品时无需重新编译。
-2. 打开[制品独立验收](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-verify.yml)，选择 `master`，在 `run_id` 填写构建编号，保留 `targets` 默认值 `full`。本次验收包含常规包检查、Windows 窗口最小化和恢复、双架构 macOS 窗口、两种 Linux 架构上各四种包的窗口，以及 Android x64 和通用 APK 的两个离线模拟器。
+2. 打开[制品独立验收](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-verify.yml)，选择 `master`，在 `run_id` 填写构建编号，保留 `targets` 默认值 `full`。本次验收包含常规包检查、Windows 窗口最小化和恢复、双架构 macOS 窗口、两种 Linux 架构上各四种包的窗口，以及 Android x64 和通用 APK 的两个离线模拟器。
 3. 确认 `plan` 及 11 个 `Full 运行编号 / 目标` 作业全部成功。不同目标并行执行，个别失败可以在该轮点「重新运行失败的作业」。构建和验收各触发一次，构建结束时不会自动启动验收。
 
 需要保留用于发布的版本记录时，第 2 步改为在[验收清单](../../.github/lumapier-verify.txt)写一行「构建运行编号 空格 full」，单独推送到 `master`。无需再手动运行一次。该清单和构建清单各自触发不同的工作流，同次推送修改两份清单会并行启动，验收不会等待刚开始的新构建。
@@ -122,11 +124,11 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 | 项目 | 提交或来源 | 可核对的内容 |
 | --- | --- | --- |
-| [Windows 启动器](https://github.com/xjfyt/lumapier/actions/runs/49013166548) | `c3f89577cc15` | 48 项检查、原版运行文件验证、独立 ZIP 及校验值 |
-| [原生客户端](https://github.com/xjfyt/lumapier/actions/runs/49011212867) | `67559e8d35e2` | Windows、macOS、Linux、Android 和 iOS 的同轮构建，18 个作业全部通过 |
-| [全平台验收](https://github.com/xjfyt/lumapier/actions/runs/49020380945) | `83e52aa7f0cf` | 11 个目标，15 组归档、23 件文件摘要一致。Windows 和 Linux 双架构均返回 1.5.5，窗口可见，Windows 窗口有响应 |
-| [macOS 桌面](https://github.com/xjfyt/lumapier/actions/runs/49020358263) | `2afa4f226760` | Intel 和 Apple 芯片的 ZIP 与 DMG 互验。两种架构均在断网条件下返回版本 1.5.5，窗口连续可见三秒 |
-| [Android 模拟器](https://github.com/xjfyt/lumapier/actions/runs/49014651042) | `ea9b8357a8db` | 在隔离的 Android 14 模拟器安装 x64 APK，冷启动后保持前台五秒，卸载并确认包已移除 |
+| [Windows 启动器](https://github.com/xjfyt/LumaPier/actions/runs/49013166548) | `c3f89577cc15` | 48 项检查、原版运行文件验证、独立 ZIP 及校验值 |
+| [原生客户端](https://github.com/xjfyt/LumaPier/actions/runs/49011212867) | `67559e8d35e2` | Windows、macOS、Linux、Android 和 iOS 的同轮构建，18 个作业全部通过 |
+| [全平台验收](https://github.com/xjfyt/LumaPier/actions/runs/49020380945) | `83e52aa7f0cf` | 11 个目标，15 组归档、23 件文件摘要一致。Windows 和 Linux 双架构均返回 1.5.5，窗口可见，Windows 窗口有响应 |
+| [macOS 桌面](https://github.com/xjfyt/LumaPier/actions/runs/49020358263) | `2afa4f226760` | Intel 和 Apple 芯片的 ZIP 与 DMG 互验。两种架构均在断网条件下返回版本 1.5.5，窗口连续可见三秒 |
+| [Android 模拟器](https://github.com/xjfyt/LumaPier/actions/runs/49014651042) | `ea9b8357a8db` | 在隔离的 Android 14 模拟器安装 x64 APK，冷启动后保持前台五秒，卸载并确认包已移除 |
 
 三次独立验收都从原生构建 `49011212867` 取包。表中最后三行的提交只选择检查项目。运行器镜像分别为 Windows 的 `windows-2022`、`windows-11-vs2026-arm64`，Linux 的 `ubuntu-22.04`、`ubuntu-22.04-arm`，macOS 的 `macos-26`、`macos-26-arm64`，Android 的 `ubuntu-24.04` 及 iOS 的 `macos-26-arm64`。
 
@@ -136,7 +138,7 @@ Linux 两种架构各解读 DEB、RPM、SUSE RPM、AppImage 中的主程序、`l
 
 另在 Debian 12 x86_64 的断网容器中依次解开这四种 x64 包。每次都使用全新的临时用户目录，在 Xvfb 桌面用普通用户启动。四次均返回版本 1.5.5，`--no-server` 模式下的 800 × 600 主窗口持续可见至少五秒。此项未执行系统安装脚本，也未覆盖 Fedora 或 openSUSE 的原生依赖解析。
 
-使用同一份 x64 DEB 在独立内网连接配套的[服务端测试包](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9)。测试使用空白 PostgreSQL 库与临时桌面，未发布主机端口。客户端从 `~/.config/rustdesk/RustDesk2.toml` 读取设置，注意目录名小写。实际验证了以下两项。
+使用同一份 x64 DEB 在独立内网连接配套的[服务端测试包](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.9)。测试使用空白 PostgreSQL 库与临时桌面，未发布主机端口。客户端从 `~/.config/rustdesk/RustDesk2.toml` 读取设置，注意目录名小写。实际验证了以下两项。
 
 1. 登记后收到新心跳。断开容器网络后记录离线事件，恢复网络后重新上线。数据库始终只有一个设备，设备编号、UUID 和记录主键均未变化。
 2. 为这台设备分配允许移除壁纸的策略。管理接口依次显示等待、已提供、版本已回报。客户端实际保存 `allow-remove-wallpaper = 'Y'`，本地策略版本与后台相符。撤销分配后本地选项被移除、版本归零。未建立远控会话观察壁纸变化。
@@ -157,24 +159,24 @@ Apple 平台另用 LLVM 读取 ZIP 或 IPA 内的 Mach-O 头，并对照 `Info.p
 
 | 目标 | 运行器镜像 | 已核对的结果 |
 |---|---|---|
-| [Windows x64 和 ARM64](https://github.com/xjfyt/lumapier/actions/runs/49010419323) | `windows-2022`、`windows-11-vs2026-arm64` | 两个目标均返回版本 1.5.5，主窗口离线可见且有响应。 |
-| [Linux x64 和 ARM64](https://github.com/xjfyt/lumapier/actions/runs/49010419323) | `ubuntu-22.04`、`ubuntu-22.04-arm` | 两个目标均返回版本 1.5.5，在独立网络空间中显示窗口。 |
-| [macOS x64 和 ARM64](https://github.com/xjfyt/lumapier/actions/runs/49010286751) | `macos-26`、`macos-26-arm64` | 两种架构的 ZIP 和 DMG 中的主程序、应用信息一致。确认断网后主程序均返回 1.5.5，主窗口连续可见三秒。 |
-| [Android ARM64、ARMv7、x64 和通用](https://github.com/xjfyt/lumapier/actions/runs/49010419323) | `ubuntu-24.04` | 四个 APK 均通过签名、包名、版本和原生库架构检查。 |
-| [Android x64 模拟器](https://github.com/xjfyt/lumapier/actions/runs/49008913937) | `ubuntu-24.04` | 在 Android 14 模拟器中离线安装 x64 APK。主界面保持前台五秒，未启用被控服务，卸载后确认包已移除。 |
-| [iOS ARM64](https://github.com/xjfyt/lumapier/actions/runs/49010406727) | `macos-26-arm64` | 未签名 IPA 的应用目录、版本和主程序架构检查通过。已核对真机平台标记，未安装。 |
+| [Windows x64 和 ARM64](https://github.com/xjfyt/LumaPier/actions/runs/49010419323) | `windows-2022`、`windows-11-vs2026-arm64` | 两个目标均返回版本 1.5.5，主窗口离线可见且有响应。 |
+| [Linux x64 和 ARM64](https://github.com/xjfyt/LumaPier/actions/runs/49010419323) | `ubuntu-22.04`、`ubuntu-22.04-arm` | 两个目标均返回版本 1.5.5，在独立网络空间中显示窗口。 |
+| [macOS x64 和 ARM64](https://github.com/xjfyt/LumaPier/actions/runs/49010286751) | `macos-26`、`macos-26-arm64` | 两种架构的 ZIP 和 DMG 中的主程序、应用信息一致。确认断网后主程序均返回 1.5.5，主窗口连续可见三秒。 |
+| [Android ARM64、ARMv7、x64 和通用](https://github.com/xjfyt/LumaPier/actions/runs/49010419323) | `ubuntu-24.04` | 四个 APK 均通过签名、包名、版本和原生库架构检查。 |
+| [Android x64 模拟器](https://github.com/xjfyt/LumaPier/actions/runs/49008913937) | `ubuntu-24.04` | 在 Android 14 模拟器中离线安装 x64 APK。主界面保持前台五秒，未启用被控服务，卸载后确认包已移除。 |
+| [iOS ARM64](https://github.com/xjfyt/LumaPier/actions/runs/49010406727) | `macos-26-arm64` | 未签名 IPA 的应用目录、版本和主程序架构检查通过。已核对真机平台标记，未安装。 |
 
 ### 3、排查构建问题
 
-2026-12-13 的[首轮构建](https://github.com/xjfyt/lumapier/actions/runs/48995161453)对应 `ae4070c20b3e`。Windows x64 与 ARM64 均生成 ZIP、EXE、MSI，Linux x64 与 ARM64 均生成 DEB、RPM、SUSE RPM、AppImage。iOS 生成未签名 IPA，Android 生成 ARMv7、x64 两份 APK。该轮 Android ARM64 遇到 Maven Central 限流，通用 APK 随之跳过。macOS 两种架构均完成应用编译，打包时遇到 `lipo` 参数顺序错误。
+2026-12-13 的[首轮构建](https://github.com/xjfyt/LumaPier/actions/runs/48995161453)对应 `ae4070c20b3e`。Windows x64 与 ARM64 均生成 ZIP、EXE、MSI，Linux x64 与 ARM64 均生成 DEB、RPM、SUSE RPM、AppImage。iOS 生成未签名 IPA，Android 生成 ARMv7、x64 两份 APK。该轮 Android ARM64 遇到 Maven Central 限流，通用 APK 随之跳过。macOS 两种架构均完成应用编译，打包时遇到 `lipo` 参数顺序错误。
 
 从 GitHub 取回首轮 Windows 两个架构的安装包和 iOS 制品后，独立复算归档和内部文件的摘要，均与构建记录相符。Windows 自解压 EXE 的机器类型和 MSI 平台标识分别匹配 x64、ARM64。iOS 的主程序为 ARM64，应用版本为 1.5.5，构建号为 73。以上为静态检查，未执行安装。
 
-[第二轮构建](https://github.com/xjfyt/lumapier/actions/runs/48999876203)对应 `56fa444f1`，仅重跑 macOS 和 Android。修正了 `lipo` 参数顺序。[Android 打包脚本](../../.github/scripts/build_android_apk.sh)在临时网络错误时最多重试一次。[Gradle 初始化脚本](../../.github/scripts/lumapier-central.gradle)将 Maven Central 和[已重定向到 Central 的 JCenter](https://jfrog.com/blog/jcenter-sunset/) 请求改用 [Google Cloud 的 Central 镜像](https://docs.cloud.google.com/docs/buildpacks/java)。
+[第二轮构建](https://github.com/xjfyt/LumaPier/actions/runs/48999876203)对应 `56fa444f1`，仅重跑 macOS 和 Android。修正了 `lipo` 参数顺序。[Android 打包脚本](../../.github/scripts/build_android_apk.sh)在临时网络错误时最多重试一次。[Gradle 初始化脚本](../../.github/scripts/lumapier-central.gradle)将 Maven Central 和[已重定向到 Central 的 JCenter](https://jfrog.com/blog/jcenter-sunset/) 请求改用 [Google Cloud 的 Central 镜像](https://docs.cloud.google.com/docs/buildpacks/java)。
 
 这一轮已生成 macOS x64 和 ARM64 的 ZIP 和 DMG，Android 三个架构的独立 APK 均通过构建。通用 APK 作业已取回本轮三份原生库，随后因打包机上缺少单架构作业安装的 Java 路径而停止。打包脚本现优先使用已安装的 OpenJDK 17，路径不存在时改用 [Ubuntu 24.04 运行器](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md)提供的 `JAVA_HOME_17_X64`。
 
-[第三轮构建](https://github.com/xjfyt/lumapier/actions/runs/49004221903)对应 `2c42d61110f8`，已生成三个单架构 APK 和约 84.5 MB 的通用 APK。macOS x64、ARM64 和 iOS 在下载 CocoaPods 依赖时均遇到域名解析失败。后续工作流将这两个平台的 [CocoaPods CDN 并发数](https://github.com/CocoaPods/Core/blob/1.17.0/lib/cocoapods-core/cdn_source.rb)设为 8。只有构建失败且日志明确显示 CocoaPods 官方 CDN 域名解析失败或网络超时，[重试脚本](../../.github/scripts/retry_cocoapods.sh)才会等待 30 秒重跑原命令，同类错误持续时再等 90 秒做最后一次尝试。依赖源与版本保持不变，重跑旧提交仍使用旧配置。
+[第三轮构建](https://github.com/xjfyt/LumaPier/actions/runs/49004221903)对应 `2c42d61110f8`，已生成三个单架构 APK 和约 84.5 MB 的通用 APK。macOS x64、ARM64 和 iOS 在下载 CocoaPods 依赖时均遇到域名解析失败。后续工作流将这两个平台的 [CocoaPods CDN 并发数](https://github.com/CocoaPods/Core/blob/1.17.0/lib/cocoapods-core/cdn_source.rb)设为 8。只有构建失败且日志明确显示 CocoaPods 官方 CDN 域名解析失败或网络超时，[重试脚本](../../.github/scripts/retry_cocoapods.sh)才会等待 30 秒重跑原命令，同类错误持续时再等 90 秒做最后一次尝试。依赖源与版本保持不变，重跑旧提交仍使用旧配置。
 
 [上游 Flutter 工作流](../../.github/workflows/flutter-build.yml)提供版本和构建步骤基线。LumaPier 工作流仅选择编译、校验和打包步骤。桥接文件由 GitHub CI 的 [bridge.yml](../../.github/workflows/bridge.yml) 生成，保留上游固定的生成器和两套 Flutter 依赖锁。不要在本机运行桥生成器。
 
@@ -216,7 +218,7 @@ Apple 平台另用 LLVM 读取 ZIP 或 IPA 内的 Mach-O 头，并对照 `Info.p
 
 在清单的 `version` 填写 `v主版本.次版本.补丁号-beta.N`，各段都使用数字。每个新版本在 `docs/08-progress/` 下新增唯一的 `两位序号-betaN.md`。例如 `v0.1.0-beta.10` 对应文件名末尾的 `-beta10.md`。保留历史文件，按[文档约定](../00-doc-rules.md)更新索引。正文写明完整版本号，至少包含「一、」和「二、」两章。
 
-用 Markdown 直接链接 `https://github.com/xjfyt/lumapier/releases/download/<版本>/<文件名>` 下的 27 个文件，包含 23 份原生文件、启动器 ZIP 和同名校验文件、`BUILDINFO.json`、`SHA256SUMS`。原生文件名保留 `native.commit` 的前 12 位。说明本身生成第 28 个附件 `RELEASE.zh-CN.md`，无需在说明内链接自身。
+用 Markdown 直接链接 `https://github.com/xjfyt/LumaPier/releases/download/<版本>/<文件名>` 下的 27 个文件，包含 23 份原生文件、启动器 ZIP 和同名校验文件、`BUILDINFO.json`、`SHA256SUMS`。原生文件名保留 `native.commit` 的前 12 位。说明本身生成第 28 个附件 `RELEASE.zh-CN.md`，无需在说明内链接自身。
 
 ### 4、区分脚本回归、预检与发布
 

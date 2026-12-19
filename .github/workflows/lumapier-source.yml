@@ -5,7 +5,24 @@ name: LumaPier source builds
 on:
   push:
     branches: [master]
-    paths: [.github/lumapier-targets.txt]
+    paths:
+      - .github/lumapier-targets.txt
+      - .github/workflows/lumapier-source.yml
+      - .github/workflows/bridge.yml
+      - .github/workflows/third-party-RustDeskTempTopMostWindow.yml
+      - .github/scripts/lumapier_source.py
+      - .github/patches/**
+      - .cargo/**
+      - .gitmodules
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - build.py
+      - vcpkg.json
+      - src/**
+      - libs/**
+      - flutter/**
+      - res/**
   workflow_dispatch:
     inputs:
       targets:
@@ -54,6 +71,17 @@ jobs:
           TARGETS: ${{ inputs.targets }}
         run: |
           python3 .github/scripts/lumapier_source.py plan
+      - name: Test connection, video and heartbeat policies before building packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          for module in src/client/connection_route.rs src/client/video_playback.rs \
+                        src/server/video_service/frame_receipts.rs src/hbbs_http/sync/heartbeat.rs; do
+            runner="$RUNNER_TEMP/$(basename "$module" .rs)"
+            rustc --edition=2021 --test "$module" -o "$runner"
+            "$runner" --list | grep -E ': test$'
+            "$runner"
+          done
 
   bridge:
     needs: plan
