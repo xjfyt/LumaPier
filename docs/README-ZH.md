@@ -5,13 +5,13 @@
 > **维护提示** — 升级原版、调整启动选项或服务器配置格式后，重新核对本页步骤。<br>
 > **最后验证** — 2026-12-13
 
-LumaPier 在 Windows 上提供独立的中文接入工具。选择服务器后，登录、地址簿和远程桌面仍在官方 RustDesk 1.5.5 窗口中使用。服务端和管理台由 [LumaPier Server](https://github.com/xjfyt/lumapier-server) 提供。
+LumaPier 在 Windows 上提供独立的中文接入工具。选择服务器后，登录、地址簿和远程桌面仍在官方 RustDesk 1.5.5 窗口中使用。服务端和管理台由 [LumaPier Server](https://github.com/xjfyt/LumaPierServer) 提供。
 
 其他系统请先阅读[下载、首次启动和卸载指南](02-getting-started/01-download.md)。本页的「打开文件」「查看诊断」等按钮只在 LumaPier Windows 启动器内提供。
 
 ## 一、第一次使用
 
-1. 在[LumaPier 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)查找 `LumaPier-Windows-x64.zip` 与 `LumaPier-Windows-x64.zip.sha256`。按[下载说明](02-getting-started/01-download.md)核对文件，或从[构建页](06-build/01-windows.md)取得测试包。完整解压 ZIP，保持 `LumaPier.exe` 和 `runtime` 同级。使用普通用户双击 `LumaPier.exe`。
+1. 在[LumaPier 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)查找 `LumaPier-Windows-x64.zip` 与 `LumaPier-Windows-x64.zip.sha256`。按[下载说明](02-getting-started/01-download.md)核对文件，或从[构建页](06-build/01-windows.md)取得测试包。完整解压 ZIP，保持 `LumaPier.exe` 和 `runtime` 同级。使用普通用户双击 `LumaPier.exe`。
 2. 点击「打开文件」选择管理员提供的 JSON 或 TXT，也可以点击「粘贴配置串」，或手动填写。请通过可信渠道核对 ID 服务器、API 根地址和公钥。
 3. 如果 API 指向本机，先启动对应本地服务或建立管理员提供的转发。点击「检测 API」，正常时会看到服务和数据库状态及本次请求耗时。
 4. 点击「启动 RustDesk」，再次核对地址并确认。在原版窗口打开「地址簿」，完成账户登录。管理员添加联系人后，可点击刷新图标查看更新。

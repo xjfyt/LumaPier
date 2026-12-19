@@ -7,7 +7,7 @@
 
 ## 一、各版本分别用于什么
 
-LumaPier 发行标签、独立启动器版本和 RustDesk 原版版本分别维护。[预发布批次 `v0.1.0-beta.9`](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)对应的启动器在诊断中显示 `0.1.0`。原生客户端的实际构建提交请以发行附件中的 `BUILDINFO.json` 或构建制品中的 `build.json` 为准。
+LumaPier 发行标签、独立启动器版本和 RustDesk 原版版本分别维护。[预发布批次 `v0.1.0-beta.9`](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)对应的启动器在诊断中显示 `0.1.0`。原生客户端的实际构建提交请以发行附件中的 `BUILDINFO.json` 或构建制品中的 `build.json` 为准。
 
 | 来源 | 用途 |
 |---|---|

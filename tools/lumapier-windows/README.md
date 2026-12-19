@@ -3,13 +3,13 @@
 > **状态** — CURRENT · 现行 Windows x64 试用版<br>
 > **对应代码** — `Profile.cs`、`Client.cs`、`ApiHealth.cs`、`Window.xaml`、`Window.cs`、`build.ps1` 和 `Tests.cs`<br>
 > **维护提示** — 更新原版版本、启动方式、配置字段、健康接口或管理台路径时，同步修改本页与测试。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-19
 
 ## 一、下载与校验
 
-这份说明适用于带中文启动器的 Windows x64 便携包。LumaPier 预发布标签为 `v0.1.0-beta.9`，诊断中显示的启动器版本为 `0.1.0`，随包的官方 RustDesk 为 `1.5.5`。三者分别标识发行批次、启动器和桌面程序。
+这份说明适用于带中文启动器的 Windows x64 便携包。LumaPier 预发布标签为 `v0.1.0-beta.10`，诊断中显示的启动器版本为 `0.1.0`，随包的官方 RustDesk 为 `1.5.5`。三者分别标识发行批次、启动器和桌面程序。
 
-1. 在[LumaPier 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)核对标签。附件可用时，下载 `LumaPier-Windows-x64.zip` 与 `LumaPier-Windows-x64.zip.sha256` 到同一目录。文件尚未列出时，请向管理员索取已核验的包，或查阅[下载指南](https://github.com/xjfyt/lumapier/blob/master/docs/02-getting-started/01-download.md)。
+1. 在[LumaPier 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)核对标签。附件可用时，下载 `LumaPier-Windows-x64.zip` 与 `LumaPier-Windows-x64.zip.sha256` 到同一目录。文件尚未列出时，请向管理员索取已核验的包，或查阅[下载指南](https://github.com/xjfyt/LumaPier/blob/master/docs/02-getting-started/01-download.md)。
 2. 在下载目录打开 PowerShell，运行下列命令。将结果中的 `Hash` 与校验文件开头的 64 个字符逐一核对，大小写可忽略。校验值不一致时停止使用。
 
 ```powershell

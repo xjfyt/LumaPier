@@ -9,7 +9,7 @@
 
 ## 一、选择适合设备的包
 
-先在[LumaPier 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)查找附件。除启动器外，从本仓源码生成的文件都在平台和架构后带有 12 位提交号。例如选择通用安卓包时，查找以 `LumaPier-android-universal-` 开头、以 `.apk` 结尾的文件。
+先在[LumaPier 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)查找附件。除启动器外，从本仓源码生成的文件都在平台和架构后带有 12 位提交号。例如选择通用安卓包时，查找以 `LumaPier-android-universal-` 开头、以 `.apk` 结尾的文件。
 
 | 设备 | 怎样看架构 | 在发行附件中选什么 |
 |---|---|---|
@@ -23,7 +23,7 @@
 
 ### 1、从发行页下载
 
-1. 确认[发行页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)所属仓库为 `xjfyt/lumapier`，标签为 `v0.1.0-beta.9`。展开「附件」（`Assets`），阅读该版本的中文说明 `RELEASE.zh-CN.md`。GitHub 自动生成的「源代码」（`Source code`）压缩包用于开发，里面没有可直接启动的程序。
+1. 确认[发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)所属仓库为 `xjfyt/LumaPier`，标签为 `v0.1.0-beta.9`。展开「附件」（`Assets`），阅读该版本的中文说明 `RELEASE.zh-CN.md`。GitHub 自动生成的「源代码」（`Source code`）压缩包用于开发，里面没有可直接启动的程序。
 2. 选择上表中的文件。带启动器的 ZIP 同时下载 `LumaPier-Windows-x64.zip.sha256`。下载原生客户端时，同时取得 `SHA256SUMS` 和 `BUILDINFO.json`，对照所选文件名核实构建来源。暂未列出所需附件时，可改用下节的测试制品。
 3. 在下载目录核对所选文件的 SHA-256。Windows 用户在 PowerShell 中运行 `Get-FileHash -Algorithm SHA256 -LiteralPath '文件名'`，macOS 用户在终端运行 `shasum -a 256 '文件名'`，Linux 用户运行 `sha256sum '文件名'`。将命令中的“文件名”替换成下载文件的完整名称。手机用户可先在电脑核对 APK，再传到自己的测试设备。
 4. 将计算出的 64 位十六进制值与 `.sha256` 或 `SHA256SUMS` 中同名文件的值比较，忽略大小写。找不到对应文件名或数值不同时停止使用。校验通过后，直接按第三节操作。
@@ -32,7 +32,7 @@
 
 ### 2、从持续集成任务下载测试包
 
-1. 登录有仓库读取权限的 GitHub 账号。带启动器的包从 [Windows 启动器构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml)下载，其余平台从[多平台源码构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-source.yml)下载。
+1. 登录有仓库读取权限的 GitHub 账号。带启动器的包从 [Windows 启动器构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-windows.yml)下载，其余平台从[多平台源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)下载。
 2. 打开管理员指定的 `master` 构建，核对提交并确认目标作业通过。在运行页的「制品」（`Artifacts`）中，带启动器的包选 `LumaPier-Launcher-Windows-x64`，其余目标按上表的文件名前缀选择。旧版启动器的外层包名没有 `Launcher`，请按工作流区分。找不到下载按钮时检查[登录和读取权限](https://docs.github.com/zh/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)。测试制品通常保留 14 天，过期后应选新的已验证构建。
 3. 解开 GitHub 下载的外层 ZIP。带启动器的包里还有一个 ZIP 和 `.sha256` 文件，按 [Windows 校验步骤](../06-build/01-windows.md)核对。源码包里有 `build.json` 和 `SHA256SUMS`，按[各平台校验步骤](../06-build/02-source.md)核对。摘要不一致或文件缺失时停止使用。
 

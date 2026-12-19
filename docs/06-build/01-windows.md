@@ -43,13 +43,13 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
 
 ### 1、从发行版中取件
 
-在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)查找 `LumaPier-Windows-x64.zip` 和 `LumaPier-Windows-x64.zip.sha256`。两个文件要取自同一批次。在下载目录将上节命令中的 `$archive` 改为 `'./LumaPier-Windows-x64.zip'`，核对通过后再解压。
+在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)查找 `LumaPier-Windows-x64.zip` 和 `LumaPier-Windows-x64.zip.sha256`。两个文件要取自同一批次。在下载目录将上节命令中的 `$archive` 改为 `'./LumaPier-Windows-x64.zip'`，核对通过后再解压。
 
 启动器和发行包使用独立版本。[程序集版本](../../tools/lumapier-windows/Window.cs)为 `0.1.0.0`，[诊断报告](../../tools/lumapier-windows/ApiHealth.cs)显示前三段 `0.1.0`，原版桌面程序版本为 `1.5.5`。校验值覆盖 LumaPier ZIP 的完整字节内容，原版发布者签名只覆盖构建时取得的官方便携程序。
 
 ### 2、从构建任务中取件
 
-从 [Windows 启动器运行记录](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml)选择对应提交且通过的主分支构建。下载「制品」（`Artifacts`）中的 `LumaPier-Launcher-Windows-x64`，先解开外层 ZIP。内层是 `LumaPier-Windows-x64.zip` 和 `.zip.sha256`。部署服务端下载源时请将两者原样交给管理员。在本机使用时，把第二节命令中的 `$archive` 改为内层 ZIP 的实际路径，再校验和解压。
+从 [Windows 启动器运行记录](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-windows.yml)选择对应提交且通过的主分支构建。下载「制品」（`Artifacts`）中的 `LumaPier-Launcher-Windows-x64`，先解开外层 ZIP。内层是 `LumaPier-Windows-x64.zip` 和 `.zip.sha256`。部署服务端下载源时请将两者原样交给管理员。在本机使用时，把第二节命令中的 `$archive` 改为内层 ZIP 的实际路径，再校验和解压。
 
 ## 四、自动化构建范围
 

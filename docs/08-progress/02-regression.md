@@ -1,7 +1,7 @@
 # 客户端本轮变更和回归范围
 
 > **状态** — CURRENT · 现行预发行版核对表<br>
-> **对应代码** — 对照客户端基线 [41fb7b97](https://github.com/xjfyt/lumapier/commit/41fb7b97178c0d233849f3e8679b048f061f1ced)<br>
+> **对应代码** — 对照客户端基线 [41fb7b97](https://github.com/xjfyt/LumaPier/commit/41fb7b97178c0d233849f3e8679b048f061f1ced)<br>
 > **维护提示** — 更换构建来源、平台、工具版本、预设或打包流程时逐项复核。<br>
 > **最后验证** — 2026-12-13
 

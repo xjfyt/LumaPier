@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: LumaPier 服务端与管理台 / Server and console
-    url: https://github.com/xjfyt/lumapier-server/issues
+    url: https://github.com/xjfyt/LumaPierServer/issues
     about: 管理台、设备分组、账户与部署问题请在服务端仓库反馈。

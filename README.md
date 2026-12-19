@@ -1,6 +1,6 @@
 # LumaPier 客户端
 
-[下载预发布版](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9) · [首次使用](docs/02-getting-started/01-download.md) · [文档中心](docs/README.md) · [服务端和管理台](https://github.com/xjfyt/lumapier-server) · [开源许可](LICENCE)
+[下载预发布版](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9) · [首次使用](docs/02-getting-started/01-download.md) · [文档中心](docs/README.md) · [服务端和管理台](https://github.com/xjfyt/LumaPierServer) · [开源许可](LICENCE)
 
 LumaPier 是基于 RustDesk 的开源远程桌面项目。Windows 用户可以用中文启动器切换自建服务器、检查管理服务、打开网页客户端或进入管理台。桌面端的登录、地址簿和远程会话沿用 RustDesk 界面。
 
@@ -12,14 +12,14 @@ LumaPier 是基于 RustDesk 的开源远程桌面项目。Windows 用户可以�
 
 第一次使用 Windows x64，建议选带 LumaPier 启动器的 **`LumaPier-Windows-x64.zip`**。已安装 RustDesk 的用户也可以[导入服务器配置](docs/README-ZH.md)，无需重复安装。
 
-| 需要 | 在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)查找 |
+| 需要 | 在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)查找 |
 |---|---|
 | Windows 中文启动器和官方 RustDesk 1.5.5 x64 | `LumaPier-Windows-x64.zip` 和 `LumaPier-Windows-x64.zip.sha256` |
 | 从本仓源码构建的 Windows、macOS 或 Linux 客户端 | 文件名含系统名、架构和 12 位提交号，按[系统选包说明](docs/02-getting-started/01-download.md)选择 |
 | Android 客户端 | 不确定设备架构时，优先选文件名含 `android-universal` 的 APK |
 | iOS 开发检查 | 文件名含 `ios-arm64-unsigned` 的 IPA，未签名，无法直接装到真机 |
 
-附件以版本页实际列出的文件为准。选中平台后，按[下载与校验步骤](docs/02-getting-started/01-download.md)核对 `SHA256SUMS` 和 `BUILDINFO.json`。如果暂未提供所需附件，可查看 [Windows 启动器构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-windows.yml)或[多平台源码构建](https://github.com/xjfyt/lumapier/actions/workflows/lumapier-source.yml)。
+附件以版本页实际列出的文件为准。选中平台后，按[下载与校验步骤](docs/02-getting-started/01-download.md)核对 `SHA256SUMS` 和 `BUILDINFO.json`。如果暂未提供所需附件，可查看 [Windows 启动器构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-windows.yml)或[多平台源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)。
 
 `v0.1.0-beta.9` 是这批发行文件的标签。启动器单独版本为 `0.1.0`，随附的官方 RustDesk 为 `1.5.5`。官方发布者签名只覆盖原始便携程序。LumaPier 启动器和重新打包的 ZIP 没有 LumaPier 发布者签名。校验摘要可以核对文件内容，仍需确认下载来源。
 
@@ -32,7 +32,7 @@ LumaPier 是基于 RustDesk 的开源远程桌面项目。Windows 用户可以�
 
 默认模式通过 `--no-server` 打开桌面程序，用于从本机发起连接。此时底部可能显示「未就绪」，登录与地址簿仍可单独使用。需要接收协助时，请完全退出原版，再勾选「同时注册本机为可连接设备」并确认启动。只接受本人确认的连接请求。
 
-已安装 RustDesk 时，请先保存原配置，选择「复制配置串」，在原版「设置 › 网络 › ID/中继服务器」中导入。配置串可以还原，请勿贴到公开问题、日志或发行包中。更多操作请看[中文使用指南](docs/README-ZH.md)和[服务端部署指南](https://github.com/xjfyt/lumapier-server/blob/main/docs/02-getting-started/02-offline.md)。
+已安装 RustDesk 时，请先保存原配置，选择「复制配置串」，在原版「设置 › 网络 › ID/中继服务器」中导入。配置串可以还原，请勿贴到公开问题、日志或发行包中。更多操作请看[中文使用指南](docs/README-ZH.md)和[服务端部署指南](https://github.com/xjfyt/LumaPierServer/blob/main/docs/02-getting-started/02-offline.md)。
 
 ## 三、构建与验证
 
@@ -57,7 +57,7 @@ pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package
 
 本仓保留 RustDesk 源码和历史。[LumaPier 启动器](tools/lumapier-windows/README.md)是独立的 Windows 工具，保留上游签名检查、官方更新信任和原有 Rust、Flutter 引擎。[CrossDesk](docs/07-inspired/projects/crossdesk.md)的连接反馈启发了接入前的管理服务耗时显示。
 
-请仅管理已获授权的设备。保留上游版权声明，遵守 [GNU AGPL v3 许可](LICENCE)。参与开发前请阅读[开发约定](AGENTS.md)。[提交一般问题](https://github.com/xjfyt/lumapier/issues)前先移除账户、设备标识和完整配置。涉及安全问题时，按[报告指南](docs/SECURITY.md)私下联系。
+请仅管理已获授权的设备。保留上游版权声明，遵守 [GNU AGPL v3 许可](LICENCE)。参与开发前请阅读[开发约定](AGENTS.md)。[提交一般问题](https://github.com/xjfyt/LumaPier/issues)前先移除账户、设备标识和完整配置。涉及安全问题时，按[报告指南](docs/SECURITY.md)私下联系。
 
 ### 2、RustDesk 上游资料
 

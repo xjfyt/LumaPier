@@ -7,7 +7,7 @@
 
 ## 一、本轮范围
 
-以 `38db58196` 为起点，[截至 670aadf44 的差异](https://github.com/xjfyt/lumapier/compare/38db58196a58b55a8001c40af205cf73a669088a...670aadf4441c2d8e35d042d98145941b33328e55)包括被控端权限、原生连接入口和多平台工作流。后续的 Windows 启动器和品牌调整对应 `c2951fcfd`，发布检查对应 `6b07feb0f`。二者分别验证，不计入先前的源码构建结果。
+以 `38db58196` 为起点，[截至 670aadf44 的差异](https://github.com/xjfyt/LumaPier/compare/38db58196a58b55a8001c40af205cf73a669088a...670aadf4441c2d8e35d042d98145941b33328e55)包括被控端权限、原生连接入口和多平台工作流。后续的 Windows 启动器和品牌调整对应 `c2951fcfd`，发布检查对应 `6b07feb0f`。二者分别验证，不计入先前的源码构建结果。
 
 - 使用已发布的 [v0.1.0-beta.9](03-beta9.md) 时，请看该版说明和[原验收范围](02-regression.md)。本页不会改变历史附件、摘要和验证结果。
 - 带启动器的 Windows 便携包仍配套官方 RustDesk 1.5.5。下文的 Rust 和 Flutter 改动只进入从本仓重新编译的原生客户端。更新启动器不会改变官方原版的权限行为。
@@ -16,7 +16,7 @@
 
 ### 1、明确拒绝的权限
 
-[权限改动](https://github.com/xjfyt/lumapier/commit/da6afdc73331504c0625fae0cccebf46814b29e4)针对单次连接。管理规则不代替被控端确认。没有收到受限项目时沿用既有开关逻辑。
+[权限改动](https://github.com/xjfyt/LumaPier/commit/da6afdc73331504c0625fae0cccebf46814b29e4)针对单次连接。管理规则不代替被控端确认。没有收到受限项目时沿用既有开关逻辑。
 
 | 文件 | 行为变化与原因 |
 |---|---|
@@ -31,7 +31,7 @@
 
 ### 2、桌面和移动端发起连接
 
-[连接入口改动](https://github.com/xjfyt/lumapier/commit/36b387bb81f4b1d1f57a5b04dc49ae067df0c6f2)保留原有连接回调和确认流程。
+[连接入口改动](https://github.com/xjfyt/LumaPier/commit/36b387bb81f4b1d1f57a5b04dc49ae067df0c6f2)保留原有连接回调和确认流程。
 
 | 文件 | 行为变化与原因 |
 |---|---|
@@ -101,7 +101,7 @@
 | 连接入口 | `36b387bb8` 的提交记录列出 13 组布局宽度、构建补丁位置和原回调检查 | 这些检查未覆盖移动真机触控，Flutter 组件测试以源码构建日志为准 |
 | Windows 启动器 | 隔离副本运行 `build.ps1 -Test`，51 项通过。使用编译后的窗口资源、合成配置和模拟的 HTTP 503，在 100%、125%、150%、200% 下分别检查 824 × 568 与 700 × 350 的主界面和诊断页，共 16 个离屏场景 | 未使用真实配置、未建立远程会话，也未重新签名或发布安装包 |
 | 构建与发布规则 | 三项验收计划测试、五项发布规则测试及三个工作流的 actionlint 检查通过 | 发布规则区分两份问题模板和实际原生构建输入 |
-| 原生平台 | 对应 `670aadf44` 的[源码构建](https://github.com/xjfyt/lumapier/actions/runs/49029060401)共通过 18 个作业，15 份最终制品已上传 | [完整制品验收](https://github.com/xjfyt/lumapier/actions/runs/50004387330)覆盖 11 个目标。iOS 为未签名 IPA，真机安装需另行验证 |
+| 原生平台 | 对应 `670aadf44` 的[源码构建](https://github.com/xjfyt/LumaPier/actions/runs/49029060401)共通过 18 个作业，15 份最终制品已上传 | [完整制品验收](https://github.com/xjfyt/LumaPier/actions/runs/50004387330)覆盖 11 个目标。iOS 为未签名 IPA，真机安装需另行验证 |
 
 ## 七、2026-12-19 会话质量
 

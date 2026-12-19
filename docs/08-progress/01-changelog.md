@@ -27,7 +27,7 @@
 
 管理台现可将 `profiles/local.json` 追加到管理员挂载的已验收 Windows 压缩包。浏览器核验新包摘要，107 个原始文件内容均保持一致。JSON 仅包含 host、relay、api 和 key，不包含账号口令。下载的预配置包应保存在受信环境中。
 
-[服务端验收表](https://github.com/xjfyt/lumapier-server/blob/f18acd65f904d4079ddcf527fda79a248201bbf4/docs/08-progress/01-acceptance.md)另行记录了原版 Linux 客户端直连、中继、文件传输、管理员断开，以及 Edge 经 WebSocket 的交互。上述远控验证使用隔离 Linux 被控端。
+[服务端验收表](https://github.com/xjfyt/LumaPierServer/blob/f18acd65f904d4079ddcf527fda79a248201bbf4/docs/08-progress/01-acceptance.md)另行记录了原版 Linux 客户端直连、中继、文件传输、管理员断开，以及 Edge 经 WebSocket 的交互。上述远控验证使用隔离 Linux 被控端。
 
 ## 四、首版待验证项
 
@@ -46,25 +46,25 @@
 
 ## 七、2026-12-13 诊断、跨平台验收与预发行版
 
-[新版启动器构建](https://github.com/xjfyt/lumapier/actions/runs/49013166548)完成 48 项检查。可在检测后预览、复制或另存故障分类与耗时。切换目标后旧检测结果失效。独立回读 107 个文件并验证了原版运行程序的发布者签名。分发包自带六章中文使用说明。
+[新版启动器构建](https://github.com/xjfyt/LumaPier/actions/runs/49013166548)完成 48 项检查。可在检测后预览、复制或另存故障分类与耗时。切换目标后旧检测结果失效。独立回读 107 个文件并验证了原版运行程序的发布者签名。分发包自带六章中文使用说明。
 
 在 Windows 上对同一个分发包执行 8 种本机 HTTP 响应测试，覆盖正常、数据库不可用、503、302、非 JSON、状态冲突、超大响应和超时。结果均符合预期，报告未带出测试地址或原始响应内容。服务端升级后，管理台分发的基础包与本机 ZIP 摘要一致。
 
-[同轮构建](https://github.com/xjfyt/lumapier/actions/runs/49011212867)的 18 个作业全部通过。Windows、Linux、macOS 各两种架构，Android 三种架构和通用包，以及 iOS 未签名包共 11 个目标。[独立验收](https://github.com/xjfyt/lumapier/actions/runs/49020380945)核对 15 组归档及 23 个文件的摘要。版本页附件另含光渡启动器及其校验文件、中文说明、来源记录和总清单。
+[同轮构建](https://github.com/xjfyt/LumaPier/actions/runs/49011212867)的 18 个作业全部通过。Windows、Linux、macOS 各两种架构，Android 三种架构和通用包，以及 iOS 未签名包共 11 个目标。[独立验收](https://github.com/xjfyt/LumaPier/actions/runs/49020380945)核对 15 组归档及 23 个文件的摘要。版本页附件另含光渡启动器及其校验文件、中文说明、来源记录和总清单。
 
 桌面双架构检查了版本和可见窗口。Android x64 完成模拟器安装与卸载，iOS 只检查应用结构和平台标记。在隔离的 Linux x64 桌面登记一台设备，断网、重连后记录仍唯一。实际下发与撤销壁纸选项，核对客户端配置和后台状态。该项没有验证远控会话内的画面变化。
 
 ## 八、2026-12-13 预发行版复核和真实会话
 
-[发布预检](https://github.com/xjfyt/lumapier/actions/runs/49020973428)通过后，[发布任务](https://github.com/xjfyt/lumapier/actions/runs/49021214143)从 `dfa8cd88d0a0` 创建 [v0.1.0-beta.9 预发行版](https://github.com/xjfyt/lumapier/releases/tag/v0.1.0-beta.9)。从公开页面重新下载的 28 份附件共 916,242,960 字节，逐份核对摘要、构建来源和中文说明。GitHub 自动生成的两份源码归档另计。
+[发布预检](https://github.com/xjfyt/LumaPier/actions/runs/49020973428)通过后，[发布任务](https://github.com/xjfyt/LumaPier/actions/runs/49021214143)从 `dfa8cd88d0a0` 创建 [v0.1.0-beta.9 预发行版](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)。从公开页面重新下载的 28 份附件共 916,242,960 字节，逐份核对摘要、构建来源和中文说明。GitHub 自动生成的两份源码归档另计。
 
 | 测试组合 | 结果 |
 | --- | --- |
-| Linux x64 DEB 双端 | 使用同批 `67559e8d35e2` 的程序，通过[配套服务端](https://github.com/xjfyt/lumapier-server/releases/tag/v0.1.0-beta.9)中继连接 Debian 12 测试桌面。被控端同意后，画面、按钮点击、键盘输入和双向纯文本剪贴板通过 |
+| Linux x64 DEB 双端 | 使用同批 `67559e8d35e2` 的程序，通过[配套服务端](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.0-beta.9)中继连接 Debian 12 测试桌面。被控端同意后，画面、按钮点击、键盘输入和双向纯文本剪贴板通过 |
 | 文件与授权 | 另行批准文件请求。单个 66 字节文件和含 25 个文件的目录往返后，名称和 SHA-256 全部相同。管理员断开桌面和文件会话，撤权后主控端再次连接被拒绝 |
 | 网页客户端 v1 | Chromium 登录并通过中继连接同一台已重新授权的设备。被控端再次确认后，核对画面、鼠标定位和基本文本编辑，关闭并注销。自动化发送 Shift 组合键时收到小写字母，待实体键盘复测 |
 
-被控端在 QEMU 软件模拟下启动连接管理器曾超时。此次结果限于隔离环境，Windows 双机、移动端会话、音频、跨网直连和长时间稳定性仍需另测。详见[服务端功能验收与待办](https://github.com/xjfyt/lumapier-server/blob/main/docs/08-progress/01-acceptance.md)。
+被控端在 QEMU 软件模拟下启动连接管理器曾超时。此次结果限于隔离环境，Windows 双机、移动端会话、音频、跨网直连和长时间稳定性仍需另测。详见[服务端功能验收与待办](https://github.com/xjfyt/LumaPierServer/blob/main/docs/08-progress/01-acceptance.md)。
 
 ## 九、2026-12-19 连接状态和 Windows 接入体验
 

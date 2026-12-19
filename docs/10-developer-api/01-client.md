@@ -32,7 +32,7 @@
 
 只有 HTTP 200 且 JSON 对象中的 `status` 和 `database.status` 均为字符串 `ok` 才显示正常。`database` 和这两个状态字段在各自层级必须唯一。其余字段不参与判断。最小成功响应为 `{"status":"ok","database":{"status":"ok"}}`。
 
-[管理服务](https://github.com/xjfyt/lumapier-server/blob/main/crates/server/src/http/observability.rs)的数据库检查失败时可返回 HTTP 503。启动器按 HTTP 状态提示检查服务和数据库，不直接显示错误正文。重定向、请求超时、连接失败、响应过大以及状态缺失或异常都不能算作成功。健康入口不可用时仍可管理配置。
+[管理服务](https://github.com/xjfyt/LumaPierServer/blob/main/crates/server/src/http/observability.rs)的数据库检查失败时可返回 HTTP 503。启动器按 HTTP 状态提示检查服务和数据库，不直接显示错误正文。重定向、请求超时、连接失败、响应过大以及状态缺失或异常都不能算作成功。健康入口不可用时仍可管理配置。
 
 ### 2、诊断输出
 
@@ -44,7 +44,7 @@
 
 ## 三、原版客户端的联调范围
 
-下表列出隔离测试中观察到的路由。它们由原版客户端发起，具体请求与响应以 [1.5.5 用户模型](https://github.com/rustdesk/rustdesk/blob/1.5.5/flutter/lib/models/user_model.dart)、[地址簿模型](https://github.com/rustdesk/rustdesk/blob/1.5.5/flutter/lib/models/ab_model.dart)、[分组模型](https://github.com/rustdesk/rustdesk/blob/1.5.5/flutter/lib/models/group_model.dart)和[服务端契约](https://github.com/xjfyt/lumapier-server)为准。
+下表列出隔离测试中观察到的路由。它们由原版客户端发起，具体请求与响应以 [1.5.5 用户模型](https://github.com/rustdesk/rustdesk/blob/1.5.5/flutter/lib/models/user_model.dart)、[地址簿模型](https://github.com/rustdesk/rustdesk/blob/1.5.5/flutter/lib/models/ab_model.dart)、[分组模型](https://github.com/rustdesk/rustdesk/blob/1.5.5/flutter/lib/models/group_model.dart)和[服务端契约](https://github.com/xjfyt/LumaPierServer)为准。
 
 | 用户操作 | 路由 | 验收结果 |
 |---|---|---|
@@ -59,6 +59,6 @@
 
 非 iOS 自编端约每 3 秒检查一次活跃连接，最后一个连接消失后在下一轮省略 `conns`，通知服务端清空。清空请求失败下一轮重试，持续失败时空闲重试间隔回到 15 秒。空闲设置支持 15 至 300 秒。成功响应的 `max_idle_seconds` 在此区间内时取两者较小值，切换心跳地址会重新协商。旧服务端缺字段时沿用本地设置。
 
-被控端为每次连接生成独立 UUID，建立、补报对端和关闭发到 `/api/audit/conn` 时共用 `audit_instance`。重试仍使用当前事件的 nonce。旧端不带该字段时，同号且同会话标识的重连可能无法与迟到上报区分。详见[服务端接口说明](https://github.com/xjfyt/lumapier-server/blob/main/docs/10-developer-api/01-contract.md)。
+被控端为每次连接生成独立 UUID，建立、补报对端和关闭发到 `/api/audit/conn` 时共用 `audit_instance`。重试仍使用当前事件的 nonce。旧端不带该字段时，同号且同会话标识的重连可能无法与迟到上报区分。详见[服务端接口说明](https://github.com/xjfyt/LumaPierServer/blob/main/docs/10-developer-api/01-contract.md)。
 
 [返回文档中心](../README.md)

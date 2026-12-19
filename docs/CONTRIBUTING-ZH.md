@@ -4,7 +4,7 @@
 > **维护提示** — 更新 RustDesk 基线时，核对[上游中文原文](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/docs/CONTRIBUTING-ZH.md)和联系方式。<br>
 > **最后验证** — 2026-12-13
 
-下文介绍 RustDesk 上游的贡献流程。审核方式、邮箱和社区频道均属于 RustDesk。参与 LumaPier 开发请先阅读[本仓开发约定](../AGENTS.md)，在[LumaPier 问题区](https://github.com/xjfyt/lumapier/issues)讨论一般需求。
+下文介绍 RustDesk 上游的贡献流程。审核方式、邮箱和社区频道均属于 RustDesk。参与 LumaPier 开发请先阅读[本仓开发约定](../AGENTS.md)，在[LumaPier 问题区](https://github.com/xjfyt/LumaPier/issues)讨论一般需求。
 
 Rust欢迎每一位贡献者，如果您有意向为我们做出贡献，请遵循以下指南：
 

@@ -10,7 +10,7 @@ import sys
 import time
 from zipfile import ZipFile
 
-REPO = "xjfyt/lumapier"
+REPO = "xjfyt/LumaPier"
 BRANCH = "master"
 LEGACY_CHECKS = ("all", "android-x64-avd", "macos-ui")
 VERIFICATION_FILES = (
