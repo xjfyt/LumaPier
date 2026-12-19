@@ -30,7 +30,7 @@ Linux x64 在原构建容器内执行两组回归。先用 `rustc --edition=2021
 
 ### 1、发行页的单个文件
 
-在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)按[平台指南](../02-getting-started/01-download.md)选择附件。下载个别文件时，仅对照 `SHA256SUMS` 中的同名条目比较摘要。使用全清单命令校验部分下载会提示其他文件缺失。
+在 [`v0.1.0-beta.10` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)按[平台指南](../02-getting-started/01-download.md)选择附件。下载个别文件时，仅对照 `SHA256SUMS` 中的同名条目比较摘要。使用全清单命令校验部分下载会提示其他文件缺失。
 
 发行附件中的 `BUILDINFO.json` 分别记录发行和构建来源。核对原生包时，将文件名中的 12 位提交号与 `runs.native.commit` 的前 12 位比较。带 LumaPier 启动器的 ZIP 从 `runs.launcher` 对应的任务取得，发行标签对应的提交见 `revision`。三个提交可以不同。
 

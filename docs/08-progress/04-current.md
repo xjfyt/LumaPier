@@ -1,9 +1,9 @@
 # LumaPier 客户端本轮变更与回归范围
 
-> **状态** — CURRENT · 已完成本地检查，多平台结果待核对<br>
+> **状态** — CURRENT · beta.10 客户端回归范围及构建证据<br>
 > **对应代码** — [被控端权限](../../src/server/managed_permissions.rs)、[连接入口](../../flutter/lib/desktop/pages/connection_page.dart)、[Windows 启动器](../../tools/lumapier-windows/Window.xaml)、[制品验收](../../.github/scripts/verify_source.py)、[发布检查](../../tools/github-release.py)<br>
 > **维护提示** — 源码构建结束、独立验收完成或发布候选版本变化时，按提交和运行编号补记证据与未覆盖项。<br>
-> **最后验证** — 2026-12-19（本轮相关改动，历史验收按原日期）
+> **最后验证** — 2026-12-20（本轮相关改动，历史验收按原日期）
 
 ## 一、本轮范围
 
@@ -114,4 +114,23 @@
 
 本次 Windows 启动器 `-Test` 通过 53 项，另用合成 ZIP 核对分项加总。心跳调度、视频等待和连接分类分别在隔离环境验证局部逻辑。原生库测试在拉取 wezterm 的 `portable-pty` 依赖时停止，离线复查缺少锁定版本，本机也未配置 vcpkg 和 Flutter。没有在用户设备启动真实远控或执行签名与发布，完整原生端和多平台会话尚待验证。
 
-[历史变更记录](01-changelog.md) · [已发布的 beta.9](03-beta9.md) · [返回文档中心](../README.md)
+## 八、2026-12-20 多端回归和发行核对
+
+[原生构建](https://github.com/xjfyt/LumaPier/actions/runs/50506705898) 的提交为 `30cd5e2edb5726c119c20fbdc804a4830739c06d`，[独立验收](https://github.com/xjfyt/LumaPier/actions/runs/50514154908)覆盖 11 个目标。[Windows 启动器](https://github.com/xjfyt/LumaPier/actions/runs/50510111179)对应 `4a24106a469814be09f201b1a00abb2fb94bc3eb`。
+
+| 改动范围 | 回归重点与验证 |
+|---|---|
+| [播放器](../../src/client/video_playback.rs) 与 [接收循环](../../src/client/io_loop.rs) | 关键帧、差分帧共用有界队列。刷新时隔离旧通知，解码器重建后重新采样。模拟过载、刷新与 10 万次双线程切换，没有把队列测试折算为实际帧率 |
+| [画面回执](../../src/server/video_service/frame_receipts.rs) 与 [静止画面](../../src/server/video_service/static_refresh.rs) | 屏幕和相机分别等待当前帧，保留静止画面补送。隔离检查 4 万次并发回执。旧网页回执未携带帧号，仍无法精确识别迟到的同连接回执 |
+| [设备心跳](../../src/hbbs_http/sync/heartbeat.rs) 与 [系统信息](../../src/common.rs) | 20 轮空闲检查无需重复采集完整硬件信息，切换用户后重新采集 |
+| [桌面标签](../../flutter/lib/desktop/widgets/tabbar_widget.dart) 与远程页 | 关闭后台标签保留当前页，快速选择时只处理最后一次有效切换。独立检查 11,440 种标签组合，双窗口均模拟连续切换 |
+| [移动键盘](../../flutter/lib/mobile/remote_keyboard_utils.dart) 与 [移动页面](../../flutter/lib/mobile/pages/remote_page.dart) | 处理中文候选、组合字符、失焦和旋屏。两个字符库版本各复放 20,412 组编辑，另查窄屏工具栏 |
+| [默认显示名](../../flutter/lib/common/app_identity.dart) 与各平台资源 | 保留自定义品牌、安装兼容与原版签名运行时。默认 Flutter 界面显示 LumaPier，Android 与 iOS 显示名同步变更，原版可执行文件、协议和系统标识保持兼容 |
+| [启动器检测](../../tools/lumapier-windows/ApiHealth.cs) | 新版优先获取精简健康状态。仅 HTTP 404 时同源回退。60 项本地检查与 10 组回环模拟通过 |
+| [原生构建](../../.github/workflows/lumapier-source.yml) 与[制品验收](../../.github/workflows/lumapier-verify.yml) | 主分支原生输入变更触发多平台构建。平台、安装方式、签名和回退条件见[发行说明](05-beta10.md) |
+
+本轮 Windows 启动器 ZIP 下载 36,059,845 字节，展开 84,043,407 字节。启动器压缩占 44,186 字节，运行库占 20,441,676 字节，Flutter 引擎占 7,935,937 字节。统计对象含原版主控、被控、图形界面和依赖。仅需发起网页连接时可直接使用站点的 `/webclient/`，详见[与 TailRemote 的分项对照](https://github.com/xjfyt/LumaPierServer/blob/main/docs/07-inspired/projects/tailremote.md)。
+
+[Linux x64 的 Flutter 测试](https://github.com/xjfyt/LumaPier/actions/runs/50506705898/job/155843932673)通过 215 项，另有 2 项平台相关测试跳过。新增移动输入、标签、默认名称和托管权限用例均已执行。上述本机隔离验证只覆盖对应逻辑。独立验收中，Android 的 x64 与通用 APK 均在仅回环联网的模拟器内完成安装、前台显示、后台恢复与卸载。四个 APK 的名称、签名、版本和标识均已核对。iOS 的检查限于应用清单、结构和设备架构。桌面检查覆盖离线窗口。未测量实际广域网双机延迟、移动真机持续会话、商店签名或全部硬件编码器。
+
+[历史变更记录](01-changelog.md) · [beta.10](05-beta10.md) · [历史 beta.9](03-beta9.md) · [返回文档中心](../README.md)

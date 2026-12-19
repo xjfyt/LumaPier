@@ -1,18 +1,18 @@
 # LumaPier 客户端
 
-[下载预发布版](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9) · [首次使用](docs/02-getting-started/01-download.md) · [文档中心](docs/README.md) · [服务端和管理台](https://github.com/xjfyt/LumaPierServer) · [开源许可](LICENCE)
+[下载预发布版](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10) · [首次使用](docs/02-getting-started/01-download.md) · [文档中心](docs/README.md) · [服务端和管理台](https://github.com/xjfyt/LumaPierServer) · [开源许可](LICENCE)
 
 LumaPier 是基于 RustDesk 的开源远程桌面项目。Windows 用户可以用中文启动器切换自建服务器、检查管理服务、打开网页客户端或进入管理台。桌面端的登录、地址簿和远程会话沿用 RustDesk 界面。
 
-下图为[主分支的 Windows 启动器](docs/08-progress/04-current.md)。已发布的 beta.9 保留原界面，下载后请按对应版本的说明操作。
+[beta.10](docs/08-progress/05-beta10.md) 的自编客户端支持新版画面调度、桌面标签切换、移动输入法与旋屏。下图为独立的 Windows 中文启动器。
 
 ![LumaPier Windows 启动器，左侧选择服务器配置，右侧可打开桌面、网页或管理台](docs/assets/windows-launcher.png)
 
 ## 一、选择下载包
 
-第一次使用 Windows x64，建议选带 LumaPier 启动器的 **`LumaPier-Windows-x64.zip`**。已安装 RustDesk 的用户也可以[导入服务器配置](docs/README-ZH.md)，无需重复安装。
+**体验本轮原生远程会话改动，请选文件名含提交号的源码构建包。** Windows x64 如需中文接入工具和官方签名运行时，可选 `LumaPier-Windows-x64.zip`。已安装 RustDesk 的用户也可以[导入服务器配置](docs/README-ZH.md)，无需重复安装。
 
-| 需要 | 在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)查找 |
+| 需要 | 在 [`v0.1.0-beta.10` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)查找 |
 |---|---|
 | Windows 中文启动器和官方 RustDesk 1.5.5 x64 | `LumaPier-Windows-x64.zip` 和 `LumaPier-Windows-x64.zip.sha256` |
 | 从本仓源码构建的 Windows、macOS 或 Linux 客户端 | 文件名含系统名、架构和 12 位提交号，按[系统选包说明](docs/02-getting-started/01-download.md)选择 |
@@ -21,7 +21,7 @@ LumaPier 是基于 RustDesk 的开源远程桌面项目。Windows 用户可以�
 
 附件以版本页实际列出的文件为准。选中平台后，按[下载与校验步骤](docs/02-getting-started/01-download.md)核对 `SHA256SUMS` 和 `BUILDINFO.json`。如果暂未提供所需附件，可查看 [Windows 启动器构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-windows.yml)或[多平台源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)。
 
-`v0.1.0-beta.9` 是这批发行文件的标签。启动器单独版本为 `0.1.0`，随附的官方 RustDesk 为 `1.5.5`。官方发布者签名只覆盖原始便携程序。LumaPier 启动器和重新打包的 ZIP 没有 LumaPier 发布者签名。校验摘要可以核对文件内容，仍需确认下载来源。
+`v0.1.0-beta.10` 是这批发行文件的标签。启动器单独版本为 `0.1.0`，随附的官方 RustDesk 为 `1.5.5`。官方发布者签名只覆盖原始便携程序。LumaPier 启动器和重新打包的 ZIP 没有 LumaPier 发布者签名。校验摘要可以核对文件内容，仍需确认下载来源。
 
 ## 二、首次接入自建服务器
 

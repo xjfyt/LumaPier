@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行本地构建和托管持续集成<br>
 > **对应代码** — [构建脚本](../../tools/lumapier-windows/build.ps1)、[测试](../../tools/lumapier-windows/Tests.cs)、[专用 CI](../../.github/workflows/lumapier-windows.yml)<br>
 > **维护提示** — 更新工具链、上游版本、制品清单或工作流触发策略时重跑相关步骤。<br>
-> **最后验证** — 2026-12-19（本轮相关改动，历史验收按原日期）
+> **最后验证** — 2026-12-20（本轮相关改动，历史验收按原日期）
 
 ## 一、构建入口
 
@@ -43,7 +43,7 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
 
 ### 1、从发行版中取件
 
-在 [`v0.1.0-beta.9` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.9)查找 `LumaPier-Windows-x64.zip` 和 `LumaPier-Windows-x64.zip.sha256`。两个文件要取自同一批次。在下载目录将上节命令中的 `$archive` 改为 `'./LumaPier-Windows-x64.zip'`，核对通过后再解压。
+在 [`v0.1.0-beta.10` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)查找 `LumaPier-Windows-x64.zip` 和 `LumaPier-Windows-x64.zip.sha256`。两个文件要取自同一批次。在下载目录将上节命令中的 `$archive` 改为 `'./LumaPier-Windows-x64.zip'`，核对通过后再解压。
 
 启动器和发行包使用独立版本。[程序集版本](../../tools/lumapier-windows/Window.cs)为 `0.1.0.0`，[诊断报告](../../tools/lumapier-windows/ApiHealth.cs)显示前三段 `0.1.0`，原版桌面程序版本为 `1.5.5`。校验值覆盖 LumaPier ZIP 的完整字节内容，原版发布者签名只覆盖构建时取得的官方便携程序。
 
