@@ -442,6 +442,7 @@ pub struct Connection<'a> {
     // handle input messages
     video_ack_required: bool,
     server_audit_conn: String,
+    audit_instance: String,
     server_audit_file: String,
     controlled_context: Option<ControlledContext>,
     lr: LoginRequest,
@@ -677,6 +678,7 @@ impl Connection<'_> {
             tx_input,
             video_ack_required: false,
             server_audit_conn: "".to_owned(),
+            audit_instance: uuid::Uuid::new_v4().to_string(),
             server_audit_file: "".to_owned(),
             controlled_context,
             lr: Default::default(),
@@ -1668,6 +1670,8 @@ impl Connection<'_> {
         v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
         v["conn_id"] = json!(self.inner.id);
         v["session_id"] = json!(self.lr.session_id);
+        // Stable from "new" through login and close. A reconnect gets a fresh ID.
+        v["audit_instance"] = json!(self.audit_instance);
         // Unique per record; the api server dedups retried posts by it.
         v["nonce"] = json!(uuid::Uuid::new_v4().to_string());
         allow_err!(self.tx_post_seq.send((url, v)));

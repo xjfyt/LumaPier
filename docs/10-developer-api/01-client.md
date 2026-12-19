@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行 Windows 工具与 RustDesk 1.5.5 接入约定<br>
 > **对应代码** — [Profile.cs](../../tools/lumapier-windows/Profile.cs)、[Client.cs](../../tools/lumapier-windows/Client.cs)、[ApiHealth.cs](../../tools/lumapier-windows/ApiHealth.cs)<br>
 > **维护提示** — 配置字段、路径、权限、健康响应或原版客户端版本变化时复测。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-19（本轮相关改动，历史验收按原日期）
 
 ## 一、配置输入与输出
 
@@ -54,5 +54,11 @@
 | 登出 | `POST /api/logout` | 200，原版恢复登录按钮 |
 
 分组查询只传 `current` 和 `pageSize`，不依赖 `accessible` 查询字段。普通账户的可见范围由服务端授权决定。上述记录只证明本次隔离联调的行为。
+
+## 四、自编端的心跳和连接审计
+
+非 iOS 自编端约每 3 秒检查一次活跃连接，最后一个连接消失后在下一轮省略 `conns`，通知服务端清空。清空请求失败下一轮重试，持续失败时空闲重试间隔回到 15 秒。空闲设置支持 15 至 300 秒。成功响应的 `max_idle_seconds` 在此区间内时取两者较小值，切换心跳地址会重新协商。旧服务端缺字段时沿用本地设置。
+
+被控端为每次连接生成独立 UUID，建立、补报对端和关闭发到 `/api/audit/conn` 时共用 `audit_instance`。重试仍使用当前事件的 nonce。旧端不带该字段时，同号且同会话标识的重连可能无法与迟到上报区分。详见[服务端接口说明](https://github.com/xjfyt/lumapier-server/blob/main/docs/10-developer-api/01-contract.md)。
 
 [返回文档中心](../README.md)

@@ -17,21 +17,48 @@ use serde_json::{json, Value};
 
 const UPLOAD_SYSINFO_TIMEOUT: Duration = Duration::from_secs(120);
 const TIME_CONN: Duration = Duration::from_secs(3);
+const MIN_IDLE_SECS: u64 = 15;
+const MAX_IDLE_SECS: u64 = 300;
 
 #[cfg(any(not(target_os = "ios"), test))]
 fn idle_heartbeat_interval() -> Duration {
-    const MIN_SECS: u64 = 15;
-    const MAX_SECS: u64 = 300;
     let value = Config::get_option(keys::OPTION_API_IDLE_HEARTBEAT_INTERVAL_SECONDS);
-    let seconds = value.trim().parse::<u64>().unwrap_or(MIN_SECS);
-    Duration::from_secs(seconds.clamp(MIN_SECS, MAX_SECS))
+    let seconds = value.trim().parse::<u64>().unwrap_or(MIN_IDLE_SECS);
+    Duration::from_secs(seconds.clamp(MIN_IDLE_SECS, MAX_IDLE_SECS))
 }
 
 #[cfg(any(not(target_os = "ios"), test))]
-fn idle_heartbeat_due(url: &str, last_sent: Option<&(String, Instant)>) -> bool {
-    last_sent.map_or(true, |(last_url, at)| {
-        last_url != url || at.elapsed() >= idle_heartbeat_interval()
-    })
+#[derive(Default)]
+struct HeartbeatSchedule {
+    url: String,
+    last_idle: Option<Instant>,
+    max_idle: Option<Duration>,
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
+impl HeartbeatSchedule {
+    fn idle_due(&self, url: &str, configured: Duration) -> bool {
+        self.url != url
+            || self.last_idle.map_or(true, |at| {
+                at.elapsed() >= self.max_idle.map_or(configured, |cap| configured.min(cap))
+            })
+    }
+
+    fn sent(&mut self, url: String, idle: bool, at: Instant, reply: Option<&HashMap<&str, Value>>) {
+        // Retry clearing the last active snapshot on the next tick. During a
+        // sustained outage, idle clients must not poll at the active rate.
+        self.max_idle = match reply {
+            Some(fields) => fields
+                .get("max_idle_seconds")
+                .and_then(Value::as_u64)
+                .filter(|seconds| (MIN_IDLE_SECS..=MAX_IDLE_SECS).contains(seconds))
+                .map(Duration::from_secs),
+            None if self.url == url && self.last_idle.is_none() => Some(TIME_CONN),
+            None => Some(Duration::from_secs(MIN_IDLE_SECS)),
+        };
+        self.url = url;
+        self.last_idle = idle.then_some(at);
+    }
 }
 
 #[cfg(not(any(target_os = "ios")))]
@@ -104,7 +131,7 @@ async fn start_hbbs_sync_async() {
         Instant::now() + TIME_CONN,
         TIME_CONN,
     ));
-    let mut last_sent = None;
+    let mut schedule = HeartbeatSchedule::default();
     let mut info_uploaded = InfoUploaded::default();
     let mut sysinfo_ver = "".to_owned();
     loop {
@@ -240,10 +267,10 @@ async fn start_hbbs_sync_async() {
                         }
                     }
                 }
-                if conns.is_empty() && !idle_heartbeat_due(&url, last_sent.as_ref()) {
+                let idle = conns.is_empty();
+                if idle && !schedule.idle_due(&url, idle_heartbeat_interval()) {
                     continue;
                 }
-                last_sent = Some((url.clone(), Instant::now()));
                 let mut v = Value::default();
                 v["id"] = json!(id);
                 v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
@@ -253,12 +280,19 @@ async fn start_hbbs_sync_async() {
                 }
                 let modified_at = LocalConfig::get_option("strategy_timestamp").parse::<i64>().unwrap_or(0);
                 v["modified_at"] = json!(modified_at);
-                let response = crate::post_request(url, v.to_string(), "").await;
-                if let Err(err) = &response {
-                    hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: {err:?}");
-                }
-                if let Ok(s) = response {
-                    if let Ok(mut rsp) = serde_json::from_str::<HashMap::<&str, Value>>(&s) {
+                let sent_at = Instant::now();
+                let response = crate::post_request_with_status(url.clone(), v.to_string(), "").await;
+                match response {
+                    Ok((200..=299, body)) => {
+                        let reply = if body.is_empty() {
+                            Some(HashMap::new())
+                        } else {
+                            serde_json::from_str::<HashMap<&str, Value>>(&body)
+                                .ok()
+                                .filter(|fields| !fields.contains_key("error"))
+                        };
+                        schedule.sent(url, idle, sent_at, reply.as_ref());
+                        let Some(mut rsp) = reply else { continue };
                         if rsp.remove("sysinfo").is_some() {
                             info_uploaded.uploaded = false;
                             config::Status::set("sysinfo_hash", "".to_owned());
@@ -291,6 +325,14 @@ async fn start_hbbs_sync_async() {
                                 }
                             }
                         }
+                    }
+                    Ok((status, _)) => {
+                        hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: HTTP {status}");
+                        schedule.sent(url, idle, sent_at, None);
+                    }
+                    Err(err) => {
+                        hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: {err:?}");
+                        schedule.sent(url, idle, sent_at, None);
                     }
                 }
             }
@@ -542,19 +584,49 @@ mod tests {
 #[cfg(test)]
 mod heartbeat_tests {
     use super::{
-        config::OVERWRITE_SETTINGS, idle_heartbeat_due, idle_heartbeat_interval, keys, Instant,
+        config::OVERWRITE_SETTINGS, idle_heartbeat_interval, json, keys, Duration, HashMap,
+        HeartbeatSchedule, Instant, TIME_CONN,
     };
 
     #[tokio::test(start_paused = true)]
     async fn switching_api_bypasses_the_idle_interval() {
         let url = "https://a.example/api/heartbeat";
-        let last_sent = (url.to_owned(), Instant::now());
-        tokio::time::advance(super::TIME_CONN).await;
-        assert!(!idle_heartbeat_due(url, Some(&last_sent)));
-        assert!(idle_heartbeat_due(
-            "https://b.example/api/heartbeat",
-            Some(&last_sent)
-        ));
+        let other = "https://b.example/api/heartbeat";
+        let configured = Duration::from_secs(300);
+        let mut schedule = HeartbeatSchedule::default();
+        let reply = HashMap::from([("max_idle_seconds", json!(45))]);
+        schedule.sent(url.into(), true, Instant::now(), Some(&reply));
+        tokio::time::advance(Duration::from_secs(42)).await;
+        assert!(!schedule.idle_due(url, configured));
+        assert!(schedule.idle_due(url, Duration::from_secs(15)));
+        assert!(schedule.idle_due(other, configured));
+        tokio::time::advance(TIME_CONN).await;
+        assert!(schedule.idle_due(url, configured));
+        schedule.sent(other.into(), true, Instant::now(), Some(&HashMap::new()));
+        tokio::time::advance(Duration::from_secs(45)).await;
+        assert!(!schedule.idle_due(other, configured));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clearing_last_connection_is_immediate_and_retries_once_before_backoff() {
+        let url = "https://a.example/api/heartbeat";
+        let configured = Duration::from_secs(120);
+        let mut schedule = HeartbeatSchedule::default();
+        let reply = HashMap::new();
+        schedule.sent(url.into(), false, Instant::now(), Some(&reply));
+        tokio::time::advance(TIME_CONN).await;
+        assert!(schedule.idle_due(url, configured));
+        schedule.sent(url.into(), true, Instant::now(), None);
+        tokio::time::advance(TIME_CONN).await;
+        assert!(schedule.idle_due(url, configured));
+        schedule.sent(url.into(), true, Instant::now(), None);
+        tokio::time::advance(TIME_CONN).await;
+        assert!(!schedule.idle_due(url, configured));
+        tokio::time::advance(Duration::from_secs(12)).await;
+        assert!(schedule.idle_due(url, configured));
+        schedule.sent(url.into(), true, Instant::now(), Some(&reply));
+        tokio::time::advance(Duration::from_secs(15)).await;
+        assert!(!schedule.idle_due(url, configured));
     }
 
     #[test]
