@@ -7,7 +7,6 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     Device, Host, StreamConfig,
 };
-use crossbeam_queue::ArrayQueue;
 use magnum_opus::{Channels::*, Decoder as AudioDecoder};
 #[cfg(not(target_os = "linux"))]
 use ringbuf::{ring_buffer::RbBase, Rb};
@@ -106,6 +105,7 @@ pub mod file_trait;
 pub mod helper;
 pub mod io_loop;
 pub mod screenshot;
+mod video_playback;
 
 pub const MILLI1: Duration = Duration::from_millis(1);
 pub const SEC30: Duration = Duration::from_secs(30);
@@ -2758,12 +2758,14 @@ impl VideoHandler {
                 } else {
                     if self.fail_counter < usize::MAX {
                         if self.first_frame && self.fail_counter < MAX_DECODE_FAIL_COUNTER {
-                            log::error!("decode first frame failed");
+                            hbb_common::throttled_log!(SEC30, error, "decode first frame failed");
                             self.fail_counter = MAX_DECODE_FAIL_COUNTER;
                         } else {
                             self.fail_counter += 1;
                         }
-                        log::error!(
+                        hbb_common::throttled_log!(
+                            SEC30,
+                            error,
                             "Failed to handle video frame, fail counter: {}",
                             self.fail_counter
                         );
@@ -4026,8 +4028,7 @@ impl LoginConfigHandler {
 
 /// Media data.
 pub enum MediaData {
-    VideoQueue,
-    VideoFrame(Box<VideoFrame>),
+    VideoQueue(u64),
     AudioFrame(Box<AudioFrame>),
     AudioFormat(AudioFormat),
     Reset,
@@ -4041,14 +4042,13 @@ pub type MediaSender = mpsc::Sender<MediaData>;
 /// # Arguments
 ///
 /// * `video_callback` - The callback for video frame. Being called when a video frame is ready.
-pub fn start_video_thread<F, T>(
+fn start_video_thread<F, T>(
     session: Session<T>,
     display: usize,
     video_receiver: mpsc::Receiver<MediaData>,
-    video_queue: Arc<RwLock<ArrayQueue<VideoFrame>>>,
+    video_queue: Arc<video_playback::VideoQueue<VideoFrame>>,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
-    discard_queue: Arc<RwLock<bool>>,
     video_callback: F,
 ) where
     F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) + Send,
@@ -4063,32 +4063,13 @@ pub fn start_video_thread<F, T>(
         sync_cpu_usage();
         get_hwcodec_config();
         let mut video_handler = None;
-        let mut count = 0;
-        let mut duration = std::time::Duration::ZERO;
-        let mut skip_beginning = 0;
+        let mut decode_rate = video_playback::DecodeRate::default();
         loop {
             if let Ok(data) = video_receiver.recv() {
                 match data {
-                    MediaData::VideoFrame(_) | MediaData::VideoQueue => {
-                        let vf = match data {
-                            MediaData::VideoFrame(vf) => {
-                                *discard_queue.write().unwrap() = false;
-                                *vf
-                            }
-                            MediaData::VideoQueue => {
-                                if let Some(vf) = video_queue.read().unwrap().pop() {
-                                    if discard_queue.read().unwrap().clone() {
-                                        continue;
-                                    }
-                                    vf
-                                } else {
-                                    continue;
-                                }
-                            }
-                            _ => {
-                                // unreachable!();
-                                continue;
-                            }
+                    MediaData::VideoQueue(generation) => {
+                        let Some(vf) = video_queue.pop(generation) else {
+                            continue;
                         };
                         let display = vf.display as usize;
                         let start = std::time::Instant::now();
@@ -4106,8 +4087,17 @@ pub fn start_video_thread<F, T>(
                         if let Some(handler) = video_handler.as_mut() {
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
-                            let format_changed = handler.decoder.format() != format;
-                            match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
+                            if handler.decoder.format() != format {
+                                decode_rate.reset(&fps);
+                            }
+                            let result =
+                                handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma);
+                            // A refresh can arrive while decoding. Do not present the old
+                            // screen or request another refresh for a stale decode error.
+                            if !video_queue.is_current(generation) {
+                                continue;
+                            }
+                            match result {
                                 Ok(true) => {
                                     video_callback(
                                         display,
@@ -4122,15 +4112,7 @@ pub fn start_video_thread<F, T>(
                                         *chroma.write().unwrap() = tmp_chroma;
                                     }
 
-                                    // fps calculation
-                                    fps_calculate(
-                                        &mut skip_beginning,
-                                        &fps,
-                                        format_changed,
-                                        start.elapsed(),
-                                        &mut count,
-                                        &mut duration,
-                                    );
+                                    decode_rate.observe(start.elapsed(), &fps);
                                 }
                                 Err(e) => {
                                     // This is a simple workaround.
@@ -4144,7 +4126,12 @@ pub fn start_video_thread<F, T>(
                                     // 3. If the error does not occur. Switch from A to display B. The error occurs.
                                     //
                                     // to-do: fix the error
-                                    log::error!("handle video frame error, {}", e);
+                                    hbb_common::throttled_log!(
+                                        SEC30,
+                                        error,
+                                        "handle video frame error, {}",
+                                        e
+                                    );
                                     session.refresh_video(display as _);
                                 }
                                 _ => {}
@@ -4173,6 +4160,7 @@ pub fn start_video_thread<F, T>(
                         }
                     }
                     MediaData::Reset => {
+                        decode_rate.reset(&fps);
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
                         }
@@ -4222,38 +4210,6 @@ pub fn start_audio_thread() -> MediaSender {
         log::info!("Audio decoder loop exits");
     });
     audio_sender
-}
-
-#[inline]
-fn fps_calculate(
-    skip_beginning: &mut usize,
-    fps: &Arc<RwLock<Option<usize>>>,
-    format_changed: bool,
-    elapsed: std::time::Duration,
-    count: &mut usize,
-    duration: &mut std::time::Duration,
-) {
-    if format_changed {
-        *count = 0;
-        *duration = std::time::Duration::ZERO;
-        *skip_beginning = 0;
-    }
-    // // The first frame will be very slow
-    if *skip_beginning < 3 {
-        *skip_beginning += 1;
-        return;
-    }
-    *duration += elapsed;
-    *count += 1;
-    let ms = duration.as_millis();
-    if *count % 10 == 0 && ms > 0 {
-        *fps.write().unwrap() = Some((*count as usize) * 1000 / (ms as usize));
-    }
-    // Clear to get real-time fps
-    if *count >= 30 {
-        *count = 0;
-        *duration = Duration::ZERO;
-    }
 }
 
 fn get_hwcodec_config() {
