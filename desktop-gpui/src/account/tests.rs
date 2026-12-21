@@ -185,23 +185,33 @@ fn assert_login_label(payload: &Value) {
     assert_eq!(payload["id"], "lumapier-desktop:本机工作站");
     assert_eq!(payload["deviceInfo"]["name"], local_name());
     assert_eq!(payload["deviceInfo"]["os"], local_platform());
-    assert!(uuid::Uuid::try_parse(payload["uuid"].as_str().unwrap()).is_ok());
+    let uuid = uuid::Uuid::try_parse(payload["uuid"].as_str().unwrap()).unwrap();
+    assert_eq!(uuid.get_version_num(), 4);
+    assert_eq!(uuid.get_variant(), uuid::Variant::RFC4122);
+    assert_eq!(payload["uuid"], uuid.to_string());
 }
 
 #[test]
 fn renaming_uses_expected_version_and_changes_no_other_fields() {
     let (api, worker) = mock(vec![
-        (200, json!({"id":"10000001","alias":"客厅","version":6})),
-        (200, json!({"id":"10000001","alias":"","version":7})),
+        (
+            200,
+            json!({"code":0,"id":"1000000001","alias":"客厅","version":6}),
+        ),
+        (
+            200,
+            json!({"code":0,"id":"1000000001","alias":"","version":7}),
+        ),
         (409, json!({"error":"preference_conflict"})),
     ]);
     let LoginStep::SignedIn(session) = login_step(&api, &signed_in()).unwrap() else {
         panic!()
     };
-    let mut d = session.owned_device(&peer(), true).unwrap().unwrap();
+    let mut d = session.owned_device(&device(1)).unwrap();
     assert_eq!(d.alias, "个人电脑");
     assert!(session.set_alias(&d, "bad\ntext").is_err());
     assert!(session.set_alias(&d, &"字".repeat(129)).is_err());
+    assert!(session.set_alias(&d, "隐藏\u{202e}文字").is_err());
     session.set_alias(&d, " 客厅 ").unwrap();
     d.preference_version = Some(6);
     session.set_alias(&d, "").unwrap();
@@ -209,11 +219,11 @@ fn renaming_uses_expected_version_and_changes_no_other_fields() {
     let requests = worker.join().unwrap();
     assert_eq!(
         requests[0].body,
-        json!({"id":"10000001","alias":"客厅","expected_version":5})
+        json!({"id":"1000000001","alias":"客厅","expected_version":5})
     );
     assert_eq!(
         requests[1].body,
-        json!({"id":"10000001","alias":"","expected_version":6})
+        json!({"id":"1000000001","alias":"","expected_version":6})
     );
 }
 
@@ -286,45 +296,50 @@ fn reject_conflicting_session_list_and_unconfirmed_revocation() {
     worker.join().unwrap();
 }
 
-fn peer() -> Value {
+fn device(n: i32) -> Value {
+    let id = format!("100000000{n}");
     json!({
-        "id":"10000001","status":1,"user_name":"Alex","owned":true,"online":false,
-        "row_id":7,"owner_guid":"123","info":{"os":"Windows","device_name":"Desktop"},
-        "preference":{"id":"10000001","version":5,"alias":"个人电脑","favorite":true}
+        "id":id,"status":1,"owned":true,"online":n!=1,
+        "row_id":n,"owner_guid":"123","info":{"os":"Windows","device_name":"Desktop"},
+        "preference":{"id":id,"version":5,"alias":"个人电脑","favorite":true}
     })
 }
 
 #[test]
-fn owned_directory_paginates_and_saves_versioned_preferences_then_logs_out() {
-    let mut other = peer();
-    other["id"] = json!("10000002");
-    other["row_id"] = json!(8);
-    other["online"] = json!(true);
+fn register_then_list_two_windows_and_one_mac_even_with_identical_names() {
+    let mut mac = device(3);
+    mac["info"]["os"] = json!("macOS");
+    mac["preference"]["alias"] = json!("");
     let (api, worker) = mock(vec![
+        (200, json!({"code":0,"id":"1000000002"})),
         (
             200,
-            json!({"scope":"owned","current":1,"data":[peer()],"total":2}),
+            json!({"code":0, "local_id":"1000000002", "data":[device(1),device(2),mac]}),
         ),
         (
             200,
-            json!({"scope":"owned","current":2,"data":[other],"total":2}),
+            json!({"code":0,"id":"1000000001","version":6,"favorite":false}),
         ),
-        (200, json!({"id":"10000001","version":6,"favorite":false})),
         (409, json!({"error":"conflict"})),
         (200, Value::Null),
     ]);
     let LoginStep::SignedIn(session) = login_step(&api, &signed_in()).expect("session") else {
         panic!("missing session")
     };
-    let devices = session.directory().expect("directory");
+    let worker_session = session.clone();
+    assert_eq!(worker_session.register().unwrap(), "1000000002");
+    let (local, devices) = session.directory().expect("directory");
+    assert_eq!(local.id, "1000000002");
+    assert_eq!(local.platform, "Windows");
+    assert_eq!(local.name, devices[0].name);
     assert_eq!(devices.len(), 2);
-    assert_eq!(devices[0].row_id, Some(7));
+    assert_eq!(devices[0].row_id, Some(1));
     assert_eq!(devices[0].name, "个人电脑");
     assert_eq!(devices[0].online, Some(false));
     assert_eq!(devices[0].favorite, Some(true));
     assert_eq!(devices[1].online, Some(true));
-    assert_eq!(devices[1].favorite, None);
     assert_eq!(devices[1].name, "Desktop");
+    assert_eq!(devices[1].platform, "macOS");
     session.set_favorite(&devices[0], false).expect("favorite");
     assert!(session.set_favorite(&devices[0], false).is_err());
     session.logout().expect("logout");
@@ -334,62 +349,100 @@ fn owned_directory_paginates_and_saves_versioned_preferences_then_logs_out() {
             .iter()
             .all(|r| r.headers.contains("authorization: bearer fixture"))
     );
-    assert!(
-        requests[0]
-            .start
-            .contains("/api/peers?scope=owned&status=1&current=1&pageSize=100")
-    );
-    assert!(requests[1].start.contains("current=2"));
+    assert!(requests[0].start.starts_with("POST /api/desktop/register "));
+    assert_eq!(requests[0].body, json!({}));
+    assert!(requests[1].start.starts_with("GET /api/desktop/devices "));
     assert!(
         requests[2]
             .start
-            .starts_with("POST /api/device-preferences ")
+            .starts_with("POST /api/desktop/preference ")
     );
     assert_eq!(
         requests[2].body,
-        json!({"id":"10000001","expected_version":5,"favorite":false})
+        json!({"id":"1000000001","expected_version":5,"favorite":false})
     );
     assert!(requests[4].start.starts_with("POST /api/logout "));
 }
 
 #[test]
-fn legacy_directory_only_displays_exact_owner_without_inferred_online_status() {
+fn reject_invalid_identity_or_preferences() {
     let session = fixture_session();
-    let mut legacy = json!({"id":"10000001","status":1,"user_name":"Alex","row_id":9});
-    let dev = session
-        .owned_device(&legacy, false)
-        .expect("parse")
-        .expect("own");
-    assert_eq!(dev.online, None);
-    assert_eq!(dev.row_id, None);
-    assert_eq!(dev.favorite, None);
-    for user in ["alex", "Alex ", "", "Other"] {
-        legacy["user_name"] = json!(user);
-        assert!(
-            session
-                .owned_device(&legacy, false)
-                .expect("parse")
-                .is_none()
-        );
-    }
-    for key in ["owner_guid", "row_id", "owned"] {
-        let mut invalid = peer();
+    for key in [
+        "owner_guid",
+        "row_id",
+        "owned",
+        "status",
+        "online",
+        "preference",
+    ] {
+        let mut invalid = device(1);
         invalid[key] = Value::Null;
-        assert!(session.owned_device(&invalid, true).is_err());
+        assert!(session.owned_device(&invalid).is_err());
+    }
+    let mut other = device(2);
+    other["preference"]["id"] = json!("1000000001");
+    assert!(session.owned_device(&other).is_err());
+    let mut foreign = device(3);
+    foreign["owner_guid"] = json!("other");
+    assert!(session.owned_device(&foreign).is_err());
+    for id in [
+        "100000001",
+        "10000000001",
+        "0000000001",
+        "123456789a",
+        "１２３４５６７８９０",
+        "1000000001 ",
+    ] {
+        assert!(device_id(&json!({"id":id}), "id").is_err());
     }
 }
 
 #[test]
-fn directory_rejects_partial_results_and_errors_never_echo_the_response() {
+fn no_legacy_directory_or_local_fallback_on_old_server() {
     let (api, worker) = mock(vec![
+        (404, json!({"error":"old"})),
+        (200, json!({"scope":"owned","total":1,"data":[device(1)]})),
+        (200, json!({"code":0,"id":"123"})),
+    ]);
+    let LoginStep::SignedIn(session) = login_step(&api, &signed_in()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(session.register().err().as_deref(), Some(UPGRADE));
+    assert_eq!(session.directory().err().as_deref(), Some(UPGRADE));
+    assert!(session.register().is_err());
+    let requests = worker.join().unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|req| req.start.contains("/api/desktop/"))
+    );
+}
+
+#[test]
+fn directory_rejects_partial_results_and_errors_never_echo_the_response() {
+    let mut duplicate = device(2);
+    duplicate["row_id"] = json!(1);
+    let (api, worker) = mock(vec![
+        (200, json!({"code":0,"id":"1000000001"})),
         (
             200,
-            json!({"scope":"owned","total":2,"data":[peer(),peer()]}),
+            json!({"code":0,"local_id":"1000000001","data":[device(1),device(1)]}),
         ),
-        (200, json!({"scope":"owned","total":1,"data":[]})),
         (
             200,
-            json!({"scope":"owned","current":2,"total":1,"data":[peer()]}),
+            json!({"code":0,"local_id":"1000000001","data":[device(1),duplicate]}),
+        ),
+        (
+            200,
+            json!({"code":0,"local_id":"1000000001","data":[device(2)]}),
+        ),
+        (
+            200,
+            json!({"code":0,"local_id":"1000000002","data":[device(1),device(2)]}),
+        ),
+        (
+            200,
+            json!({"code":0,"total":3,"local_id":"1000000001","data":[device(1)]}),
         ),
         (200, json!({"code":101,"message":"private data"})),
         (401, json!({"error":"private data"})),
@@ -398,27 +451,12 @@ fn directory_rejects_partial_results_and_errors_never_echo_the_response() {
     let LoginStep::SignedIn(session) = login_step(&api, &signed_in()).expect("session") else {
         panic!("missing session")
     };
-    for _ in 0..4 {
+    session.clone().register().unwrap();
+    for _ in 0..6 {
         let reason = session.directory().err().expect("reject");
         assert!(!reason.contains("private data"));
     }
     assert_eq!(session.directory().err().as_deref(), Some(EXPIRED));
     session.logout().expect("already expired");
     worker.join().expect("requests");
-}
-
-#[test]
-fn watch_checks_public_page_without_session_and_never_falls_back() {
-    let marker = r#"<meta name="lumapier-watch" content="1">"#;
-    assert!(supports_watch(&format!("<head>{marker}</head>")));
-    assert!(!supports_watch(&format!("<head></head>{marker}")));
-    assert!(!supports_watch("<head></head>"));
-    let (api, worker) = mock(vec![(200, signed_in()), (200, Value::Null)]);
-    let LoginStep::SignedIn(session) = login_with_api(api, "Alex", "fixture").unwrap() else {
-        panic!("login");
-    };
-    assert!(session.check_watch().is_err());
-    let requests = worker.join().unwrap();
-    assert!(requests[1].start.starts_with("GET /webclient/ "));
-    assert!(!requests[1].headers.contains("authorization"));
 }

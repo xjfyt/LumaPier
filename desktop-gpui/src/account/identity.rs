@@ -102,19 +102,20 @@ fn persistent_id(base: &Path, origin: &str) -> io::Result<Uuid> {
     }
 }
 
-pub(super) fn login_id(origin: &str) -> String {
-    #[cfg(test)]
-    let base: Option<std::path::PathBuf> = None;
-    #[cfg(not(test))]
-    let base = data_home();
-    if let Some(base) = base {
-        match persistent_id(&base, origin) {
-            Ok(id) => return id.to_string(),
-            Err(_) => eprintln!("无法保存本机登录标识，本次登录使用临时标识"),
-        }
-    }
-    // Read-only profiles can sign in. A missing local label grants nothing.
-    Uuid::new_v4().to_string()
+// Changing the UUID on a failed read would create a new remote device on
+// every sign-in. Report storage errors before either password or SSO login.
+#[cfg(not(test))]
+pub(super) fn login_id(origin: &str) -> Result<String, String> {
+    let base = data_home().ok_or("无法定位用户目录，请检查本机配置")?;
+    persistent_id(&base, origin)
+        .map(|id| id.to_string())
+        .map_err(|_| "无法读写本机标识，请检查 LumaPier 配置目录及文件权限".into())
+}
+
+#[cfg(test)]
+pub(super) fn login_id(_origin: &str) -> Result<String, String> {
+    static INSTALL: std::sync::OnceLock<Uuid> = std::sync::OnceLock::new();
+    Ok(INSTALL.get_or_init(Uuid::new_v4).to_string())
 }
 
 #[cfg(test)]

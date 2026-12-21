@@ -8,13 +8,14 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     io::Read,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use url::Url;
 
 mod identity;
 mod login_devices;
+mod socket;
 pub use identity::{local_name, local_platform};
 pub use login_devices::LoginDevice;
 
@@ -27,9 +28,8 @@ const BAD_SITE: &str = "请输入 HTTPS 站点根地址，例如 https://example
 const SSO_TIMEOUT: &str = "网页授权超时，请重新发起";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const SSO_WINDOW: Duration = Duration::from_secs(180);
-const DIRECTORY_TIMEOUT: Duration = Duration::from_secs(45);
+const UPGRADE: &str = "站点未提供桌面设备服务，请升级 LumaPierServer 后重试";
 const MAX_RESPONSE_SIZE: u64 = 2 * 1024 * 1024;
-const PAGE_SIZE: usize = 100;
 const MAX_DEVICES: usize = 10_000;
 
 /// Never normalize arbitrary path components away before validating the site.
@@ -134,6 +134,7 @@ fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
 pub struct Session {
     api: Api,
     token: Arc<str>,
+    local_id: Arc<OnceLock<String>>,
     pub site: String,
     pub username: String,
     pub guid: String,
@@ -168,6 +169,7 @@ fn login_step(api: &Api, result: &Value) -> Result<LoginStep, String> {
         {
             Ok(LoginStep::SignedIn(Session {
                 api: api.clone(),
+                local_id: Arc::default(),
                 token: required(result, "access_token")?.into(),
                 site: api.origin.clone(),
                 username: required(user, "name")?.to_string(),
@@ -191,15 +193,15 @@ fn login_step(api: &Api, result: &Value) -> Result<LoginStep, String> {
     }
 }
 
-fn device_info(api: &Api) -> Value {
-    // A login device is not a peer. Its name and random label are not proof
-    // of ownership and must never be used to select a remote control target.
+fn device_info(api: &Api) -> Result<Value, String> {
+    // The installation UUID supports registration on the authenticated account.
+    // Only the server-issued ID can route a call. Never route by this label.
     let name = local_name();
-    json!({
+    Ok(json!({
         "id": format!("{}{name}", identity::PREFIX),
-        "uuid": identity::login_id(&api.origin),
+        "uuid": identity::login_id(&api.origin)?,
         "deviceInfo": {"type":"client", "name":name, "os":local_platform()}
-    })
+    }))
 }
 
 pub fn login(site: &str, username: &str, password: &str) -> Result<LoginStep, String> {
@@ -211,7 +213,7 @@ pub fn login(site: &str, username: &str, password: &str) -> Result<LoginStep, St
 }
 
 fn login_with_api(api: Api, username: &str, password: &str) -> Result<LoginStep, String> {
-    let mut payload = device_info(&api);
+    let mut payload = device_info(&api)?;
     payload["type"] = json!("account");
     payload["username"] = json!(username);
     payload["password"] = json!(password);
@@ -312,7 +314,7 @@ pub fn begin_sso(site: &str, provider: &str) -> Result<BrowserLogin, String> {
 }
 
 fn begin_sso_with_api(api: Api, provider: &str) -> Result<BrowserLogin, String> {
-    let mut payload = device_info(&api);
+    let mut payload = device_info(&api)?;
     payload["op"] = json!(provider);
     payload["apiDomain"] = json!(api.origin);
     let result = request(api.post("oidc/auth", &payload), "暂时无法发起网页授权")?;
@@ -366,6 +368,7 @@ pub fn fixture_session() -> Session {
         site: api.origin.clone(),
         api,
         token: "test-token".into(),
+        local_id: Arc::default(),
         username: "Alex".into(),
         guid: "123".into(),
     }
@@ -385,120 +388,127 @@ pub fn fixture(id: &str, name: &str, platform: &str, online: Option<bool>) -> De
     }
 }
 
+fn valid_label(text: &str) -> bool {
+    text.chars().count() <= 128
+        && !text.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.len() == 10 && !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn device_id<'a>(data: &'a Value, key: &str) -> Result<&'a str, String> {
+    let id = required(data, key)?;
+    if !valid_id(id) {
+        return Err(BAD_RESPONSE.into());
+    }
+    Ok(id)
+}
+
 impl Session {
-    fn owned_device(&self, row: &Value, scoped: bool) -> Result<Option<Device>, String> {
-        if row["status"] != 1 {
-            return Ok(None);
+    // Keep the registered identity consistent across the UI, periodic refresh
+    // and live transport, including reconnects on a clone of this session.
+    fn confirm_local_id(&self, id: &str) -> Result<(), String> {
+        if self.local_id.get_or_init(|| id.to_owned()) != id {
+            return Err("本机设备 ID 已变化，请重新登录".into());
         }
-        let id = required(row, "id")?;
-        // Old servers ignore scope and can return the entire shared group,
-        // or every account to an administrator. Only match an exact login name
-        // for display. No legacy record can prove a binding for account launch.
-        let row_id = if scoped {
-            if row["owned"] != true || row["owner_guid"].as_str() != Some(&self.guid) {
-                return Err("设备归属已变更，请重新登录并刷新列表".into());
-            }
-            let id = row["row_id"]
-                .as_i64()
-                .and_then(|n| i32::try_from(n).ok())
-                .filter(|n| *n > 0);
-            Some(id.ok_or(BAD_RESPONSE)?)
-        } else {
-            if row["user_name"].as_str() != Some(&self.username)
-                || row["owned"] == false
-                || row
-                    .get("owner_guid")
-                    .is_some_and(|g| g.as_str() != Some(&self.guid))
-            {
-                return Ok(None);
-            }
-            None
-        };
-        let pref = &row["preference"];
-        let has_pref = scoped && pref["id"].as_str() == Some(id);
-        let alias = if has_pref {
-            pref["alias"].as_str()
-        } else {
-            None
-        };
-        let name = [
-            alias,
-            row["note"].as_str(),
-            row["info"]["device_name"].as_str(),
-        ]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .find(|s| !s.is_empty())
-        .unwrap_or(id);
-        let version = pref["version"].as_u64().filter(|_| has_pref);
-        Ok(Some(Device {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            alias: alias.unwrap_or_default().to_owned(),
-            platform: row["info"]["os"].as_str().unwrap_or_default().to_owned(),
-            online: row["online"].as_bool(),
-            row_id,
-            favorite: version.and_then(|_| pref["favorite"].as_bool()),
-            preference_version: version,
-        }))
+        Ok(())
     }
 
-    pub fn directory(&self) -> Result<Vec<Device>, String> {
-        // One total budget for all pages, including legacy group listings.
-        let started = Instant::now();
-        let mut devices = Vec::new();
-        let mut seen = HashSet::new();
-        let mut count = 0;
-        let mut expected = None;
-        for page in 1..=MAX_DEVICES.div_ceil(PAGE_SIZE) {
-            let remaining = DIRECTORY_TIMEOUT.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return Err("同步设备超时，请刷新重试".into());
+    pub fn register(&self) -> Result<String, String> {
+        let result = request(
+            self.api
+                .post("desktop/register", &json!({}))
+                .bearer_auth(self.token.as_ref()),
+            UPGRADE,
+        )?;
+        if result["code"] != 0 {
+            return Err(UPGRADE.into());
+        }
+        let id = device_id(&result, "id")?;
+        self.confirm_local_id(id)?;
+        Ok(id.to_owned())
+    }
+
+    fn owned_device(&self, row: &Value) -> Result<Device, String> {
+        if row["status"] != 1
+            || row["owned"] != true
+            || row["owner_guid"].as_str() != Some(&self.guid)
+        {
+            return Err("设备归属已变更，请重新登录并刷新列表".into());
+        }
+        let id = device_id(row, "id")?;
+        let row_id = row["row_id"]
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or(BAD_RESPONSE)?;
+        let pref = &row["preference"];
+        if pref["id"] != id {
+            return Err(BAD_RESPONSE.into());
+        }
+        let alias = pref["alias"].as_str().ok_or(BAD_RESPONSE)?.trim();
+        let info = &row["info"];
+        let name = if alias.is_empty() {
+            required(info, "device_name")?
+        } else {
+            alias
+        };
+        if !valid_label(name) {
+            return Err(BAD_RESPONSE.into());
+        }
+        Ok(Device {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            alias: alias.to_owned(),
+            platform: required(info, "os")?.to_owned(),
+            online: Some(row["online"].as_bool().ok_or(BAD_RESPONSE)?),
+            row_id: Some(row_id),
+            favorite: Some(pref["favorite"].as_bool().ok_or(BAD_RESPONSE)?),
+            preference_version: Some(pref["version"].as_u64().ok_or(BAD_RESPONSE)?),
+        })
+    }
+
+    pub fn directory(&self) -> Result<(Device, Vec<Device>), String> {
+        let result = request(
+            self.api
+                .get("desktop/devices")
+                .bearer_auth(self.token.as_ref()),
+            UPGRADE,
+        )?;
+        if result["code"] != 0 {
+            return Err(UPGRADE.into());
+        }
+        let local_id = device_id(&result, "local_id")?;
+        let rows = result["data"]
+            .as_array()
+            .filter(|rows| rows.len() <= MAX_DEVICES)
+            .ok_or(BAD_RESPONSE)?;
+        if result.get("scope").is_some_and(|scope| scope != "owned")
+            || result.get("total").is_some_and(|total| total != rows.len())
+        {
+            return Err(BAD_RESPONSE.into());
+        }
+        let mut local = None;
+        let mut devices = Vec::with_capacity(rows.len());
+        let mut ids = HashSet::new();
+        let mut records = HashSet::new();
+        for row in rows {
+            let device = self.owned_device(row)?;
+            if !ids.insert(device.id.clone()) || !records.insert(device.row_id) {
+                return Err("设备编号重复，请刷新后重新选择".into());
             }
-            let req = self
-                .api
-                .get("peers")
-                .timeout(remaining.min(REQUEST_TIMEOUT))
-                .query(&[("scope", "owned"), ("status", "1")])
-                .query(&[("current", page), ("pageSize", PAGE_SIZE)])
-                .bearer_auth(self.token.as_ref());
-            let result = request(req, "无法读取设备列表")?;
-            let total = result["total"].as_u64().ok_or(BAD_RESPONSE)?;
-            if total > MAX_DEVICES as u64 {
-                return Err("设备数量超过一万，请在管理台筛选".into());
-            }
-            let scoped = match result.get("scope") {
-                Some(value) if value == "owned" => true,
-                None => false,
-                _ => return Err(BAD_RESPONSE.into()),
-            };
-            if *expected.get_or_insert((total, scoped)) != (total, scoped)
-                || result.get("current").is_some_and(|n| n != page)
-            {
-                return Err("设备列表在读取时发生变化，请刷新重试".into());
-            }
-            let rows = result["data"].as_array().ok_or(BAD_RESPONSE)?;
-            count += rows.len();
-            if rows.len() > PAGE_SIZE
-                || count > total as usize
-                || (rows.is_empty() && count < total as usize)
-            {
-                return Err(BAD_RESPONSE.into());
-            }
-            for row in rows {
-                if let Some(device) = self.owned_device(row, scoped)? {
-                    if !seen.insert(device.id.clone()) {
-                        return Err("设备编号重复，请刷新后重新选择".into());
-                    }
-                    devices.push(device);
-                }
-            }
-            if count == total as usize {
-                return Ok(devices);
+            if device.id == local_id {
+                local = Some(device);
+            } else {
+                devices.push(device);
             }
         }
-        Err(BAD_RESPONSE.into())
+        let local = local.ok_or(BAD_RESPONSE)?;
+        self.confirm_local_id(local_id)?;
+        Ok((local, devices))
     }
 
     pub fn set_favorite(&self, device: &Device, favorite: bool) -> Result<(), String> {
@@ -506,14 +516,13 @@ impl Session {
     }
 
     pub fn set_alias(&self, device: &Device, alias: &str) -> Result<(), String> {
-        if alias.chars().any(char::is_control) || alias.chars().count() > 128 {
+        if !valid_label(alias) {
             return Err("别名最多 128 个字符，不能包含控制字符".into());
         }
         self.save_preference(device, "alias", json!(alias.trim()))
     }
 
-    // Send just the changed field. Editing an alias must not clear a star,
-    // tags or notes saved on another device.
+    // Preserve changes made by other devices with a versioned partial write.
     fn save_preference(&self, device: &Device, field: &str, value: Value) -> Result<(), String> {
         let version = device
             .preference_version
@@ -521,11 +530,12 @@ impl Session {
         let body = json!({"id":device.id,"expected_version":version,(field):value});
         let result = request(
             self.api
-                .post("device-preferences", &body)
+                .post("desktop/preference", &body)
                 .bearer_auth(self.token.as_ref()),
             "无法更新设备偏好，请刷新设备列表",
         )?;
-        if result["id"] != device.id
+        if result["code"] != 0
+            || result["id"] != device.id
             || result[field] != value
             || version
                 .checked_add(1)
@@ -547,39 +557,5 @@ impl Session {
             Err(reason) => Err(reason),
             _ => Err(BAD_RESPONSE.into()),
         }
-    }
-}
-
-// Old connection pages ignore unknown fragment parameters and could open
-// a normal interactive session. Check the public page before launching.
-fn supports_watch(html: &str) -> bool {
-    html.split_once("</head>").is_some_and(|(head, _)| {
-        head.contains(r#"<meta name="lumapier-watch" content="1">"#)
-            || head.contains(r#"<meta name="lumapier-watch" content="1" />"#)
-    })
-}
-
-impl Session {
-    pub fn check_watch(&self) -> Result<(), String> {
-        let unavailable = "无法确认站点支持观看模式，已取消连接";
-        let response = self
-            .api
-            .client
-            .get(format!("{}/webclient/", self.api.origin))
-            .header("Cache-Control", "no-cache")
-            .send()
-            .map_err(|_| unavailable)?;
-        if response.status() != StatusCode::OK {
-            return Err(unavailable.into());
-        }
-        let mut html = String::new();
-        response
-            .take(64 * 1024)
-            .read_to_string(&mut html)
-            .map_err(|_| unavailable)?;
-        if !supports_watch(&html) {
-            return Err("当前站点不支持观看模式，请先升级服务端".into());
-        }
-        Ok(())
     }
 }
