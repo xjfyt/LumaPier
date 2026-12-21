@@ -100,6 +100,7 @@ use windows_service::{
 use winreg::{enums::*, RegKey};
 
 mod acl;
+pub(crate) mod identity;
 pub(crate) mod installer_files;
 mod installer_handoff;
 mod installer_shell;
@@ -108,6 +109,7 @@ mod verified_update;
 mod msi_registry;
 pub(crate) use acl::current_process_user_sid_string;
 pub use acl::set_path_permission;
+use identity::{get_subkey, HKLM_PREFIX};
 use installer_handoff::{run_cmds, InstallCommands};
 use installer_shell::{
     escape_nested_cmd_ampersands, shortcut_bytes, staged_shortcut_commands,
@@ -131,7 +133,6 @@ const REG_NAME_WINDOWS_INSTALLER: &str = "WindowsInstaller";
 const MSI_WINDOWS_INSTALLER_VALUE: u32 = 1;
 const MSI_EXIT_SUCCESS_REBOOT_INITIATED: u32 = 1641;
 const MSI_EXIT_SUCCESS_REBOOT_REQUIRED: u32 = 3010;
-const HKLM_PREFIX: &str = "HKEY_LOCAL_MACHINE\\";
 
 pub fn get_focused_display(displays: Vec<DisplayInfo>) -> Option<usize> {
     unsafe {
@@ -1332,39 +1333,10 @@ pub fn lock_screen() {
     }
 }
 
-const IS1: &str = "{54E86BC2-6C85-41F3-A9EB-1A94AC9B1F93}_is1";
-
-fn get_subkey(name: &str, wow: bool) -> String {
-    let tmp = format!(
-        "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{}",
-        name
-    );
-    if wow {
-        tmp.replace("Microsoft", "Wow6432Node\\Microsoft")
-    } else {
-        tmp
-    }
-}
-
 fn get_valid_subkey() -> String {
-    let app_name = crate::get_app_name();
-    let subkey = format!("{HKLM_PREFIX}Software\\{app_name}\\InstallState\\{app_name}");
-    if !get_reg_of(&subkey, "InstallLocation").is_empty() {
-        return subkey;
-    }
-    let subkey = get_subkey(IS1, false);
-    if !get_reg_of(&subkey, "InstallLocation").is_empty() {
-        return subkey;
-    }
-    let subkey = get_subkey(IS1, true);
-    if !get_reg_of(&subkey, "InstallLocation").is_empty() {
-        return subkey;
-    }
-    let subkey = get_subkey(&app_name, true);
-    if !get_reg_of(&subkey, "InstallLocation").is_empty() {
-        return subkey;
-    }
-    return get_subkey(&app_name, false);
+    identity::install_subkey(&crate::get_app_name(), |key| {
+        !get_reg_of(key, "InstallLocation").is_empty()
+    })
 }
 
 // Return install options other than InstallLocation.
@@ -2072,8 +2044,8 @@ fn get_public_base_dir() -> PathBuf {
 #[inline]
 pub fn get_custom_client_staging_dir() -> PathBuf {
     get_public_base_dir()
-        .join("RustDesk")
-        .join("RustDeskCustomClientStaging")
+        .join(identity::DEFAULT_NAME)
+        .join("CustomClientStaging")
 }
 
 /// Removes the custom client staging directory.
@@ -2082,7 +2054,7 @@ pub fn get_custom_client_staging_dir() -> PathBuf {
 ///
 /// Rationale
 /// - The staging directory only contains a small `custom.txt`, leaving it is harmless.
-/// - Deleting directories under a public location (e.g., C:\\ProgramData\\RustDesk) is
+/// - Deleting directories under a public location (e.g., C:\\ProgramData\\LumaPier) is
 ///   susceptible to TOCTOU attacks if an unprivileged user can replace the path with a
 ///   symlink/junction between checks and deletion.
 ///
@@ -2172,21 +2144,20 @@ pub fn prepare_custom_client_update() -> ResultType<bool> {
                 local_custom_file_path
             );
 
-            // No need to check symlink before copying.
-            // `load_custom_client()` will fail if the file is not valid.
             fs::copy(&custom_txt_path, &local_custom_file_path)?;
             log::info!("Staged custom client file copied to current directory.");
 
-            // Load custom client
-            let is_custom_file_exists =
-                local_custom_file_path.exists() && local_custom_file_path.is_file();
-            crate::load_custom_client();
+            // A branded executable already counts as a custom client, even if the
+            // staged file is invalid. Check the result for this specific file.
+            let loaded = fs::read_to_string(&local_custom_file_path)
+                .map(|data| crate::common::apply_custom_client(data.trim()))
+                .unwrap_or(false);
 
             // Remove the copied custom.txt file
             allow_err!(fs::remove_file(&local_custom_file_path));
 
             // Check if loaded successfully
-            if is_custom_file_exists && !crate::common::is_custom_client() {
+            if !loaded {
                 // The custom.txt file existed, but its contents are invalid.
                 log::error!("Failed to load custom client from custom.txt.");
                 drop(clear_staging_on_exit);
@@ -4060,7 +4031,7 @@ pub fn handle_service_control() -> Option<std::process::ExitCode> {
         std::process::ExitCode::SUCCESS
     } else {
         eprintln!(
-            "RustDesk service control failed: {}",
+            "LumaPier service control failed: {}",
             std::io::Error::from_raw_os_error(error as i32)
         );
         std::process::ExitCode::FAILURE
@@ -4240,7 +4211,7 @@ pub fn message_box(text: &str) {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<u16>>();
-    let caption = "RustDesk Output"
+    let caption = format!("{} Output", crate::get_app_name())
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<u16>>();

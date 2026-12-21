@@ -2523,6 +2523,10 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 }
 
 pub fn load_custom_client() {
+    // Set the Windows identity before the first config, registry or IPC lookup.
+    #[cfg(windows)]
+    crate::platform::windows::identity::apply_default_name(&mut config::APP_NAME.write().unwrap());
+
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());
@@ -2621,28 +2625,36 @@ pub fn get_dst_align_rgba() -> usize {
 }
 
 pub fn read_custom_client(config: &str) {
+    apply_custom_client(config);
+}
+
+// Return whether this signed profile supplied a custom product name. The
+// executable's own branding cannot establish that a staged profile is valid.
+pub(crate) fn apply_custom_client(config: &str) -> bool {
     let Ok(data) = decode64(config) else {
         log::error!("Failed to decode custom client config");
-        return;
+        return false;
     };
     const KEY: &str = "5Qbwsde3unUcJBtrx9ZkvUmwFNoExHzpryHuPUdqlWM=";
     let Some(pk) = get_rs_pk(KEY) else {
         log::error!("Failed to parse public key of custom client");
-        return;
+        return false;
     };
     let Ok(data) = sign::verify(&data, &pk) else {
         log::error!("Failed to dec custom client config");
-        return;
+        return false;
     };
     let Ok(mut data) =
         serde_json::from_slice::<std::collections::HashMap<String, serde_json::Value>>(&data)
     else {
         log::error!("Failed to parse custom client config");
-        return;
+        return false;
     };
 
+    let mut has_custom_name = false;
     if let Some(app_name) = data.remove("app-name") {
         if let Some(app_name) = app_name.as_str() {
+            has_custom_name = !app_name.is_empty() && app_name != "RustDesk";
             *config::APP_NAME.write().unwrap() = app_name.to_owned();
         }
     }
@@ -2691,6 +2703,7 @@ pub fn read_custom_client(config: &str) {
                 .insert(k, v.to_owned());
         };
     }
+    has_custom_name
 }
 
 #[inline]
