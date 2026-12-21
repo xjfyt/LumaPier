@@ -144,7 +144,8 @@
 | [安装 EXE](../../res/setup/setup.cpp)、[中文 MSI](../../res/msi/Package/Language/Package.zh-cn.wxl) 和 [Windows 验收](../../.github/scripts/verify_windows.ps1) | x64 和 ARM64 分别核对中文向导、默认目录、开始菜单、服务及唯一的卸载项。便携 ZIP 和安装版的主程序应一致。保留并核对已有 RustDesk 数据和服务 |
 | [主窗口](../../flutter/lib/desktop/widgets/main_window.dart)、[设备首页](../../flutter/lib/desktop/widgets/lumapier_device_workspace.dart) 和[设置](../../flutter/lib/desktop/widgets/settings_surface.dart) | 复核无设备时能直接开始协助，已有设备时按权限展示最近、收藏、分组与地址簿中的设备。切换设置后返回，确认编辑内容、键盘焦点和选中项。覆盖窄窗、深色和减少动画设置 |
 | [设备详情](../../flutter/lib/desktop/widgets/lumapier_device_detail.dart) 与[快速启动](../../flutter/lib/desktop/widgets/quick_start_panel.dart) | 核对在线状态、复制 ID、进入桌面、文件传输、观看、终端和端口映射。按设备增删快捷操作后重启，核对保存结果。设备不支持或管理员禁用的功能应遵守原有约束 |
-| 观看模式 | 本次连接只观看，复核重连、切屏和工具栏操作后仍不能发送控制输入。切换模式前先断开同设备的当前桌面连接。后续普通连接应保留原来的偏好 |
+| [观看模式](../../flutter/lib/desktop/widgets/viewer_surface.dart) | 本次连接只观看。测试拖拽平移、滚轮缩放、适应窗口、全屏和断开，复核重连、切屏后仍不能发送控制输入。切换模式前先断开同设备的当前桌面连接。后续普通连接应保留原来的偏好 |
+| [会话质量](../../flutter/lib/desktop/widgets/session_quality_strip.dart) | 打开质量监测后，时长从首次收到速率样本开始计算。核对当前传输方式、延迟和各屏幕的帧率。缺少样本的指标不应显示虚构的零值 |
 | [登录选项](../../flutter/lib/models/user_model.dart) 和[授权对话框](../../flutter/lib/common/widgets/login.dart) | 从 `/api/login-options` 读取 `common-oidc/` 与旧版 `oidc/`。核对单点登录、浏览器授权、手动复制链接、取消后更换身份源、拒绝和超时后重试。另查旧服务返回空管理员标志和错误码时的提示 |
 | [固定密码](../../flutter/lib/common/permanent_password.dart) | 核对去掉首尾空白后 6 个字符拒绝，7 个字符允许，不要求包含大写字母。覆盖中文与补充平面字符。账户密码、一次性密码和已有连接密码不随之重设 |
 | [接入配置](../10-developer-api/01-client.md) | 分别检查带预设的全新目录、已有配置、无预设构建以及手动更换站点后的再次启动。公用构建仅允许公开的站点参数 |

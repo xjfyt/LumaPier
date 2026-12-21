@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../lib/desktop/widgets/viewer_surface.dart';
+import 'package:flutter_hbb/desktop/widgets/viewer_surface.dart';
 
 void main() {
   testWidgets('Viewer pans locally and never delivers input to the desktop',
