@@ -271,6 +271,9 @@ winapi = { version = "0.3", features = [ "winnt", "pdh", "synchapi" ] }
 cc = "1.0"
 hbb_common = { path = "libs/hbb_common" }
 os-version = "0.2"
+serde = "1.0"
+serde_derive = "1.0"
+url = "2.3"
 
 [dev-dependencies]
 hound = "3.5"

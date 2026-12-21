@@ -1,3 +1,6 @@
+#[path = "src/public_profile/format.rs"]
+mod public_profile;
+
 #[cfg(windows)]
 fn build_windows() {
     let file = "src/platform/windows.cc";
@@ -91,6 +94,13 @@ fn install_android_deps() {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=LUMAPIER_PUBLIC_PROFILE");
+    println!("cargo:rerun-if-changed=src/public_profile/format.rs");
+    if let Some(profile) = std::env::var_os("LUMAPIER_PUBLIC_PROFILE") {
+        if !profile.is_empty() && profile.to_str().and_then(public_profile::parse).is_none() {
+            panic!("Invalid LUMAPIER_PUBLIC_PROFILE: expected only host, relay, HTTPS api and a public key");
+        }
+    }
     hbb_common::gen_version();
     install_android_deps();
     #[cfg(all(windows, feature = "inline"))]

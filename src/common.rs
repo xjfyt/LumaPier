@@ -2534,6 +2534,8 @@ pub fn load_custom_client() {
     }
     let Some(path) = std::env::current_exe().map_or(None, |x| x.parent().map(|x| x.to_path_buf()))
     else {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        crate::public_profile::seed();
         return;
     };
     #[cfg(target_os = "macos")]
@@ -2545,6 +2547,8 @@ pub fn load_custom_client() {
             return;
         };
         read_custom_client(&data.trim());
+    } else if matches!(path.try_exists(), Ok(false)) {
+        crate::public_profile::seed();
     }
 }
 

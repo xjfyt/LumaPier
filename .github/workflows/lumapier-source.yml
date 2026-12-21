@@ -35,6 +35,7 @@ permissions:
   contents: read
 
 env:
+  LUMAPIER_PUBLIC_PROFILE: ${{ vars.LUMAPIER_PUBLIC_PROFILE }}
   VERSION: "1.5.5"
   RUST_VERSION: "1.75"
   MAC_RUST_VERSION: "1.81"
@@ -540,6 +541,7 @@ jobs:
             ls -l "${PWD}"
             ls -l /opt/artifacts/vcpkg/installed
           dockerRunArgs: |
+            --env LUMAPIER_PUBLIC_PROFILE
             --volume "${PWD}:/workspace"
             --volume "/opt/artifacts:/opt/artifacts"
           shell: /bin/bash
