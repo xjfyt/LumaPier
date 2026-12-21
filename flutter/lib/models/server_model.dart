@@ -51,6 +51,12 @@ class ServerModel with ChangeNotifier {
   final List<Client> _clients = [];
 
   Timer? cmHiddenTimer;
+  Timer? _pollTimer;
+  bool _polling = false;
+  bool _pollFailed = false;
+  bool _stopped = false;
+  Future<void>? _passwordRefresh;
+  bool _passwordRefreshPending = false;
 
   final _wakelockKey = UniqueKey();
 
@@ -149,51 +155,92 @@ class ServerModel with ChangeNotifier {
     }
     */
 
-    timerCallback() async {
-      final connectionStatus =
-          jsonDecode(await bind.mainGetConnectStatus()) as Map<String, dynamic>;
+    // Initial keyboard status is off on iOS; Android syncs it from InputService natively.
+    if (isIOS) {
+      bind.mainSetOption(key: kOptionEnableKeyboard, value: 'N');
+    }
+  }
+
+  // Called only by initGlobalFFI. Outgoing sessions also construct a
+  // ServerModel, even for file transfers and terminals with a null session ID.
+  void startPolling() {
+    if (isTest || _stopped || _pollTimer != null) return;
+    if (isDesktop && !isMainDesktopWindow) return;
+    _pollTimer = Timer.periodic(
+        const Duration(milliseconds: 500), (_) => unawaited(_poll()));
+    unawaited(_poll(initial: true));
+  }
+
+  void stopPolling() {
+    _stopped = true;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    cmHiddenTimer?.cancel();
+    cmHiddenTimer = null;
+  }
+
+  @override
+  void dispose() {
+    stopPolling();
+    _serverId.dispose();
+    _serverPasswd.dispose();
+    controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _poll({bool initial = false}) async {
+    if (_polling || _stopped) return;
+    _polling = true;
+    try {
+      if (initial && !await bind.optionSynced()) return;
+      if (_stopped) return;
+      final raw = await bind.mainGetConnectStatus();
+      if (_stopped) return;
+      final connectionStatus = jsonDecode(raw);
+      if (connectionStatus is! Map<String, dynamic> ||
+          connectionStatus['status_num'] is! int) {
+        throw const FormatException('Invalid connection status');
+      }
       final statusNum = connectionStatus['status_num'] as int;
       if (statusNum != _connectStatus) {
         _connectStatus = statusNum;
         notifyListeners();
       }
 
+      if (_stopped) return;
       if (desktopType == DesktopType.cm) {
         final res = await bind.cmCheckClientsLength(length: _clients.length);
+        if (_stopped) return;
         if (res != null) {
           debugPrint("clients not match!");
-          updateClientState(res);
+          await updateClientState(res);
         } else {
           if (_clients.isEmpty) {
-            hideCmWindow();
-            if (_zeroClientLengthCounter++ == 12) {
+            await hideCmWindow();
+            if (!_stopped &&
+                _clients.isEmpty &&
+                _zeroClientLengthCounter++ == 12) {
               // 6 second
-              windowManager.close();
+              await windowManager.close();
             }
           } else {
             _zeroClientLengthCounter = 0;
-            if (!hideCm) showCmWindow();
+            if (!hideCm) await showCmWindow();
           }
         }
       }
 
-      updatePasswordModel();
-    }
-
-    if (!isTest) {
-      Future.delayed(Duration.zero, () async {
-        if (await bind.optionSynced()) {
-          await timerCallback();
-        }
-      });
-      Timer.periodic(Duration(milliseconds: 500), (timer) async {
-        await timerCallback();
-      });
-    }
-
-    // Initial keyboard status is off on iOS; Android syncs it from InputService natively.
-    if (isIOS) {
-      bind.mainSetOption(key: kOptionEnableKeyboard, value: 'N');
+      if (!_stopped && _passwordRefresh == null) await updatePasswordModel();
+      _pollFailed = false;
+    } on Exception catch (e) {
+      // A transient bridge error should neither kill polling nor log the
+      // native response (which can contain private data) on every tick.
+      if (!_stopped && !_pollFailed) {
+        debugPrint('Server poll failed (${e.runtimeType}), retrying');
+        _pollFailed = true;
+      }
+    } finally {
+      _polling = false;
     }
   }
 
@@ -224,9 +271,33 @@ class ServerModel with ChangeNotifier {
     notifyListeners();
   }
 
-  updatePasswordModel() async {
+  // A settings edit during a slow poll needs one fresh read after it,
+  // rather than a second concurrent read that may complete out of order.
+  Future<void> updatePasswordModel() {
+    if (_stopped) return Future.value();
+    final current = _passwordRefresh;
+    if (current != null) {
+      _passwordRefreshPending = true;
+      return current;
+    }
+    return _passwordRefresh = _refreshPassword();
+  }
+
+  Future<void> _refreshPassword() async {
+    try {
+      do {
+        _passwordRefreshPending = false;
+        await _readPassword();
+      } while (!_stopped && _passwordRefreshPending);
+    } finally {
+      _passwordRefresh = null;
+    }
+  }
+
+  Future<void> _readPassword() async {
     var update = false;
     final temporaryPassword = await bind.mainGetTemporaryPassword();
+    if (_stopped) return;
     final verificationMethod =
         await bind.mainGetOption(key: kOptionVerificationMethod);
     final temporaryPasswordLength =
@@ -242,11 +313,12 @@ class ServerModel with ChangeNotifier {
       hideCm = false;
     }
     */
+    final stopped = await mainGetBoolOption(kOptionStopService);
+    if (_stopped) return;
     if (_approveMode != approveMode) {
       _approveMode = approveMode;
       update = true;
     }
-    var stopped = await mainGetBoolOption(kOptionStopService);
     final oldPwdText = _serverPasswd.text;
     if (stopped ||
         verificationMethod == kUsePermanentPassword ||
@@ -267,7 +339,8 @@ class ServerModel with ChangeNotifier {
     }
     if (_temporaryPasswordLength != temporaryPasswordLength) {
       if (_temporaryPasswordLength.isNotEmpty) {
-        bind.mainUpdateTemporaryPassword();
+        await bind.mainUpdateTemporaryPassword();
+        if (_stopped) return;
       }
       _temporaryPasswordLength = temporaryPasswordLength;
       update = true;
@@ -496,8 +569,9 @@ class ServerModel with ChangeNotifier {
 
   // force
   updateClientState([String? json]) async {
-    if (isTest) return;
-    var res = await bind.cmGetClientsState();
+    if (isTest || _stopped) return;
+    final res = json ?? await bind.cmGetClientsState();
+    if (_stopped) return;
     List<dynamic> clientsJson;
     try {
       clientsJson = jsonDecode(res);
@@ -521,10 +595,11 @@ class ServerModel with ChangeNotifier {
     }
     if (desktopType == DesktopType.cm) {
       if (_clients.isEmpty) {
-        hideCmWindow();
+        await hideCmWindow();
       } else if (!hideCm) {
-        showCmWindow();
+        await showCmWindow();
       }
+      if (_stopped) return;
     }
     if (_clients.length != oldClientLenght) {
       notifyListeners();
@@ -586,10 +661,11 @@ class ServerModel with ChangeNotifier {
         onTap: () {},
         page: desktop.buildConnectionCard(client)));
     Future.delayed(Duration.zero, () async {
-      if (!hideCm) windowOnTop(null);
+      if (!_stopped && !hideCm) windowOnTop(null);
     });
     // Only do the hidden task when on Desktop.
     if (client.authorized && isDesktop) {
+      cmHiddenTimer?.cancel();
       cmHiddenTimer = Timer(const Duration(seconds: 3), () {
         if (!hideCm) windowManager.minimize();
         cmHiddenTimer = null;

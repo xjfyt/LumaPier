@@ -4486,6 +4486,9 @@ class FFI {
   /// Close the remote session.
   Future<void> close({bool closeSession = true}) async {
     closed = true;
+    // Mobile reuses the global FFI after each outgoing session. Its local
+    // server must keep responding to incoming connections between sessions.
+    if (isDesktop) serverModel.stopPolling();
     if (isWeb) {
       platformFFI.clearVideoFrameCallback();
     }
