@@ -101,6 +101,7 @@ mod audio_playback_recovery;
 #[cfg(all(test, not(target_os = "linux")))]
 #[path = "client/tests/audio_state_tests.rs"]
 mod audio_state_tests;
+mod classic_race;
 mod connection_route;
 pub mod file_trait;
 pub mod helper;
@@ -350,24 +351,6 @@ static UDP_UAT_ERR_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 static UNEXPECTED_ICE_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 static PENDING_ICE_FULL_LOG: LogThrottle = LogThrottle::new(ICE_LOG_INTERVAL);
 
-fn request_allows_tcp_punch(webrtc_sdp_offer: &str) -> bool {
-    // WebRTC trickle ICE retains the rendezvous socket as its signaling bridge. Only a request
-    // without an offer may close that socket and reuse its local address for TCP punching.
-    webrtc_sdp_offer.is_empty()
-}
-
-/// TCP punch is a user option like the other direct transports, but it is also the backstop:
-/// with every direct transport switched off there would be nothing left to punch with, so it
-/// runs regardless. Only the switches decide that — a transport that is enabled but fails to
-/// materialize (no public v6 address, offerer setup error) leaves this alone, because the
-/// relay fallback already covers a round that ends up with no usable direct transport.
-fn tcp_punch_allowed() -> bool {
-    crate::get_tcp_punch_enabled()
-        || !(crate::get_udp_punch_enabled()
-            || crate::get_ipv6_punch_enabled()
-            || crate::get_webrtc_enabled())
-}
-
 impl Client {
     const CLIENT_CLIPBOARD_NAME: &'static str = "client-clipboard";
 
@@ -397,7 +380,7 @@ impl Client {
         if let Some(count) = ROUTE_LOG.due() {
             let force_relay = interface.is_force_relay();
             let (transport, route) = match &result {
-                Ok(((stream, direct, _, _, typ), _, via_connect)) => {
+                Ok(((stream, direct, _, _, typ), _, source)) => {
                     let transport = match stream {
                         Stream::WebSocket(_) => "WebSocket",
                         Stream::Tcp(_) if !*direct => "TCP",
@@ -405,7 +388,7 @@ impl Client {
                     };
                     (
                         transport,
-                        connection_route::classify(typ, *direct, *via_connect, force_relay),
+                        connection_route::classify(typ, *direct, *source, force_relay),
                     )
                 }
                 Err(_) => ("none", "failed"),
@@ -433,8 +416,8 @@ impl Client {
                 }
             }
             Ok(x) => {
-                // Set x.2 to true only in the connect() function to indicate that direct_failures needs to be updated; everywhere else it should be set to false.
-                if x.2 {
+                // Only the winning punch attempt updates the direct failure history.
+                if matches!(x.2, connection_route::Source::Punch { .. }) {
                     let direct_failures = interface.get_lch().read().unwrap().direct_failures;
                     let direct = x.0 .1;
                     if !interface.is_force_relay() && (direct_failures == 0) != direct {
@@ -464,7 +447,7 @@ impl Client {
             &'static str,
         ),
         (i32, String),
-        bool,
+        connection_route::Source,
     )> {
         if config::is_incoming_only() && !is_switch_sides_back(conn_type, &interface).await {
             bail!("Incoming only mode");
@@ -481,7 +464,7 @@ impl Client {
                     "TCP",
                 ),
                 (0, "".to_owned()),
-                false,
+                connection_route::Source::Manual,
             ));
         }
         // Allow connect to {domain}:{port}
@@ -495,7 +478,7 @@ impl Client {
                     "TCP",
                 ),
                 (0, "".to_owned()),
-                false,
+                connection_route::Source::Manual,
             ));
         }
 
@@ -592,7 +575,7 @@ impl Client {
         // relay.
         if interface.is_force_relay()
             || (udp.0.is_none() && !has_webrtc_offerer)
-            || !tcp_punch_allowed()
+            || !crate::get_tcp_punch_enabled()
         {
             return fut.await;
         }
@@ -626,10 +609,7 @@ impl Client {
             .await;
         }
         let connect_futures = vec![preferred_fut, fallback_fut];
-        match select_ok(connect_futures).await {
-            Ok(conn) => Ok((conn.0 .0, conn.0 .1, conn.0 .2)),
-            Err(e) => Err(e),
-        }
+        classic_race::prefer_direct(connect_futures, |result| result.0 .1).await
     }
 
     fn is_expected_webrtc_ice_candidate(ice: &IceCandidate, session_key: &str) -> bool {
@@ -849,7 +829,7 @@ impl Client {
             &'static str,
         ),
         (i32, String),
-        bool,
+        connection_route::Source,
     )> {
         // Wrap the offerer so any early return below (?/bail) or cancellation of this future by
         // the outer select_ok closes its pc instead of leaking it in SESSIONS. Disarmed via
@@ -885,11 +865,6 @@ impl Client {
         let mut is_local = false;
         let mut feedback = 0;
         use hbb_common::protobuf::Enum;
-        let nat_type = if interface.is_force_relay() {
-            NatType::SYMMETRIC
-        } else {
-            NatType::from_i32(my_nat_type).unwrap_or(NatType::UNKNOWN_NAT)
-        };
 
         let switch_code = interface.get_switch_code();
         let legacy_secure = !key.is_empty() && (!token.is_empty() || !switch_code.is_empty());
@@ -962,7 +937,11 @@ impl Client {
             .and_then(|g| g.stream())
             .map(|stream| stream.local_endpoint().to_owned())
             .unwrap_or_default();
-        let allow_tcp_punch = tcp_punch_allowed() && request_allows_tcp_punch(&webrtc_sdp_offer);
+        let allow_tcp_punch = connection_route::allow_tcp(
+            crate::get_tcp_punch_enabled(),
+            interface.is_force_relay(),
+            !webrtc_sdp_offer.is_empty(),
+        );
         // Every direct transport this round carries, not one of them: a round can carry several
         // at once (a NAT port and an offer and a v6 address), and since the TCP punch became a
         // switch it can carry none — a single name had to misreport both. `relay` is not a punch,
@@ -980,6 +959,14 @@ impl Client {
         if !webrtc_sdp_offer.is_empty() {
             transports.push("WebRTC");
         }
+        // Respect all-off settings and ask for relay immediately if no usable
+        // direct transport survived setup. Do not implicitly re-enable TCP.
+        let force_relay = interface.is_force_relay() || transports.is_empty();
+        let nat_type = if force_relay {
+            NatType::SYMMETRIC
+        } else {
+            NatType::from_i32(my_nat_type).unwrap_or(NatType::UNKNOWN_NAT)
+        };
         let punch_type = if transports.is_empty() {
             "Relay".to_owned()
         } else {
@@ -993,7 +980,7 @@ impl Client {
             conn_type: conn_type.into(),
             version: crate::VERSION.to_owned(),
             udp_port: udp_nat_port as _,
-            force_relay: interface.is_force_relay(),
+            force_relay,
             socket_addr_v6: ipv6.1.unwrap_or_default(),
             switch_code,
             // The offer's envelope itself declares its ICE policy (`ice_policy: "all"` under
@@ -1219,8 +1206,8 @@ impl Client {
                                 .await
                             }
                         } else {
-                            // Run all connection attempts concurrently, take the first success.
-                            select_ok(connect_futures).await.map(|r| r.0)
+                            // A direct IPv6 attempt may still be racing the ready relay.
+                            classic_race::prefer_direct(connect_futures, |result| result.3).await
                         };
                         if let Some(stop) = webrtc_bridge_stop {
                             let _ = stop.send(());
@@ -1296,7 +1283,7 @@ impl Client {
                         return Ok((
                             (conn, direct, pk, kcp, typ),
                             (feedback, rendezvous_server),
-                            false,
+                            connection_route::Source::RelayResponse,
                         ));
                     }
                     Some(rendezvous_message::Union::IceCandidate(ice)) => {
@@ -1424,7 +1411,7 @@ impl Client {
             )
             .await?,
             (feedback, rendezvous_server),
-            true,
+            connection_route::Source::Punch { intranet: is_local },
         ))
     }
 
@@ -1500,7 +1487,9 @@ impl Client {
         // always direct; WebRTC is direct only when ICE nominated a non-TURN pair.
         let mut direct_futures = Vec::new();
         if allow_tcp_punch {
-            let fut = connect_tcp_local(peer, Some(local_addr), connect_timeout);
+            let fut = classic_race::dial_tcp(is_local, local_addr, connect_timeout, |bind, ms| {
+                connect_tcp_local(peer, bind, ms)
+            });
             direct_futures.push(
                 async move {
                     let conn = fut.await?;
