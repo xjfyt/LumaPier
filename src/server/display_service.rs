@@ -17,6 +17,19 @@ pub const NAME: &'static str = "display";
 #[cfg(windows)]
 const DUMMY_DISPLAY_SIDE_MAX_SIZE: usize = 1024;
 
+#[cfg(windows)]
+mod windows_topology;
+#[cfg(windows)]
+pub(super) use windows_topology::{available_primary, is_available};
+
+#[cfg(windows)]
+static DISPLAY_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(windows)]
+pub(super) fn display_generation() -> u64 {
+    DISPLAY_GENERATION.load(Ordering::Acquire)
+}
+
 struct ChangedResolution {
     original: (i32, i32),
     changed: (i32, i32),
@@ -509,13 +522,27 @@ impl SyncDisplaysInfo {
             return;
         }
 
+        #[cfg(windows)]
+        let topology_changed = windows_topology::layout_changed(&self.displays, displays);
         self.displays = displays.to_vec();
+        #[cfg(windows)]
+        if topology_changed {
+            // A detach followed by a reattach at the very same coordinates
+            // still invalidates the original desktop duplication handle.
+            DISPLAY_GENERATION.fetch_add(1, Ordering::Release);
+        }
         if !TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed) {
             self.is_synced = false;
         }
     }
 
     fn get_update_sync_displays(&mut self) -> Option<Vec<DisplayInfo>> {
+        // Capturers must see the gap, but sending it to older viewers closes
+        // their session. Publish the next usable snapshot, even if identical.
+        #[cfg(windows)]
+        if self.displays.is_empty() {
+            return None;
+        }
         if self.is_synced {
             return None;
         }
@@ -557,10 +584,8 @@ pub(super) fn check_display_changed(
     }
 
     let lock = SYNC_DISPLAYS.lock().unwrap();
-    // If plugging out a monitor && lock.displays.get(idx) is None.
-    //  1. The client version < 1.2.4. The client side has to reconnect.
-    //  2. The client version > 1.2.4, The client side can handle the case because sync peer info message will be sent.
-    // But it is acceptable to for the user to reconnect manually, because the monitor is unplugged.
+    // A removed index has no geometry. Send the new layout via PeerInfo,
+    // leaving display selection to the connection and viewer.
     let d = lock.displays.get(idx)?;
     if ndisplay != lock.displays.len() {
         return Some(d.clone());
@@ -652,6 +677,7 @@ fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
     msg_out
 }
 
+#[cfg(not(windows))]
 fn check_get_displays_changed_msg() -> Option<Message> {
     #[cfg(target_os = "linux")]
     {
@@ -695,6 +721,9 @@ pub fn check_displays_changed() -> ResultType<()> {
             return Ok(());
         }
     }
+    #[cfg(windows)]
+    check_update_displays(&Display::all()?);
+    #[cfg(not(windows))]
     check_update_displays(&try_get_displays()?);
     Ok(())
 }
@@ -705,6 +734,8 @@ fn get_displays_msg() -> Option<Message> {
 }
 
 fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
+    #[cfg(windows)]
+    let mut recovery = windows_topology::Recovery::default();
     while sp.ok() {
         sp.snapshot(|sps| {
             if !TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed) {
@@ -719,7 +750,11 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
         #[cfg(windows)]
         crate::privacy_mode::check_privacy_mode();
 
-        if let Some(msg_out) = check_get_displays_changed_msg() {
+        #[cfg(windows)]
+        let updated = recovery.poll(&sp);
+        #[cfg(not(windows))]
+        let updated = check_get_displays_changed_msg();
+        if let Some(msg_out) = updated {
             sp.send(msg_out);
             log::info!("Displays changed");
         }

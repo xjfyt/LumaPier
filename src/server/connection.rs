@@ -77,6 +77,8 @@ pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 
 #[cfg(target_os = "linux")]
 mod linux_terminal;
+#[cfg(any(windows, test))]
+mod monitor_subscriptions;
 mod trusted_devices;
 
 const FAILURE_IDX_ID_WHITELIST: usize = 2;
@@ -1193,6 +1195,8 @@ impl Connection<'_> {
                             }
                         }
                         Some(message::Union::PeerInfo(_pi)) => {
+                            #[cfg(windows)]
+                            conn.reconcile_monitor_subscriptions(&_pi.displays);
                             conn.refresh_video_display(None);
                             #[cfg(target_os = "macos")]
                             conn.retina.set_displays(&_pi.displays);
@@ -4781,6 +4785,67 @@ impl Connection<'_> {
         ((failure, time), res)
     }
 
+    // The display service publishes topology changes on the control channel.
+    // Older peers may never send a new CaptureDisplays after a monitor vanishes.
+    #[cfg(windows)]
+    fn reconcile_monitor_subscriptions(&mut self, displays: &[DisplayInfo]) {
+        if !self.authorized || !self.services_subed || !self.is_remote() {
+            return;
+        }
+        let Some(server) = self.server.upgrade() else {
+            return;
+        };
+        let mut lock = server.write().unwrap();
+        let id = self.inner.id();
+        let source = VideoSource::Monitor;
+        let subscribed = lock.services.iter().filter_map(|(name, service)| {
+            let index = name
+                .strip_prefix(source.service_name_prefix())?
+                .parse()
+                .ok()?;
+            service.is_subed(id).then_some(index)
+        });
+        let Some(plan) = monitor_subscriptions::reconcile(
+            self.display_idx,
+            subscribed,
+            display_service::available_primary(displays),
+            |index| {
+                displays
+                    .get(index)
+                    .is_some_and(display_service::is_available)
+            },
+        ) else {
+            return;
+        };
+        // A queued announcement may already have been superseded by a replug.
+        if display_service::get_sync_displays().as_slice() != displays {
+            return;
+        }
+        if plan.subscribe {
+            lock.try_add_monitor_service(plan.selected);
+            let name = video_service::get_service_name(source, plan.selected);
+            lock.subscribe(&name, self.inner.clone(), true);
+        }
+        for index in plan.removed {
+            let name = video_service::get_service_name(source, index);
+            lock.subscribe(&name, self.inner.clone(), false);
+        }
+        self.update_multi_ui_session(&mut lock);
+        drop(lock);
+        if plan.subscribe || self.display_idx != plan.selected {
+            self.display_idx = plan.selected;
+            // Queue on the video channel, after any old frames. The current
+            // PeerInfo will be forwarded before the next video dequeue.
+            if let Some(change) = video_service::make_display_changed_msg(
+                self.display_idx,
+                displays.get(self.display_idx).cloned(),
+                source,
+            ) {
+                self.inner.send(Arc::new(change));
+            }
+        }
+    }
+
     fn refresh_video_display(&self, display: Option<usize>) {
         video_service::refresh();
         self.server.upgrade().map(|s| {
@@ -4825,11 +4890,21 @@ impl Connection<'_> {
         }
     }
 
-    fn video_source_count(video_source: VideoSource) -> usize {
+    fn video_sources(video_source: VideoSource) -> Vec<DisplayInfo> {
         match video_source {
-            VideoSource::Monitor => display_service::get_sync_displays().len(),
-            VideoSource::Camera => camera::Cameras::get_sync_cameras().len(),
+            VideoSource::Monitor => display_service::get_sync_displays(),
+            VideoSource::Camera => camera::Cameras::get_sync_cameras(),
         }
+    }
+
+    fn valid_video_source(_source: VideoSource, info: Option<&DisplayInfo>) -> bool {
+        // Windows can still enumerate a detached output. A late capture request
+        // for it must not displace the working subscription we just recovered.
+        #[cfg(windows)]
+        if _source.is_monitor() {
+            return info.is_some_and(display_service::is_available);
+        }
+        info.is_some()
     }
 
     fn video_source(&self) -> VideoSource {
@@ -4841,14 +4916,14 @@ impl Connection<'_> {
     }
 
     fn switch_display_to(&mut self, display_idx: usize, server: Arc<RwLock<Server>>) -> bool {
-        let source_count = Self::video_source_count(self.video_source());
-        if display_idx >= source_count {
+        let sources = Self::video_sources(self.video_source());
+        if !Self::valid_video_source(self.video_source(), sources.get(display_idx)) {
             // Do not remap an explicit switch: its resolution belongs to the requested source.
-            log::warn!(
+            log::trace!(
                 "Ignore switch to invalid {:?} index {}, available source count: {}",
                 self.video_source(),
                 display_idx,
-                source_count
+                sources.len()
             );
             return false;
         }
@@ -4897,31 +4972,20 @@ impl Connection<'_> {
 
     async fn capture_displays(&mut self, add: &[usize], sub: &[usize], set: &[usize]) {
         let video_source = self.video_source();
-        let source_count = Self::video_source_count(video_source);
+        let sources = Self::video_sources(video_source);
+        let valid = |index: &usize| Self::valid_video_source(video_source, sources.get(*index));
         // Only add/set can create services; sub only narrows existing subscriptions.
-        let valid_add = add
-            .iter()
-            .copied()
-            .filter(|display| *display < source_count)
-            .collect::<Vec<_>>();
-        let valid_sub = sub
-            .iter()
-            .copied()
-            .filter(|display| *display < source_count)
-            .collect::<Vec<_>>();
-        let valid_set = set
-            .iter()
-            .copied()
-            .filter(|display| *display < source_count)
-            .collect::<Vec<_>>();
+        let valid_add = add.iter().copied().filter(valid).collect::<Vec<_>>();
+        let valid_sub = sub.iter().copied().filter(valid).collect::<Vec<_>>();
+        let valid_set = set.iter().copied().filter(valid).collect::<Vec<_>>();
         let invalid_count =
             add.len() + sub.len() + set.len() - valid_add.len() - valid_sub.len() - valid_set.len();
         if invalid_count != 0 {
-            log::warn!(
+            log::trace!(
                 "Ignore {} invalid {:?} indices, available source count: {}",
                 invalid_count,
                 video_source,
-                source_count
+                sources.len()
             );
         }
         // Passing an invalid sub request as an empty exclude list would unsubscribe all services.
@@ -4953,15 +5017,18 @@ impl Connection<'_> {
             } else {
                 lock.capture_displays(self.inner.clone(), video_source, &valid_set, true, true);
             }
-            self.multi_ui_session = lock.get_subbed_displays_count(self.inner.id()) > 1;
-            if self.follow_remote_window {
-                lock.subscribe(
-                    NAME_WINDOW_FOCUS,
-                    self.inner.clone(),
-                    !self.multi_ui_session,
-                );
-            }
-            drop(lock);
+            self.update_multi_ui_session(&mut lock);
+        }
+    }
+
+    fn update_multi_ui_session(&mut self, server: &mut Server) {
+        self.multi_ui_session = server.get_subbed_displays_count(self.inner.id()) > 1;
+        if self.follow_remote_window {
+            server.subscribe(
+                NAME_WINDOW_FOCUS,
+                self.inner.clone(),
+                !self.multi_ui_session,
+            );
         }
     }
 

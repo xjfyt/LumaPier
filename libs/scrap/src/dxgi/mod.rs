@@ -811,8 +811,7 @@ impl Displays {
         let mut all = Vec::new();
         let mut i: DWORD = 0;
         loop {
-            #[allow(invalid_value)]
-            let mut d: DISPLAY_DEVICEW = unsafe { std::mem::MaybeUninit::uninit().assume_init() };
+            let mut d: DISPLAY_DEVICEW = unsafe { mem::zeroed() };
             d.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as _;
             let ok = unsafe { EnumDisplayDevicesW(std::ptr::null(), i, &mut d as _, 0) };
             if ok == FALSE {
@@ -832,8 +831,7 @@ impl Displays {
                 gdi: true,
             };
             disp.desc.DeviceName = d.DeviceName;
-            #[allow(invalid_value)]
-            let mut m: DEVMODEW = unsafe { std::mem::MaybeUninit::uninit().assume_init() };
+            let mut m: DEVMODEW = unsafe { mem::zeroed() };
             m.dmSize = std::mem::size_of::<DEVMODEW>() as _;
             m.dmDriverExtra = 0;
             let ok = unsafe {
@@ -844,7 +842,9 @@ impl Displays {
                     0,
                 )
             };
-            if ok == FALSE {
+            // A newly detached output can remain active for this enumeration.
+            // Apply the same nonzero-size rule as the DXGI path.
+            if ok == FALSE || m.dmPelsWidth == 0 || m.dmPelsHeight == 0 {
                 continue;
             }
             disp.desc.DesktopCoordinates.left = unsafe { m.u1.s2().dmPosition.x };
@@ -891,12 +891,12 @@ impl Displays {
 
         // We get the display's details.
 
-        let desc = unsafe {
-            #[allow(invalid_value)]
-            let mut desc = mem::MaybeUninit::uninit().assume_init();
-            (*output.0).GetDesc(&mut desc);
-            desc
-        };
+        let mut desc: DXGI_OUTPUT_DESC = unsafe { mem::zeroed() };
+        if unsafe { (*output.0).GetDesc(&mut desc) } < 0 {
+            // The output disappeared after EnumOutputs. The caller filters
+            // detached outputs, so leave this slot detached and keep iterating.
+            desc.AttachedToDesktop = 0;
+        }
 
         // We cast it up to the version needed for desktop duplication.
 

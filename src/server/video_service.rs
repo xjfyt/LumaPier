@@ -62,30 +62,47 @@ mod static_refresh;
 use frame_receipts::VideoFrameController;
 pub use frame_receipts::{notify_video_frame_fetched, notify_video_frame_fetched_by_conn_id};
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const DXGI_RECOVERY_LIMIT: usize = 3;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const DXGI_RECOVERY_WINDOW: Duration = Duration::from_secs(10);
 #[cfg(windows)]
 const DXGI_RECOVERY_FRAME_GRACE: Duration = Duration::from_secs(2);
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 struct DxgiRecoveryState {
+    generation: Option<u64>,
     attempts: usize,
     window_started: Option<Instant>,
     restart_pending: bool,
     fallback_pending: bool,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl DxgiRecoveryState {
     fn new() -> Self {
         Self {
+            generation: None,
             attempts: 0,
             window_started: None,
             restart_pending: false,
             fallback_pending: false,
         }
+    }
+
+    // A replacement output must not inherit an exhausted DXGI budget or a pending GDI
+    // fallback from its predecessor, even if Windows reuses the same display index.
+    fn begin_generation(&mut self, generation: u64) -> bool {
+        if self.generation == Some(generation) {
+            return false;
+        }
+        let resumed = self.generation.is_some();
+        *self = Self {
+            generation: Some(generation),
+            restart_pending: resumed,
+            ..Self::new()
+        };
+        resumed
     }
 
     fn next_attempt(&mut self) -> Option<usize> {
@@ -354,6 +371,10 @@ fn get_capturer_monitor(
     }
 
     let (origin, width, height) = (display.origin(), display.width(), display.height());
+    #[cfg(windows)]
+    if !display.is_online() || width == 0 || height == 0 {
+        bail!("Monitor detached during capture setup");
+    }
     let name = display.name();
     log::debug!(
         "#displays={}, current={}, origin: {:?}, width={}, height={}, cpus={}/{}, name:{}",
@@ -466,6 +487,32 @@ fn get_capturer(
 }
 
 fn run(vs: VideoService) -> ResultType<()> {
+    // The display service polls independently. Park only this capture thread while its
+    // output is absent, without creating encoders or claiming an active QoS display.
+    #[cfg(windows)]
+    let capture_generation = if vs.source.is_monitor() {
+        loop {
+            if !vs.sp.ok() {
+                return Ok(());
+            }
+            let generation = display_service::display_generation();
+            if display_service::get_display_info(vs.idx)
+                .as_ref()
+                .is_some_and(display_service::is_available)
+            {
+                break Some(generation);
+            }
+            if crate::platform::windows::desktop_changed()
+                && !crate::portable_service::client::running()
+            {
+                // The service runner changes the thread's desktop after an error.
+                bail!("Desktop changed");
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    } else {
+        None
+    };
     let mut _raii = Raii::new(vs.sp.name());
     // Wayland only support one video capturer for now. It is ok to call ensure_inited() here.
     //
@@ -501,6 +548,29 @@ fn run(vs: VideoService) -> ResultType<()> {
     let dxgi_recovery_state = vs.dxgi_recovery_state.clone();
     let sp = vs.sp;
     let mut c = get_capturer(vs.source, display_idx, last_portable_service_running)?;
+    #[cfg(windows)]
+    let capture_changed = || {
+        capture_generation
+            .is_some_and(|generation| generation != display_service::display_generation())
+    };
+    #[cfg(windows)]
+    if let Some(generation) = capture_generation {
+        if capture_changed() {
+            return Ok(());
+        }
+        let resumed = dxgi_recovery_state
+            .lock()
+            .unwrap()
+            .begin_generation(generation);
+        if resumed {
+            if let Some(display) = display_service::get_display_info(display_idx) {
+                if capture_changed() || !display_service::is_available(&display) {
+                    return Ok(());
+                }
+                broadcast_monitor_switch(&sp, display_idx, display)?;
+            }
+        }
+    }
     #[cfg(windows)]
     // ACCESS_LOST marks the next successful capturer creation as a recovery. This timestamp is
     // consumed once and temporarily holds off the normal WouldBlock-to-GDI fallback, giving the
@@ -617,6 +687,13 @@ fn run(vs: VideoService) -> ResultType<()> {
     let (mut second_instant, mut send_counter) = (Instant::now(), 0);
 
     while sp.ok() {
+        // A static desktop can return WouldBlock indefinitely. Only a real change
+        // invalidates its capturer. A normal return releases DXGI without triggering
+        // the generic service error backoff, including across a brief unplug/replug.
+        #[cfg(windows)]
+        if capture_changed() {
+            return Ok(());
+        }
         #[cfg(windows)]
         check_uac_switch(c.privacy_mode_id, c._capturer_privacy_mode_id)?;
         check_qos(
@@ -844,6 +921,10 @@ fn run(vs: VideoService) -> ResultType<()> {
                 }
 
                 #[cfg(windows)]
+                if capture_changed() {
+                    return Ok(());
+                }
+                #[cfg(windows)]
                 if !c.is_gdi() {
                     if err.kind() == ConnectionReset {
                         if let Some(attempt) = recovery_attempt {
@@ -858,7 +939,10 @@ fn run(vs: VideoService) -> ResultType<()> {
                         );
                         dxgi_recovery_state.lock().unwrap().take_fallback_pending();
                     }
-                    c.set_gdi();
+                    if !c.set_gdi() {
+                        // Continuing with the failed backend here spins without frame pacing.
+                        return Err(err.into());
+                    }
                     log::info!("dxgi error, fall back to gdi: {:?}", err);
                     continue;
                 }
@@ -872,13 +956,23 @@ fn run(vs: VideoService) -> ResultType<()> {
             }
         }
 
-        frame_controller.wait_for_frame(|| {
+        let receipt = frame_controller.wait_for_frame(|| {
+            // Don't wait up to the full receipt timeout for a frame from the old output.
+            #[cfg(windows)]
+            if capture_changed() {
+                bail!("SWITCH");
+            }
             if vs.source.is_monitor() {
                 check_privacy_mode_changed(&sp, display_idx, &c)
             } else {
                 Ok(())
             }
-        })?;
+        });
+        #[cfg(windows)]
+        if receipt.is_err() && capture_changed() {
+            return Ok(());
+        }
+        receipt?;
 
         let elapsed = now.elapsed();
         // may need to enable frame(timeout)
@@ -1251,18 +1345,27 @@ fn try_broadcast_display_changed(
         (cap.origin.0, cap.origin.1, cap.width, cap.height),
     ) {
         log::info!("Display {} changed", display);
-        if let Some(msg_out) =
-            make_display_changed_msg(display_idx, Some(display), VideoSource::Monitor)
-        {
-            let msg_out = Arc::new(msg_out);
-            sp.send_shared(msg_out.clone());
-            // switch display may occur before the first video frame, add snapshot to send to new subscribers
-            sp.snapshot(move |sps| {
-                sps.send_shared(msg_out.clone());
-                Ok(())
-            })?;
-            bail!("SWITCH");
-        }
+        broadcast_monitor_switch(sp, display_idx, display)?;
+        bail!("SWITCH");
+    }
+    Ok(())
+}
+
+fn broadcast_monitor_switch(
+    sp: &GenericService,
+    display_idx: usize,
+    display: DisplayInfo,
+) -> ResultType<()> {
+    if let Some(message) =
+        make_display_changed_msg(display_idx, Some(display), VideoSource::Monitor)
+    {
+        let message = Arc::new(message);
+        sp.send_shared(message.clone());
+        // A switch can occur before the first video frame reaches new subscribers.
+        sp.snapshot(move |sps| {
+            sps.send_shared(message.clone());
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -1281,6 +1384,10 @@ pub fn make_display_changed_msg(
                 .clone(),
         },
     };
+    #[cfg(windows)]
+    if source.is_monitor() && !display_service::is_available(&display) {
+        return None;
+    }
     let mut misc = Misc::new();
     misc.set_switch_display(SwitchDisplay {
         display: display_idx as _,
@@ -1431,11 +1538,49 @@ fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, da
 
 #[cfg(test)]
 mod tests {
-    use super::{notify_video_frame_fetched, refresh_allowed, VideoFrameController};
+    use super::{
+        notify_video_frame_fetched, refresh_allowed, DxgiRecoveryState, VideoFrameController,
+        DXGI_RECOVERY_LIMIT,
+    };
     use std::{
         collections::HashSet,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn reattached_monitor_gets_a_fresh_capture_budget_once() {
+        let mut recovery = DxgiRecoveryState::new();
+        assert!(!recovery.begin_generation(8));
+        assert!(!recovery.take_restart_pending());
+        for attempt in 1..=DXGI_RECOVERY_LIMIT {
+            assert_eq!(recovery.next_attempt(), Some(attempt));
+            assert!(!recovery.begin_generation(8));
+            assert!(recovery.take_restart_pending());
+        }
+        assert_eq!(recovery.next_attempt(), None);
+        // The missing generation had no usable display. Even a return at the
+        // same resolution now requires a new first frame, not an old GDI fallback.
+        assert!(recovery.begin_generation(10));
+        assert!(recovery.take_restart_pending());
+        assert!(!recovery.take_fallback_pending());
+        assert!(!recovery.begin_generation(10));
+        assert!(!recovery.take_restart_pending());
+        assert_eq!(recovery.next_attempt(), Some(1));
+    }
+
+    #[test]
+    fn same_monitor_retries_still_fall_back_to_gdi() {
+        let mut recovery = DxgiRecoveryState::new();
+        recovery.begin_generation(4);
+        for _ in 0..DXGI_RECOVERY_LIMIT {
+            assert!(recovery.next_attempt().is_some());
+            recovery.take_restart_pending();
+        }
+        assert!(recovery.next_attempt().is_none());
+        assert!(!recovery.begin_generation(4));
+        assert!(recovery.take_fallback_pending());
+        assert!(!recovery.take_fallback_pending());
+    }
 
     #[tokio::test]
     async fn frame_poll_drains_ready_notifications_without_starting_a_runtime() {
