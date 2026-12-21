@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/app_identity.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -14,6 +15,7 @@ import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/page_body.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
+import 'package:flutter_hbb/desktop/widgets/settings_surface.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/printer_model.dart';
@@ -28,28 +30,15 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 
-const double _kTabWidth = 200;
-const double _kTabHeight = 42;
-const double _kCardFixedWidth = 540;
 const double _kCardLeftMargin = 15;
 const double _kContentHMargin = 15;
 const double _kContentHSubMargin = _kContentHMargin + 33;
 const double _kCheckBoxLeftMargin = 10;
 const double _kRadioLeftMargin = 10;
 const double _kListViewBottomMargin = 15;
-const double _kTitleFontSize = 20;
 const double _kContentFontSize = 15;
-const Color _accentColor = MyTheme.accent;
 const String _kSettingPageControllerTag = 'settingPageController';
 const String _kSettingPageTabKeyTag = 'settingPageTabKey';
-
-class _TabInfo {
-  late final SettingsTabKey key;
-  late final String label;
-  late final IconData unselected;
-  late final IconData selected;
-  _TabInfo(this.key, this.label, this.unselected, this.selected);
-}
 
 enum SettingsTabKey {
   general,
@@ -114,10 +103,7 @@ class DesktopSettingPage extends StatefulWidget {
 }
 
 class _DesktopSettingPageState extends State<DesktopSettingPage>
-    with
-        TickerProviderStateMixin,
-        AutomaticKeepAliveClientMixin,
-        WidgetsBindingObserver {
+    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   late PageController controller;
   late Rx<SettingsTabKey> selectedTab;
 
@@ -139,7 +125,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     Get.put<PageController>(controller, tag: _kSettingPageControllerTag);
     controller.addListener(() {
       if (controller.page != null) {
-        int page = controller.page!.toInt();
+        int page = controller.page!.round();
         if (page < DesktopSettingPage.tabKeys.length) {
           selectedTab.value = DesktopSettingPage.tabKeys[page];
         }
@@ -183,41 +169,30 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     super.dispose();
   }
 
-  List<_TabInfo> _settingTabs() {
-    final List<_TabInfo> settingTabs = <_TabInfo>[];
-    for (final tab in DesktopSettingPage.tabKeys) {
-      switch (tab) {
-        case SettingsTabKey.general:
-          settingTabs.add(_TabInfo(
-              tab, 'General', Icons.settings_outlined, Icons.settings));
-          break;
-        case SettingsTabKey.safety:
-          settingTabs.add(_TabInfo(tab, 'Security',
-              Icons.enhanced_encryption_outlined, Icons.enhanced_encryption));
-          break;
-        case SettingsTabKey.network:
-          settingTabs
-              .add(_TabInfo(tab, 'Network', Icons.link_outlined, Icons.link));
-          break;
-        case SettingsTabKey.display:
-          settingTabs.add(_TabInfo(tab, 'Display',
-              Icons.desktop_windows_outlined, Icons.desktop_windows));
-          break;
-        case SettingsTabKey.account:
-          settingTabs.add(
-              _TabInfo(tab, 'Account', Icons.person_outline, Icons.person));
-          break;
-        case SettingsTabKey.printer:
-          settingTabs
-              .add(_TabInfo(tab, 'Printer', Icons.print_outlined, Icons.print));
-          break;
-        case SettingsTabKey.about:
-          settingTabs
-              .add(_TabInfo(tab, 'About', Icons.info_outline, Icons.info));
-          break;
-      }
+  SettingsDestination _destination(SettingsTabKey key) {
+    switch (key) {
+      case SettingsTabKey.general:
+        return SettingsDestination(
+            translate('General'), Icons.tune_outlined, Icons.tune_rounded);
+      case SettingsTabKey.safety:
+        return SettingsDestination(
+            translate('Security'), Icons.shield_outlined, Icons.shield_rounded);
+      case SettingsTabKey.network:
+        return SettingsDestination(
+            translate('Network'), Icons.hub_outlined, Icons.hub_rounded);
+      case SettingsTabKey.display:
+        return SettingsDestination(translate('Display'),
+            Icons.desktop_windows_outlined, Icons.desktop_windows_rounded);
+      case SettingsTabKey.account:
+        return SettingsDestination(translate('Account'),
+            Icons.person_outline_rounded, Icons.person_rounded);
+      case SettingsTabKey.printer:
+        return SettingsDestination(
+            translate('Printer'), Icons.print_outlined, Icons.print_rounded);
+      case SettingsTabKey.about:
+        return SettingsDestination(
+            translate('About'), Icons.info_outline, Icons.info_rounded);
     }
-    return settingTabs;
   }
 
   List<Widget> _children() {
@@ -250,7 +225,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     return children;
   }
 
-  Widget _buildBlock({required List<Widget> children}) {
+  Widget _buildBlock({required Widget child}) {
     // check both mouseMoveTime and videoConnCount
     return Obx(() {
       final videoConnBlock =
@@ -261,7 +236,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           mask: false,
           use: canBeBlocked,
           child: preventMouseKeyBuilder(
-            child: Row(children: children),
+            child: child,
             block: videoConnBlock,
           ),
         ),
@@ -276,121 +251,25 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final keys = DesktopSettingPage.tabKeys;
+    final destinations = keys.map(_destination).toList();
+    final pages = PageView(
+      controller: controller,
+      physics: const NeverScrollableScrollPhysics(),
+      children: _children(),
+    );
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
       body: _buildBlock(
-        children: <Widget>[
-          SizedBox(
-            width: _kTabWidth,
-            child: Column(
-              children: [
-                _header(context),
-                Flexible(child: _listView(tabs: _settingTabs())),
-              ],
-            ),
-          ),
-          const VerticalDivider(width: 1),
-          Expanded(
-            child: Container(
-              color: Theme.of(context).scaffoldBackgroundColor,
-              child: PageView(
-                controller: controller,
-                physics: NeverScrollableScrollPhysics(),
-                children: _children(),
-              ),
-            ),
-          )
-        ],
+        child: Obx(() => SettingsSurface(
+              title: translate('Settings'),
+              destinations: destinations,
+              selectedIndex: keys.indexOf(selectedTab.value),
+              onSelected: controller.jumpToPage,
+              onBack: isWeb ? () => Navigator.maybePop(context) : null,
+              child: pages,
+            )),
       ),
     );
-  }
-
-  Widget _header(BuildContext context) {
-    final settingsText = Text(
-      translate('Settings'),
-      textAlign: TextAlign.left,
-      style: const TextStyle(
-        color: _accentColor,
-        fontSize: _kTitleFontSize,
-        fontWeight: FontWeight.w400,
-      ),
-    );
-    return Row(
-      children: [
-        if (isWeb)
-          IconButton(
-            onPressed: () {
-              if (Navigator.canPop(context)) {
-                Navigator.pop(context);
-              }
-            },
-            icon: Icon(Icons.arrow_back),
-          ).marginOnly(left: 5),
-        if (isWeb)
-          SizedBox(
-            height: 62,
-            child: Align(
-              alignment: Alignment.center,
-              child: settingsText,
-            ),
-          ).marginOnly(left: 20),
-        if (!isWeb)
-          SizedBox(
-            height: 62,
-            child: settingsText,
-          ).marginOnly(left: 20, top: 10),
-        const Spacer(),
-      ],
-    );
-  }
-
-  Widget _listView({required List<_TabInfo> tabs}) {
-    final scrollController = ScrollController();
-    return ListView(
-      controller: scrollController,
-      children: tabs.map((tab) => _listItem(tab: tab)).toList(),
-    );
-  }
-
-  Widget _listItem({required _TabInfo tab}) {
-    return Obx(() {
-      bool selected = tab.key == selectedTab.value;
-      return SizedBox(
-        width: _kTabWidth,
-        height: _kTabHeight,
-        child: InkWell(
-          onTap: () {
-            if (selectedTab.value != tab.key) {
-              int index = DesktopSettingPage.tabKeys.indexOf(tab.key);
-              if (index == -1) {
-                return;
-              }
-              controller.jumpToPage(index);
-            }
-            selectedTab.value = tab.key;
-          },
-          child: Row(children: [
-            Container(
-              width: 4,
-              height: _kTabHeight * 0.7,
-              color: selected ? _accentColor : null,
-            ),
-            Icon(
-              selected ? tab.selected : tab.unselected,
-              color: selected ? _accentColor : null,
-              size: 20,
-            ).marginOnly(left: 13, right: 10),
-            Text(
-              translate(tab.label),
-              style: TextStyle(
-                  color: selected ? _accentColor : null,
-                  fontWeight: FontWeight.w400,
-                  fontSize: _kContentFontSize),
-            ),
-          ]),
-        ),
-      );
-    });
   }
 }
 
@@ -411,9 +290,8 @@ class _GeneralState extends State<_General> {
 
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
     return ListView(
-      controller: scrollController,
+      primary: false,
       children: [
         if (!isWeb) service(),
         theme(),
@@ -468,28 +346,38 @@ class _GeneralState extends State<_General> {
 
   Widget theme() {
     final current = MyTheme.getThemeModePreference().toShortString();
-    onChanged(String value) async {
-      await MyTheme.changeDarkMode(MyTheme.themeModeFromString(value));
-      setState(() {});
+    final fixed = isOptionFixed(kCommConfKeyTheme);
+    Widget choice(String value, String label, IconData icon) {
+      final selected = value == current;
+      final accent = settingsAccent(context);
+      return ChoiceChip(
+        avatar: Icon(icon, size: 17, color: selected ? accent : null),
+        label: Text(translate(label)),
+        labelStyle: TextStyle(color: selected ? accent : null),
+        showCheckmark: false,
+        selected: selected,
+        selectedColor: accent.withOpacity(.12),
+        onSelected: fixed
+            ? null
+            : (checked) async {
+                if (!checked) return;
+                await MyTheme.changeDarkMode(
+                    MyTheme.themeModeFromString(value));
+                if (mounted) setState(() {});
+              },
+      );
     }
 
-    final isOptFixed = isOptionFixed(kCommConfKeyTheme);
     return _Card(title: 'Theme', children: [
-      _Radio<String>(context,
-          value: 'light',
-          groupValue: current,
-          label: 'Light',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio<String>(context,
-          value: 'dark',
-          groupValue: current,
-          label: 'Dark',
-          onChanged: isOptFixed ? null : onChanged),
-      _Radio<String>(context,
-          value: 'system',
-          groupValue: current,
-          label: 'Follow System',
-          onChanged: isOptFixed ? null : onChanged),
+      Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          choice('light', 'Light', Icons.light_mode_outlined),
+          choice('dark', 'Dark', Icons.dark_mode_outlined),
+          choice('system', 'Follow System', Icons.brightness_auto_outlined),
+        ],
+      ).marginOnly(left: _kContentHMargin),
     ]);
   }
 
@@ -506,17 +394,43 @@ class _GeneralState extends State<_General> {
         return const Offstage();
       }
 
+      final stopped = serviceStop.value;
       return _Card(title: 'Service', children: [
-        _Button(serviceStop.value ? 'Start' : 'Stop', () {
-          () async {
-            serviceBtnEnabled.value = false;
-            await start_service(serviceStop.value);
-            // enable the button after 1 second
-            Future.delayed(const Duration(seconds: 1), () {
-              serviceBtnEnabled.value = true;
-            });
-          }();
-        }, enabled: serviceBtnEnabled.value)
+        Row(
+          children: [
+            AnimatedContainer(
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 180),
+              width: 9,
+              height: 9,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: stopped ? Colors.grey : const Color(0xFF13B77A),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(translate(
+                  stopped ? 'Service is not running' : 'Service is running')),
+            ),
+            const SizedBox(width: 12),
+            ElevatedButton(
+              onPressed: serviceBtnEnabled.value
+                  ? () async {
+                      serviceBtnEnabled.value = false;
+                      try {
+                        await start_service(stopped);
+                      } finally {
+                        await Future.delayed(const Duration(seconds: 1));
+                        serviceBtnEnabled.value = true;
+                      }
+                    }
+                  : null,
+              child: Text(translate(stopped ? 'Start' : 'Stop')),
+            ),
+          ],
+        ).marginOnly(left: _kContentHMargin),
       ]);
     });
   }
@@ -525,7 +439,10 @@ class _GeneralState extends State<_General> {
     final incomingOnly = bind.isIncomingOnly();
     final outgoingOnly = bind.isOutgoingOnly();
     final showAutoUpdate = (isWindows && bind.mainIsInstalled()) ||
-    (isMacOS && bind.mainIsInstalled() && bind.mainIsInstalledDaemon(prompt: false) && !bind.isCustomClient());
+        (isMacOS &&
+            bind.mainIsInstalled() &&
+            bind.mainIsInstalledDaemon(prompt: false) &&
+            !bind.isCustomClient());
     final children = <Widget>[
       if (!isWeb && isWindows && !incomingOnly)
         _OptionCheckBox(
@@ -963,7 +880,7 @@ class _GeneralState extends State<_General> {
             child: _SubLabeledWidget(
               context,
               'Relay fallback delay in seconds',
-              Row(children: [
+              Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
                 SizedBox(
                   width: 95,
                   child: TextField(
@@ -1029,18 +946,16 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
   bool locked = bind.mainIsInstalled();
-  final scrollController = ScrollController();
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
     return SingleChildScrollView(
-        controller: scrollController,
+        primary: false,
         child: Column(
           children: [
             _lock(locked, 'Unlock Security Settings', () {
-              locked = false;
-              setState(() => {});
+              if (mounted) setState(() => locked = false);
             }),
             preventMouseKeyBuilder(
               block: locked,
@@ -1153,15 +1068,16 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
               child: _OptionCheckBox(context, "Enable trusted devices",
                   kOptionEnableTrustedDevices,
                   optSetter: (key, value) async {
-                try {
-                  await mainSetBoolOption(key, value);
-                } catch (error) {
-                  showToast(error.toString());
-                }
-              },
-                  enabled: !locked, update: (v) {
-                setState(() {});
-              }),
+                    try {
+                      await mainSetBoolOption(key, value);
+                    } catch (error) {
+                      showToast(error.toString());
+                    }
+                  },
+                  enabled: !locked,
+                  update: (v) {
+                    setState(() {});
+                  }),
             ),
           ),
           if (mainGetBoolOptionSync(kOptionEnableTrustedDevices))
@@ -1366,6 +1282,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           List<Widget> lengthRadios = ['6', '8', '10']
               .map((value) => GestureDetector(
                     child: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Radio(
                             value: value,
@@ -1438,14 +1355,8 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
             ).marginOnly(left: _kContentHMargin),
             if (usePassword) radios[0],
             if (usePassword)
-              _SubLabeledWidget(
-                  context,
-                  'One-time password length',
-                  Row(
-                    children: [
-                      ...lengthRadios,
-                    ],
-                  ),
+              _SubLabeledWidget(context, 'One-time password length',
+                  Wrap(children: lengthRadios),
                   enabled: tmpEnabled && !locked),
             if (usePassword) numericOneTimePassword,
             if (usePassword) radios[1],
@@ -1528,7 +1439,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
             child: _SubLabeledWidget(
               context,
               'Port',
-              Row(children: [
+              Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
                 SizedBox(
                   width: 95,
                   child: TextField(
@@ -1731,7 +1642,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           child: _SubLabeledWidget(
             context,
             'Timeout in minutes',
-            Row(children: [
+            Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
               SizedBox(
                 width: 95,
                 child: TextField(
@@ -1818,15 +1729,12 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
   bool get wantKeepAlive => true;
   bool locked = !isWeb && bind.mainIsInstalled();
 
-  final scrollController = ScrollController();
-
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return ListView(controller: scrollController, children: [
+    return ListView(primary: false, children: [
       _lock(locked, 'Unlock Network Settings', () {
-        locked = false;
-        setState(() => {});
+        if (mounted) setState(() => locked = false);
       }),
       preventMouseKeyBuilder(
         block: locked,
@@ -1855,53 +1763,39 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
       required String title,
       VoidCallback? onTap,
       Widget? trailing,
-      bool showTooltip = false,
-      String tooltipMessage = '',
+      String? tooltipMessage,
     }) {
-      final titleWidget = showTooltip
-          ? Row(
-              children: [
-                Tooltip(
-                  waitDuration: Duration(milliseconds: 1000),
-                  message: translate(tooltipMessage),
-                  child: Row(
-                    children: [
-                      Text(
-                        translate(title),
-                        style: TextStyle(fontSize: _kContentFontSize),
-                      ),
-                      SizedBox(width: 5),
-                      Icon(
-                        Icons.help_outline,
-                        size: 14,
-                        color: Theme.of(context)
-                            .textTheme
-                            .titleLarge
-                            ?.color
-                            ?.withOpacity(0.7),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            )
-          : Text(
-              translate(title),
-              style: TextStyle(fontSize: _kContentFontSize),
-            );
-
+      final text = Text(
+        translate(title),
+        style: const TextStyle(fontSize: _kContentFontSize),
+      );
       return ListTile(
-        leading: Icon(icon, color: _accentColor),
-        title: titleWidget,
+        leading: Icon(icon,
+            color: locked
+                ? Theme.of(context).disabledColor
+                : settingsAccent(context)),
+        title: tooltipMessage == null
+            ? text
+            : Tooltip(
+                waitDuration: const Duration(milliseconds: 400),
+                message: translate(tooltipMessage),
+                child: Row(
+                  children: [
+                    Flexible(child: text),
+                    const SizedBox(width: 6),
+                    const Icon(Icons.help_outline_rounded, size: 16),
+                  ],
+                ),
+              ),
         enabled: !locked,
         onTap: onTap,
-        trailing: trailing,
+        trailing: trailing ?? const Icon(Icons.chevron_right_rounded, size: 20),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(10),
         ),
-        contentPadding: EdgeInsets.symmetric(horizontal: 16),
+        contentPadding: const EdgeInsetsDirectional.only(start: 16, end: 4),
         minLeadingWidth: 0,
-        horizontalTitleGap: 10,
+        horizontalTitleGap: 12,
       );
     }
 
@@ -1910,15 +1804,14 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
         listTile(
           icon: icon,
           title: title,
-          showTooltip: true,
           tooltipMessage: tooltipMessage,
           trailing: Switch(
             value: mainGetBoolOptionSync(optionKey),
             onChanged: locked || isOptionFixed(optionKey)
                 ? null
-                : (value) {
-                    mainSetBoolOption(optionKey, value);
-                    setState(() {});
+                : (value) async {
+                    await mainSetBoolOption(optionKey, value);
+                    if (mounted) setState(() {});
                   },
           ),
         );
@@ -1948,11 +1841,8 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                 ),
               if (!hideWebSocket && (!hideServer || !hideProxy)) divider,
               if (!hideWebSocket)
-                switchWidget(
-                    Icons.web_asset_outlined,
-                    'Use WebSocket',
-                    '${translate('websocket_tip')}\n\n${translate('server-oss-not-support-tip')}',
-                    kOptionAllowWebSocket),
+                switchWidget(Icons.web_asset_outlined, 'Use WebSocket',
+                    'websocket_tip', kOptionAllowWebSocket),
               if (!isWeb)
                 futureBuilder(
                   future: bind.mainIsUsingPublicServer(),
@@ -1974,9 +1864,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                             listTile(
                               icon: Icons.lan_outlined,
                               title: 'Disable UDP',
-                              showTooltip: true,
-                              tooltipMessage:
-                                  '${translate('disable-udp-tip')}\n\n${translate('server-oss-not-support-tip')}',
+                              tooltipMessage: 'disable-udp-tip',
                               trailing: Switch(
                                 value: bind.mainGetOptionSync(
                                         key: kOptionDisableUdp) ==
@@ -1988,7 +1876,7 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
                                             await bind.mainSetOption(
                                                 key: kOptionDisableUdp,
                                                 value: value ? 'Y' : 'N');
-                                            setState(() {});
+                                            if (mounted) setState(() {});
                                           },
                               ),
                             ),
@@ -2032,8 +1920,7 @@ class _Display extends StatefulWidget {
 class _DisplayState extends State<_Display> {
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
-    return ListView(controller: scrollController, children: [
+    return ListView(primary: false, children: [
       viewStyle(context),
       scrollStyle(context),
       imageQuality(context),
@@ -2327,76 +2214,76 @@ class _Account extends StatefulWidget {
 class _AccountState extends State<_Account> {
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
     return ListView(
-      controller: scrollController,
+      primary: false,
       children: [
-        _Card(title: 'Account', children: [accountAction(), useInfo()]),
+        _Card(title: 'Account', children: [accountAction()]),
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);
   }
 
   Widget accountAction() {
-    return Obx(() => _Button(
-        gFFI.userModel.userName.value.isEmpty
-            ? 'Login'
-            : '${translate('Logout')} (${gFFI.userModel.accountLabelWithHandle})',
-        () => {
-              gFFI.userModel.userName.value.isEmpty
-                  ? loginDialog()
-                  : logOutConfirmDialog()
-            }));
-  }
-
-  Widget useInfo() {
-    return Obx(() => Offstage(
-          offstage: gFFI.userModel.userName.value.isEmpty,
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Builder(builder: (context) {
-              final avatarWidget = _buildUserAvatar();
-              return Row(
+    return Obx(() {
+      final user = gFFI.userModel;
+      final signedIn = user.userName.value.isNotEmpty;
+      final accent = settingsAccent(context);
+      final avatar = signedIn ? _buildUserAvatar() : null;
+      return AnimatedSwitcher(
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : const Duration(milliseconds: 180),
+        child: Row(
+          key: ValueKey(signedIn),
+          children: [
+            avatar ??
+                CircleAvatar(
+                  radius: 23,
+                  backgroundColor: accent.withOpacity(.10),
+                  child: Icon(Icons.person_outline_rounded, color: accent),
+                ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (avatarWidget != null) avatarWidget,
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          gFFI.userModel.displayNameOrUserName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        SelectionArea(
-                          child: Text(
-                            '@${gFFI.userModel.userName.value}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color:
-                                  Theme.of(context).textTheme.bodySmall?.color,
-                            ),
-                          ),
-                        ),
-                      ],
+                  Text(
+                    signedIn
+                        ? user.displayNameOrUserName
+                        : clientDisplayName(appName),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
+                  if (signedIn)
+                    SelectionArea(
+                      child: Text(
+                        '@${user.userName.value}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
                 ],
-              );
-            }),
-          ),
-        )).marginOnly(left: 18, top: 16);
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (signedIn)
+              OutlinedButton(
+                onPressed: logOutConfirmDialog,
+                child: Text(translate('Logout')),
+              )
+            else
+              ElevatedButton(
+                onPressed: () => loginDialog(),
+                child: Text(translate('Login')),
+              ),
+          ],
+        ),
+      ).marginOnly(left: _kContentHMargin);
+    });
   }
 
   Widget? _buildUserAvatar() {
@@ -2471,8 +2358,7 @@ class _Printer extends StatefulWidget {
 class __PrinterState extends State<_Printer> {
   @override
   Widget build(BuildContext context) {
-    final scrollController = ScrollController();
-    return ListView(controller: scrollController, children: [
+    return ListView(primary: false, children: [
       outgoing(context),
       incoming(context),
     ]).marginOnly(bottom: _kListViewBottomMargin);
@@ -2638,10 +2524,9 @@ class _AboutState extends State<_About> {
       final fingerprint = data['fingerprint'].toString();
       final myId = data['myId'].toString();
       const linkStyle = TextStyle(decoration: TextDecoration.underline);
-      final scrollController = ScrollController();
       return SingleChildScrollView(
-        controller: scrollController,
-        child: _Card(title: translate('About RustDesk'), children: [
+        primary: false,
+        child: _Card(title: 'About RustDesk', children: [
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -2671,14 +2556,19 @@ class _AboutState extends State<_About> {
                   ).marginSymmetric(vertical: 4.0)),
               InkWell(
                   onTap: () {
-                    launchUrlString('https://rustdesk.com');
+                    launchUrlString(clientDisplayName(appName) == 'LumaPier'
+                        ? 'https://github.com/xjfyt/LumaPier'
+                        : 'https://rustdesk.com');
                   },
                   child: Text(
                     translate('Website'),
                     style: linkStyle,
                   ).marginSymmetric(vertical: 4.0)),
               Container(
-                decoration: const BoxDecoration(color: Color(0xFF2c8cff)),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF246BFD),
+                  borderRadius: BorderRadius.circular(12),
+                ),
                 padding:
                     const EdgeInsets.symmetric(vertical: 24, horizontal: 8),
                 child: SelectionArea(
@@ -2717,40 +2607,44 @@ class _AboutState extends State<_About> {
 //#region components
 
 // ignore: non_constant_identifier_names
-Widget _Card(
-    {required String title,
-    required List<Widget> children,
-    List<Widget>? title_suffix}) {
-  return Row(
-    children: [
-      Flexible(
-        child: SizedBox(
-          width: _kCardFixedWidth,
-          child: Card(
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                        child: Text(
-                      translate(title),
-                      textAlign: TextAlign.start,
-                      style: const TextStyle(
-                        fontSize: _kTitleFontSize,
-                      ),
-                    )),
-                    ...?title_suffix
-                  ],
-                ).marginOnly(left: _kContentHMargin, top: 10, bottom: 10),
-                ...children
-                    .map((e) => e.marginOnly(top: 4, right: _kContentHMargin)),
-              ],
-            ).marginOnly(bottom: 10),
-          ).marginOnly(left: _kCardLeftMargin, top: 15),
+Widget _Card({required String title, required List<Widget> children}) {
+  return Builder(builder: (context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Card(
+      margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      elevation: 0,
+      color: dark ? const Color(0xFF202A38) : Colors.white,
+      shape: RoundedRectangleBorder(
+        side: BorderSide(
+          color: dark ? Colors.white10 : const Color(0xFFE3EAF2),
+        ),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  translate(title),
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+            for (final child in children)
+              child.marginOnly(top: 4, right: _kContentHMargin),
+          ],
         ),
       ),
-    ],
-  );
+    );
+  });
 }
 
 // ignore: non_constant_identifier_names
@@ -3060,35 +2954,32 @@ Widget _Button(String label, Function() onPressed,
     child = Tooltip(message: translate(tip), child: button);
   }
   return Row(children: [
-    child,
+    Flexible(child: child),
   ]).marginOnly(left: _kContentHMargin);
 }
 
 // ignore: non_constant_identifier_names
 Widget _SubButton(String label, Function() onPressed, [bool enabled = true]) {
-  return Row(
-    children: [
-      ElevatedButton(
-        onPressed: enabled ? onPressed : null,
-        child: Text(
-          translate(label),
-        ).marginSymmetric(horizontal: 15),
-      ),
-    ],
+  return Align(
+    alignment: AlignmentDirectional.centerStart,
+    child: ElevatedButton(
+      onPressed: enabled ? onPressed : null,
+      child: Text(translate(label)).marginSymmetric(horizontal: 15),
+    ),
   ).marginOnly(left: _kContentHSubMargin);
 }
 
 // ignore: non_constant_identifier_names
 Widget _SubLabeledWidget(BuildContext context, String label, Widget child,
     {bool enabled = true}) {
-  return Row(
+  return Wrap(
+    spacing: 10,
+    runSpacing: 4,
+    crossAxisAlignment: WrapCrossAlignment.center,
     children: [
       Text(
-        '${translate(label)}: ',
+        '${translate(label)}:',
         style: TextStyle(color: disabledTextColor(context, enabled)),
-      ),
-      SizedBox(
-        width: 10,
       ),
       child,
     ],
@@ -3100,43 +2991,31 @@ Widget _lock(
   String label,
   Function() onUnlock,
 ) {
-  return Offstage(
-      offstage: !locked,
-      child: Row(
-        children: [
-          Flexible(
-            child: SizedBox(
-              width: _kCardFixedWidth,
-              child: Card(
-                child: ElevatedButton(
-                  child: SizedBox(
-                      height: 25,
-                      child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(
-                              Icons.security_sharp,
-                              size: 20,
-                            ),
-                            Text(translate(label)).marginOnly(left: 5),
-                          ]).marginSymmetric(vertical: 2)),
-                  onPressed: () async {
-                    final unlockPin = bind.mainGetUnlockPin();
-                    if (unlockPin.isEmpty || isUnlockPinDisabled()) {
-                      bool checked = await callMainCheckSuperUserPermission();
-                      if (checked) {
-                        onUnlock();
-                      }
-                    } else {
-                      checkUnlockPinDialog(unlockPin, onUnlock);
-                    }
-                  },
-                ).marginSymmetric(horizontal: 2, vertical: 4),
-              ).marginOnly(left: _kCardLeftMargin),
-            ).marginOnly(top: 10),
-          ),
-        ],
-      ));
+  if (!locked) return const SizedBox.shrink();
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+    child: SizedBox(
+      width: double.infinity,
+      child: ElevatedButton.icon(
+        icon: const Icon(Icons.lock_open_rounded, size: 18),
+        label: Text(translate(label), textAlign: TextAlign.center),
+        style: ElevatedButton.styleFrom(
+          minimumSize: const Size(0, 42),
+          elevation: 0,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        onPressed: () async {
+          final unlockPin = bind.mainGetUnlockPin();
+          if (unlockPin.isEmpty || isUnlockPinDisabled()) {
+            if (await callMainCheckSuperUserPermission()) onUnlock();
+          } else {
+            checkUnlockPinDialog(unlockPin, onUnlock);
+          }
+        },
+      ),
+    ),
+  );
 }
 
 _LabeledTextField(
