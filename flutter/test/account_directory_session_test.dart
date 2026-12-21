@@ -93,6 +93,8 @@ class _Bridge extends Fake implements RustdeskImpl {
 }
 
 void main() {
+  // On Linux, constructing InputModel registers a mouse MethodChannel.
+  TestWidgetsFlutterBinding.ensureInitialized();
   late _Bridge bridge;
   setUpAll(() async {
     isTest = true;
