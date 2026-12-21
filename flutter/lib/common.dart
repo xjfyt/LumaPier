@@ -9,6 +9,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/app_identity.dart';
+import 'package:flutter_hbb/common/lumapier_handoff.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -2206,7 +2207,6 @@ Future<bool> initUniLinks() async {
   // check cold boot
   try {
     final initialLink = await getInitialLink();
-    print("initialLink: $initialLink");
     if (initialLink == null || initialLink.isEmpty) {
       return false;
     }
@@ -2233,7 +2233,6 @@ StreamSubscription? listenUniLinks({handleByFlutter = true}) {
   }
 
   final sub = uriLinkStream.listen((Uri? uri) {
-    debugPrint("A uri was received: $uri. handleByFlutter $handleByFlutter");
     if (uri != null) {
       if (handleByFlutter) {
         handleUriLink(uri: uri);
@@ -2262,8 +2261,112 @@ setEnvTerminalAdmin() {
   bind.mainSetEnv(key: 'IS_TERMINAL_ADMIN', value: 'Y');
 }
 
+bool _handoffInProgress = false;
+
+Future<bool> _confirmHandoff(
+    BuildContext context, LumaPierHandoff request, String account) async {
+  final mode = {
+    HandoffMode.desktop: translate('Control Remote Desktop'),
+    HandoffMode.view: translate('Watch mode'),
+    HandoffMode.file: translate('File transfer'),
+  }[request.mode];
+  return await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => AlertDialog(
+          title: Text('LumaPier · $mode'),
+          scrollable: true,
+          content: Text('请核对本次连接请求。确认后将重新检查设备归属，并请求对方批准。\n\n'
+              '站点  ${request.site}\n账户  $account\n设备 ID  ${request.id}'),
+          actions: [
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(translate('Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(translate('Connect')),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
+
+Future<void> _receiveHandoff(Uri uri) async {
+  // A cold start can deliver the same link through both initialLink and argv.
+  if (_handoffInProgress ||
+      isWeb ||
+      !isWindows ||
+      desktopType != DesktopType.main) {
+    return;
+  }
+  _handoffInProgress = true;
+  try {
+    final request = LumaPierHandoff.parse(uri);
+    if (request == null) return;
+    await windowOnTop(null);
+    await gFFI.userModel
+        .waitForCurrentUser()
+        .timeout(const Duration(seconds: 15));
+    await WidgetsBinding.instance.endOfFrame;
+    final context = globalKey.currentState?.overlay?.context;
+    if (context == null || !context.mounted) return;
+    final account = gFFI.userModel.userName.value;
+    final apiServer = await bind.mainGetApiServer();
+    final result = await request.check(
+      stillCurrent: () async {
+        final current = await bind.mainGetApiServer();
+        return context.mounted &&
+            bind.mainIsInstalled() &&
+            !bind.isIncomingOnly() &&
+            !bind.isDisableGroupPanel() &&
+            !bind.isDisableAccount() &&
+            account.isNotEmpty &&
+            account == gFFI.userModel.userName.value &&
+            request.accountGuid == gFFI.userModel.accountGuid &&
+            current == apiServer &&
+            request.matchesSite(current);
+      },
+      confirm: () => _confirmHandoff(context, request, account),
+      verifyOwnership: () => gFFI.groupModel.canLaunchOwnedDevice(
+        apiServer: apiServer,
+        account: account,
+        accountGuid: request.accountGuid,
+        deviceId: request.id,
+        rowId: request.rowId,
+      ),
+    );
+    if (result == HandoffResult.cancelled || !context.mounted) return;
+    if (result != HandoffResult.confirmed) {
+      showToast('无法确认设备归属。请使用新版安装客户端登录同一站点和账户，刷新设备后重试。');
+      return;
+    }
+    await connect(context, request.id,
+        isViewOnly: request.mode == HandoffMode.view,
+        isFileTransfer: request.mode == HandoffMode.file,
+        loginMethod: 'request-approval');
+  } catch (_) {
+    showToast('连接请求未完成，请检查网络和登录状态后重试。');
+  } finally {
+    _handoffInProgress = false;
+  }
+}
+
 // uri link handler
 bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
+  final link = uri ??
+      Uri.tryParse(cmdArgs != null && cmdArgs.isNotEmpty
+          ? cmdArgs.first
+          : uriString ?? '');
+  if (link != null && link.host == LumaPierHandoff.host) {
+    if (cmdArgs == null || cmdArgs.length == 1) {
+      unawaited(_receiveHandoff(link));
+    }
+    // The main window must remain visible for the local confirmation dialog.
+    return false;
+  }
   List<String>? args;
   if (cmdArgs != null && cmdArgs.isNotEmpty) {
     args = cmdArgs;
@@ -2412,6 +2515,8 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
 }
 
 List<String>? urlLinkToCmdArgs(Uri uri) {
+  // Never interpret a malformed handoff as a generic direct connection.
+  if (uri.host == LumaPierHandoff.host) return null;
   String? command;
   String? id;
   final options = [
