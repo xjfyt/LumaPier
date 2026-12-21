@@ -1,0 +1,795 @@
+//! Desktop preferences. No credentials, identity material or account data.
+use super::*;
+use component::{
+    Disableable, IconName as Glyph,
+    button::{Button, ButtonVariants},
+    h_flex,
+    input::Input,
+    switch::Switch,
+    v_flex,
+};
+use gpui_kit::prelude::*;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+const BLUE: u32 = 0x2869da;
+const MUTED: u32 = 0x526580;
+const DEFAULT_KEYS: [u8; 4] = [1, 2, 3, 4];
+const BINDINGS: [(&str, Page, Glyph); 4] = [
+    ("全部设备", Page::Directory, Glyph::LayoutDashboard),
+    ("收藏设备", Page::Favorites, Glyph::Star),
+    ("开始协助", Page::Assist, Glyph::Network),
+    ("设置", Page::Settings, Glyph::Settings),
+];
+const HOMES: [(&str, Page); 3] = [
+    ("全部设备", Page::Directory),
+    ("收藏设备", Page::Favorites),
+    ("开始协助", Page::Assist),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Tab {
+    #[default]
+    General,
+    Security,
+    Keyboard,
+    Network,
+}
+
+const TABS: [(Tab, &str); 4] = [
+    (Tab::General, "常规"),
+    (Tab::Security, "安全"),
+    (Tab::Keyboard, "键盘"),
+    (Tab::Network, "网络"),
+];
+
+pub(super) struct Settings {
+    tab: Tab,
+    home_index: usize,
+    pub(super) reduce_motion: bool,
+    pub(super) show_offline: bool,
+    pub(super) confirm_launch: bool,
+    pub(super) auto_refresh: bool,
+    shortcuts: bool,
+    keys: [u8; 4],
+    editing: Option<usize>,
+    site: Option<String>,
+    storage: Option<PathBuf>,
+    warning: Option<&'static str>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            tab: Tab::General,
+            home_index: 0,
+            reduce_motion: false,
+            show_offline: true,
+            confirm_launch: true,
+            auto_refresh: true,
+            shortcuts: true,
+            keys: DEFAULT_KEYS,
+            editing: None,
+            site: None,
+            storage: None,
+            warning: None,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn config_dir() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(test))]
+pub(super) fn config_dir() -> Option<PathBuf> {
+    let dir = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        dir("LOCALAPPDATA")?
+    } else if cfg!(target_os = "macos") {
+        dir("HOME")?.join("Library/Application Support")
+    } else {
+        dir("XDG_CONFIG_HOME").or_else(|| dir("HOME").map(|d| d.join(".config")))?
+    };
+    Some(base.join("LumaPier").join("desktop"))
+}
+
+fn read_config(path: &Path) -> io::Result<Value> {
+    const MAX_SIZE: usize = 16 * 1024;
+    let mut buf = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_SIZE as u64 + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_SIZE {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let data: Value = serde_json::from_slice(&buf)?;
+    if data["version"] != 1 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(data)
+}
+
+fn write_config(path: &Path, data: &Value) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let result = (|| {
+        file.write_all(&serde_json::to_vec_pretty(data)?)?;
+        file.flush()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+impl Settings {
+    #[cfg(test)]
+    pub(super) fn show_tab_for_test(&mut self, i: usize) {
+        self.select_tab(TABS[i].0);
+    }
+
+    fn select_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.editing = None;
+    }
+
+    pub(super) fn load() -> Self {
+        let path = config_dir().map(|dir| dir.join("settings-v1.json"));
+        if cfg!(test) && path.is_none() {
+            return Self::default();
+        }
+        Self::load_path(path)
+    }
+
+    fn load_path(storage: Option<PathBuf>) -> Self {
+        let mut settings = Self {
+            storage,
+            ..Self::default()
+        };
+        let Some(path) = &settings.storage else {
+            settings.warning = Some("本机配置目录不可用，设置只在本次运行生效。");
+            return settings;
+        };
+        let value = match read_config(path) {
+            Ok(value) => value,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return settings,
+            Err(_) => {
+                settings.storage = None;
+                settings.warning = Some("无法读取已有配置，已保留原文件。本次修改不会写入磁盘。");
+                return settings;
+            }
+        };
+        settings.home_index = value["home"]
+            .as_u64()
+            .filter(|&i| i < HOMES.len() as u64)
+            .unwrap_or(0) as usize;
+        settings.reduce_motion = value["reduce_motion"].as_bool().unwrap_or(false);
+        settings.show_offline = value["show_offline"].as_bool().unwrap_or(true);
+        settings.confirm_launch = value["confirm_launch"].as_bool().unwrap_or(true);
+        settings.auto_refresh = value["auto_refresh"].as_bool().unwrap_or(true);
+        settings.shortcuts = value["shortcuts"].as_bool().unwrap_or(true);
+        if let Ok(keys) = serde_json::from_value::<[u8; 4]>(value["keys"].clone())
+            && keys
+                .iter()
+                .enumerate()
+                .all(|(i, k)| (1..=9).contains(k) && !keys[..i].contains(k))
+        {
+            settings.keys = keys;
+        }
+        settings.site = value["site"]
+            .as_str()
+            .and_then(|s| account::normalize_site(s).ok());
+        settings
+    }
+
+    fn save(&mut self) {
+        let Some(path) = &self.storage else { return };
+        let data = json!({
+            "version": 1, "home": self.home_index, "reduce_motion": self.reduce_motion,
+            "show_offline": self.show_offline, "confirm_launch": self.confirm_launch,
+            "auto_refresh": self.auto_refresh, "shortcuts": self.shortcuts,
+            "keys": self.keys, "site": self.site,
+        });
+        self.warning = write_config(path, &data)
+            .err()
+            .map(|_| "保存失败，设置只在本次运行生效。请检查配置目录写入权限。");
+    }
+
+    pub(super) fn site_or_default(&self) -> String {
+        self.site.clone().unwrap_or_else(default_site)
+    }
+
+    pub(super) fn home(&self) -> Page {
+        HOMES[self.home_index].1
+    }
+
+    pub(super) fn handle_key(&self, event: &KeyDownEvent) -> Option<Page> {
+        if !self.shortcuts
+            || event.is_held
+            || event.prefer_character_input
+            || event.keystroke.modifiers != Modifiers::secondary_key()
+        {
+            return None;
+        }
+        let [digit @ b'1'..=b'9'] = event.keystroke.key.as_bytes() else {
+            return None;
+        };
+        let index = self.keys.iter().position(|k| *k == *digit - b'0')?;
+        Some(BINDINGS[index].1)
+    }
+
+    fn assign(&mut self, index: usize, key: u8) {
+        if index >= self.keys.len() || !(1..=9).contains(&key) {
+            return;
+        }
+        if let Some(other) = self.keys.iter().position(|k| *k == key) {
+            self.keys.swap(index, other);
+        } else {
+            self.keys[index] = key;
+        }
+        self.editing = None;
+    }
+}
+
+fn caption(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(12.))
+        .text_color(rgb(MUTED))
+        .child(text.into())
+}
+
+fn item(
+    icon: Glyph,
+    title: &'static str,
+    note: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> Div {
+    h_flex()
+        .w_full()
+        .min_h(px(70.))
+        .flex_none()
+        .px(px(16.))
+        .py(px(12.))
+        .gap(px(14.))
+        .bg(white())
+        .border_1()
+        .border_color(rgb(0xdfe6ef))
+        .rounded(px(5.))
+        .child(ui::glyph(icon, ui::INK).size(px(20.)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(title)
+                .child(caption(note)),
+        )
+        .child(control)
+}
+
+impl Desktop {
+    pub(super) fn settings_page(&self, cx: &Context<Self>) -> Div {
+        let tab = self.settings.tab;
+        let mut tabs = h_flex().gap(px(16.)).flex_none();
+        for (index, (key, label)) in TABS.into_iter().enumerate() {
+            tabs = tabs.child(
+                v_flex()
+                    .items_center()
+                    .child(
+                        Button::new(("settings-tab", index))
+                            .ghost()
+                            .label(label)
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.settings.select_tab(key);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .h(px(3.))
+                            .w(px(24.))
+                            .rounded_full()
+                            .when(tab == key, |d| d.bg(rgb(BLUE))),
+                    ),
+            );
+        }
+        let content = match tab {
+            Tab::General => self.settings_general(cx),
+            Tab::Security => self.settings_security(cx),
+            Tab::Keyboard => self.settings_keyboard(cx),
+            Tab::Network => self.settings_network(cx),
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .size_full()
+            .gap(px(15.))
+            .child(
+                div()
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("设置"),
+            )
+            .child(tabs)
+            .when_some(self.settings.warning, |d, msg| d.child(caption(msg)))
+            .child(
+                v_flex()
+                    .id(("settings-list", tab as usize))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(content),
+            )
+    }
+
+    fn change_preference(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.settings);
+        self.settings.save();
+        cx.notify();
+    }
+
+    fn preference_toggle(
+        &self,
+        cx: &Context<Self>,
+        icon: Glyph,
+        name: &'static str,
+        note: &'static str,
+        field: fn(&mut Settings) -> &mut bool,
+        enabled: bool,
+    ) -> Div {
+        let control = h_flex()
+            .flex_none()
+            .gap_3()
+            .child(if enabled { "开" } else { "关" })
+            .child(
+                Switch::new(name)
+                    .accessibility_label(name)
+                    .checked(enabled)
+                    .color(rgb(0x377fee))
+                    .on_click(cx.listener(move |v, checked: &bool, _, cx| {
+                        v.change_preference(cx, |s| *field(s) = *checked);
+                    })),
+            );
+        item(icon, name, note, control)
+    }
+
+    fn settings_general(&self, cx: &Context<Self>) -> Div {
+        let s = &self.settings;
+        let mut home = h_flex().gap_1().flex_wrap();
+        for (i, (label, _)) in HOMES.iter().copied().enumerate() {
+            home = home.child(
+                Button::new(("home", i))
+                    .label(label)
+                    .when(i == s.home_index, |b| b.primary())
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.change_preference(cx, |s| s.home_index = i)
+                    })),
+            );
+        }
+        let mut page = v_flex()
+            .flex_none()
+            .gap(px(6.))
+            .child(item(
+                Glyph::LayoutDashboard,
+                "登录首页",
+                "登录后自动打开",
+                home,
+            ))
+            .child(self.preference_toggle(
+                cx,
+                Glyph::Eye,
+                "显示离线设备",
+                "关闭后隐藏已离线的设备",
+                |s| &mut s.show_offline,
+                s.show_offline,
+            ))
+            .child(self.preference_toggle(
+                cx,
+                Glyph::RefreshCw,
+                "自动刷新设备",
+                "定期同步列表、收藏和在线状态",
+                |s| &mut s.auto_refresh,
+                s.auto_refresh,
+            ))
+            .child(self.preference_toggle(
+                cx,
+                Glyph::Pause,
+                "减少动态效果",
+                "关闭页面切换动画",
+                |s| &mut s.reduce_motion,
+                s.reduce_motion,
+            ))
+            .child(item(
+                Glyph::Play,
+                "画面自检",
+                "用本机测试图检查缩放、切屏和断屏恢复",
+                Button::new("video-check")
+                    .label("开始自检")
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        if let Err(reason) = media::open(cx) {
+                            v.notice = reason;
+                            cx.notify();
+                        }
+                    })),
+            ));
+        if let Some(session) = &self.session {
+            page = page.child(item(
+                Glyph::CircleUser,
+                "当前账号",
+                session.username.clone(),
+                Button::new("logout")
+                    .label("退出登录")
+                    .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
+            ));
+        }
+        page.child(item(
+            Glyph::Info,
+            "关于 LumaPier",
+            format!("版本 {}", env!("CARGO_PKG_VERSION")),
+            Button::new("project")
+                .label("项目主页")
+                .ghost()
+                .on_click(|_, _, cx| cx.open_url("https://github.com/xjfyt/LumaPier")),
+        ))
+    }
+
+    fn settings_security(&self, cx: &Context<Self>) -> Div {
+        let mut page = v_flex()
+            .gap(px(6.))
+            .flex_none()
+            .child(self.preference_toggle(
+                cx,
+                Glyph::CircleCheck,
+                "连接前确认",
+                "发起连接前再次核对目标。关闭后仍需设备授权。",
+                |s| &mut s.confirm_launch,
+                self.settings.confirm_launch,
+            ));
+        if let Some(session) = &self.session {
+            page = page.child(item(
+                Glyph::Network,
+                "登录设备管理",
+                "查看本账号的登录设备，可单独退出其他会话",
+                Button::new("sessions")
+                    .label("管理设备")
+                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
+            ));
+            page = page.child(item(
+                Glyph::ArrowRight,
+                "退出当前账号",
+                format!("{} · 仅在本次运行中保持登录", session.username),
+                Button::new("security-logout")
+                    .label("退出登录")
+                    .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
+            ));
+        } else {
+            page = page.child(item(
+                Glyph::CircleUser,
+                "登录设备管理",
+                "登录后可查看本账号的设备",
+                Button::new("sign-in-security")
+                    .primary()
+                    .label("去登录")
+                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Login, cx))),
+            ));
+        }
+        page.child(item(
+            Glyph::HardDrive,
+            "本机数据",
+            "不在设置文件中保存登录密码、验证码或登录令牌",
+            caption("仅保存偏好"),
+        ))
+    }
+
+    fn settings_keyboard(&self, cx: &Context<Self>) -> Div {
+        let s = &self.settings;
+        let modifier = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl"
+        };
+        let mut content = v_flex()
+            .flex_none()
+            .gap(px(6.))
+            .child(self.preference_toggle(
+                cx,
+                Glyph::SquareTerminal,
+                "启用快捷键",
+                "仅在 LumaPier 主窗口内切换页面，不拦截系统按键",
+                |s| &mut s.shortcuts,
+                s.shortcuts,
+            ));
+        for (index, (name, _, icon)) in BINDINGS.into_iter().enumerate() {
+            let edit = s.editing == Some(index) && s.shortcuts;
+            let key = format!("{modifier} + {}", s.keys[index]);
+            content = content.child(item(
+                icon,
+                name,
+                key,
+                Button::new(("hotkey", index))
+                    .label(if edit { "收起" } else { "修改" })
+                    .disabled(!s.shortcuts)
+                    .accessibility_label(format!("修改{name}快捷键"))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.settings.editing = (!edit).then_some(index);
+                        cx.notify();
+                    })),
+            ));
+            if edit {
+                let mut options = h_flex().gap_1().flex_wrap();
+                for key in 1..=9 {
+                    let conflict = s
+                        .keys
+                        .iter()
+                        .position(|k| *k == key)
+                        .filter(|n| *n != index);
+                    let mut label = format!("{modifier} + {key}");
+                    if let Some(other) = conflict {
+                        label.push_str(&format!(" · {}", BINDINGS[other].0));
+                    }
+                    options = options.child(
+                        Button::new(("assign-key", key as usize))
+                            .label(label)
+                            .when(s.keys[index] == key, |b| b.primary())
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.change_preference(cx, |s| s.assign(index, key))
+                            })),
+                    );
+                }
+                content = content.child(
+                    v_flex()
+                        .gap_2()
+                        .p_3()
+                        .child(caption(
+                            "选择新组合。选中已占用的组合时，两项快捷键会互换。",
+                        ))
+                        .child(options),
+                );
+            }
+        }
+        content.child(
+            h_flex().justify_end().py_2().child(
+                Button::new("reset-shortcuts")
+                    .label("恢复默认快捷键")
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.change_preference(cx, |s| {
+                            s.shortcuts = true;
+                            s.keys = DEFAULT_KEYS;
+                            s.editing = None;
+                        })
+                    })),
+            ),
+        )
+    }
+
+    fn settings_network(&self, cx: &Context<Self>) -> Div {
+        let mut page = v_flex().flex_none().gap(px(6.));
+        if let Some(session) = &self.session {
+            page = page.child(item(
+                Glyph::Globe,
+                "已连接站点",
+                session.site.clone(),
+                Button::new("switch-site")
+                    .label("退出并换站")
+                    .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
+            ));
+        } else {
+            page = page.child(
+                v_flex()
+                    .p_4()
+                    .gap_2()
+                    .bg(white())
+                    .border_1()
+                    .border_color(rgb(0xdfe6ef))
+                    .rounded(px(5.))
+                    .child("登录站点")
+                    .child(Input::new(&self.site).disabled(self.busy() || self.challenge.is_some()))
+                    .child(caption(
+                        "只填写可信的 HTTPS 站点根地址。切换站点后需重新登录。",
+                    )),
+            );
+        }
+        let locked = self.busy() || self.challenge.is_some();
+        let configured = self.settings.site_or_default();
+        page = page.child(item(
+            Glyph::HardDrive,
+            "默认站点",
+            if configured.is_empty() {
+                "尚未指定".to_owned()
+            } else {
+                configured
+            },
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    Button::new("save-site")
+                        .label("设为默认")
+                        .disabled(locked)
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            match account::normalize_site(&v.settings_site(cx)) {
+                                Ok(site) => {
+                                    v.change_preference(cx, |s| s.site = Some(site));
+                                    if v.settings.warning.is_none() {
+                                        v.notice = "已设为默认站点，下次启动生效".into();
+                                    }
+                                }
+                                Err(message) => v.notice = message,
+                            }
+                            cx.notify();
+                        })),
+                )
+                .when(self.settings.site.is_some(), |row| {
+                    row.child(
+                        Button::new("clear-site")
+                            .ghost()
+                            .label("恢复预设")
+                            .disabled(locked)
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.notice = "已恢复应用预设，下次启动生效".into();
+                                v.change_preference(cx, |s| s.site = None);
+                            })),
+                    )
+                }),
+        ));
+        page.child(item(
+            Glyph::Network,
+            "连接检测",
+            "检测站点登录服务响应时间，不会连接远程设备",
+            Button::new("test-connection")
+                .label("开始检测")
+                .disabled(locked)
+                .on_click(cx.listener(|v, _, _, cx| {
+                    let site = v.settings_site(cx);
+                    v.action(
+                        "正在检测登录服务",
+                        cx,
+                        move || {
+                            let start = std::time::Instant::now();
+                            let count = account::providers(&site)?.len();
+                            Ok((start.elapsed().as_millis(), count))
+                        },
+                        |v, (elapsed, count), _| {
+                            v.notice = format!(
+                                "登录服务可用，响应 {elapsed} 毫秒，提供 {count} 种单点登录方式"
+                            );
+                        },
+                    );
+                })),
+        ))
+    }
+
+    fn settings_site(&self, cx: &Context<Self>) -> String {
+        self.session
+            .as_ref()
+            .map(|s| s.site.clone())
+            .unwrap_or_else(|| self.site.read(cx).value().trim().to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_KEYS, Page, Settings, config_dir, read_config, write_config};
+    use gpui_kit::{KeyDownEvent, Keystroke, Modifiers};
+    use serde_json::{Value, json};
+    use std::{fs, io, path::PathBuf};
+
+    fn isolated_file() -> PathBuf {
+        std::env::temp_dir().join(format!("lumapier-settings-{}.json", uuid::Uuid::new_v4()))
+    }
+
+    #[test]
+    fn defaults_do_not_read_the_installed_app_and_keep_confirmation_on() {
+        assert!(config_dir().is_none());
+        let s = Settings::load();
+        assert!(s.storage.is_none());
+        assert!(s.confirm_launch && s.show_offline && s.auto_refresh);
+        assert!(!s.reduce_motion);
+        assert!(s.home() == Page::Directory);
+    }
+
+    #[test]
+    fn saved_settings_survive_replace_and_keep_only_explicit_preferences() {
+        let path = isolated_file();
+        let mut s = Settings::load_path(Some(path.clone()));
+        s.site = Some("https://example.org".into());
+        s.home_index = 2;
+        s.show_offline = false;
+        s.reduce_motion = true;
+        s.assign(2, 8);
+        s.save();
+        assert!(s.warning.is_none());
+        s.auto_refresh = false;
+        s.save();
+        let saved = read_config(&path).unwrap();
+        assert_eq!(saved.as_object().unwrap().len(), 9);
+        let snapshot = Settings::load_path(Some(path.clone()));
+        fs::remove_file(path).unwrap();
+        assert!(snapshot.home() == Page::Assist);
+        assert!(snapshot.reduce_motion && !snapshot.show_offline && !snapshot.auto_refresh);
+        assert_eq!(snapshot.site_or_default(), "https://example.org");
+        assert_eq!(snapshot.keys, [1, 2, 8, 4]);
+    }
+
+    #[test]
+    fn invalid_sites_and_duplicate_bindings_fail_closed() {
+        let path = isolated_file();
+        write_config(
+            &path,
+            &json!({
+                "version":1, "home":9999,"keys":[1,1,3,4],
+                "confirm_launch":"false","site":"https://example.org/unsafe/path"
+            }),
+        )
+        .unwrap();
+        let s = Settings::load_path(Some(path.clone()));
+        fs::remove_file(path).unwrap();
+        assert!(s.site.is_none() && s.confirm_launch);
+        assert_eq!(s.keys, DEFAULT_KEYS);
+        assert!(s.home() == Page::Directory);
+    }
+
+    #[test]
+    fn an_unknown_version_is_not_overwritten_on_save() {
+        let path = isolated_file();
+        let data = json!({"version":2,"shortcuts":false});
+        write_config(&path, &data).unwrap();
+        let mut s = Settings::load_path(Some(path.clone()));
+        assert!(s.warning.is_some() && s.shortcuts);
+        s.save();
+        assert_eq!(
+            read_config(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+            data
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn remapping_swaps_conflicts_and_respects_input_composition() {
+        let mut s = Settings::default();
+        let mut event = KeyDownEvent {
+            keystroke: Keystroke::parse("1").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        assert!(s.handle_key(&event).is_none());
+        event.keystroke.modifiers = Modifiers::secondary_key();
+        assert!(s.handle_key(&event) == Some(Page::Directory));
+        s.assign(1, 1);
+        assert_eq!(s.keys, [2, 1, 3, 4]);
+        assert!(s.handle_key(&event) == Some(Page::Favorites));
+        event.is_held = true;
+        assert!(s.handle_key(&event).is_none());
+        event.is_held = false;
+        event.prefer_character_input = true;
+        assert!(s.handle_key(&event).is_none());
+        event.prefer_character_input = false;
+        event.keystroke.modifiers.shift = true;
+        assert!(s.handle_key(&event).is_none());
+        event.keystroke.modifiers.shift = false;
+        s.shortcuts = false;
+        assert!(s.handle_key(&event).is_none());
+    }
+}
