@@ -1,4 +1,5 @@
 use super::{GenericService, VideoFrameController, VideoSource};
+mod cadence;
 use base::message_proto::Message;
 use hbb_common::{bail, ResultType};
 use scrap::{
@@ -202,7 +203,8 @@ impl<'a> StaticRefresh<'a> {
                     CodecFormat::VP8 | CodecFormat::VP9 | CodecFormat::AV1
                 ))
             || self.repeat_no_outputs >= MAX_REPEAT_NO_OUTPUTS
-            || self.repeat_output_counter >= self.repeat_output_limit
+            || self.repeat_output_counter
+                >= cadence::output_limit(self.repeat_output_limit, quality <= BR_SPEED)
             || {
                 #[cfg(not(test))]
                 let elapsed = self.last_encode.elapsed();
@@ -215,7 +217,12 @@ impl<'a> StaticRefresh<'a> {
                 } else {
                     spf
                 };
-                elapsed < interval
+                elapsed
+                    < cadence::repeat_interval(
+                        interval,
+                        quality <= BR_SPEED,
+                        self.repeat_output_counter,
+                    )
             }
         {
             return Ok(());
@@ -568,8 +575,13 @@ mod tests {
         refresh: &mut StaticRefresh<'_>,
         sp: &GenericService,
         quality: f32,
-        expected: usize,
+        codec_budget: usize,
     ) {
+        let expected = if quality <= BR_SPEED {
+            codec_budget.min(50)
+        } else {
+            codec_budget
+        };
         let (tx, rx) = mpsc::unbounded_channel();
         sp.on_subscribe(ConnInner::new(1, None, Some(tx)));
         let mut encoder = Encoder {

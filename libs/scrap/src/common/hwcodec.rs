@@ -182,7 +182,11 @@ impl EncoderApi for HwRamEncoder {
         );
         if bitrate > 0 {
             bitrate = Self::check_bitrate_range(&self.config, bitrate);
-            self.encoder.set_bitrate(bitrate as _).ok();
+            // A rejected change leaves the previous encoder target in effect.
+            // QoS reads this cached rate immediately after each adjustment.
+            self.encoder
+                .set_bitrate(bitrate as _)
+                .map_err(|_| anyhow!("hardware encoder rejected bitrate change"))?;
             self.bitrate = bitrate;
         }
         self.config.quality = ratio;
