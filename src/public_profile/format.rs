@@ -12,7 +12,10 @@ pub struct Profile {
 
 // The native protocol takes an authority, not a URL, for ID and relay servers.
 fn authority(value: &str, require_port: bool) -> bool {
-    if value.bytes().any(|b| !matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b':' | b'[' | b']')) {
+    if !value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b))
+    {
         return false;
     }
     let (host, port) = match value.rsplit_once(':') {
