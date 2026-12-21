@@ -12,7 +12,8 @@ import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/page_body.dart';
-import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
+import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
+import 'package:flutter_hbb/desktop/widgets/keyboard_settings.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/desktop/widgets/settings_surface.dart';
@@ -36,7 +37,7 @@ const double _kContentHSubMargin = _kContentHMargin + 33;
 const double _kCheckBoxLeftMargin = 10;
 const double _kRadioLeftMargin = 10;
 const double _kListViewBottomMargin = 15;
-const double _kContentFontSize = 15;
+const double _kContentFontSize = 14;
 const String _kSettingPageControllerTag = 'settingPageController';
 const String _kSettingPageTabKeyTag = 'settingPageTabKey';
 
@@ -45,6 +46,7 @@ enum SettingsTabKey {
   safety,
   network,
   display,
+  keyboard,
   account,
   printer,
   about,
@@ -52,6 +54,7 @@ enum SettingsTabKey {
 
 class DesktopSettingPage extends StatefulWidget {
   final SettingsTabKey initialTabkey;
+  final bool embedded;
   static final List<SettingsTabKey> tabKeys = [
     if (bind.mainGetBuildinOption(key: kOptionHideGeneralSetting) != 'Y')
       SettingsTabKey.general,
@@ -64,6 +67,10 @@ class DesktopSettingPage extends StatefulWidget {
         bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y')
       SettingsTabKey.network,
     if (!bind.isIncomingOnly()) SettingsTabKey.display,
+    if (!bind.isIncomingOnly() &&
+        (bind.mainGetBuildinOption(key: kOptionHideGeneralSetting) != 'Y' ||
+            shouldShowKeyboardModeSetting()))
+      SettingsTabKey.keyboard,
     if (!bind.isDisableAccount()) SettingsTabKey.account,
     if (isWindows &&
         !bind.isDisableSettings() &&
@@ -72,7 +79,11 @@ class DesktopSettingPage extends StatefulWidget {
     SettingsTabKey.about,
   ];
 
-  DesktopSettingPage({Key? key, required this.initialTabkey}) : super(key: key);
+  const DesktopSettingPage({
+    super.key,
+    required this.initialTabkey,
+    this.embedded = false,
+  });
 
   @override
   State<DesktopSettingPage> createState() =>
@@ -169,31 +180,16 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
     super.dispose();
   }
 
-  SettingsDestination _destination(SettingsTabKey key) {
-    switch (key) {
-      case SettingsTabKey.general:
-        return SettingsDestination(
-            translate('General'), Icons.tune_outlined, Icons.tune_rounded);
-      case SettingsTabKey.safety:
-        return SettingsDestination(
-            translate('Security'), Icons.shield_outlined, Icons.shield_rounded);
-      case SettingsTabKey.network:
-        return SettingsDestination(
-            translate('Network'), Icons.hub_outlined, Icons.hub_rounded);
-      case SettingsTabKey.display:
-        return SettingsDestination(translate('Display'),
-            Icons.desktop_windows_outlined, Icons.desktop_windows_rounded);
-      case SettingsTabKey.account:
-        return SettingsDestination(translate('Account'),
-            Icons.person_outline_rounded, Icons.person_rounded);
-      case SettingsTabKey.printer:
-        return SettingsDestination(
-            translate('Printer'), Icons.print_outlined, Icons.print_rounded);
-      case SettingsTabKey.about:
-        return SettingsDestination(
-            translate('About'), Icons.info_outline, Icons.info_rounded);
-    }
-  }
+  String _destination(SettingsTabKey key) => translate(switch (key) {
+        SettingsTabKey.general => 'General',
+        SettingsTabKey.safety => 'Security',
+        SettingsTabKey.network => 'Network',
+        SettingsTabKey.display => 'Display',
+        SettingsTabKey.keyboard => 'Keyboard',
+        SettingsTabKey.account => 'Account',
+        SettingsTabKey.printer => 'Printer',
+        SettingsTabKey.about => 'About',
+      });
 
   List<Widget> _children() {
     final children = List<Widget>.empty(growable: true);
@@ -210,6 +206,9 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           break;
         case SettingsTabKey.display:
           children.add(const _Display());
+          break;
+        case SettingsTabKey.keyboard:
+          children.add(const _Keyboard());
           break;
         case SettingsTabKey.account:
           children.add(const _Account());
@@ -258,18 +257,19 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
       physics: const NeverScrollableScrollPhysics(),
       children: _children(),
     );
-    return Scaffold(
-      body: _buildBlock(
-        child: Obx(() => SettingsSurface(
-              title: translate('Settings'),
-              destinations: destinations,
-              selectedIndex: keys.indexOf(selectedTab.value),
-              onSelected: controller.jumpToPage,
-              onBack: isWeb ? () => Navigator.maybePop(context) : null,
-              child: pages,
-            )),
-      ),
+    final body = _buildBlock(
+      child: Obx(() => SettingsSurface(
+            title: translate('Settings'),
+            destinations: destinations,
+            selectedIndex: keys.indexOf(selectedTab.value),
+            onSelected: controller.jumpToPage,
+            onBack: isWeb && !widget.embedded
+                ? () => Navigator.maybePop(context)
+                : null,
+            child: pages,
+          )),
     );
+    return widget.embedded ? body : Scaffold(body: body);
   }
 }
 
@@ -295,90 +295,37 @@ class _GeneralState extends State<_General> {
       children: [
         if (!isWeb) service(),
         theme(),
-        _Card(title: 'Language', children: [language()]),
+        language(),
         if (!isWeb) hwcodec(),
         if (!isWeb) audio(context),
         if (!isWeb) record(context),
         if (!isWeb) WaylandCard(),
         other(),
-        if (!bind.isIncomingOnly()) keyboardShortcuts(),
       ],
     ).marginOnly(bottom: _kListViewBottomMargin);
   }
 
-  Widget keyboardShortcuts() {
-    // The bindings JSON (LocalConfig key `keyboard-shortcuts`) holds three
-    // flags + the bindings list: {enabled, pass_through, bindings}. When the
-    // master is off, the pass-through toggle and the Configure entry are
-    // hidden — both are meaningless without an active matcher.
-    return StatefulBuilder(builder: (context, setLocalState) {
-      final enabled = ShortcutModel.isEnabled();
-      return _Card(title: 'Keyboard shortcuts', children: [
-        _OptionCheckBox(
-          context,
-          'Enable keyboard shortcuts in remote session',
-          kShortcutLocalConfigKey,
-          isServer: false,
-          optGetter: ShortcutModel.isEnabled,
-          optSetter: (_, v) async {
-            await ShortcutModel.setEnabled(v);
-            setLocalState(() {});
-          },
-        ),
-        if (enabled) ...[
-          _OptionCheckBox(
-            context,
-            'Pass-through to remote',
-            kShortcutLocalConfigKey,
-            isServer: false,
-            optGetter: ShortcutModel.isPassThrough,
-            optSetter: (_, v) async {
-              await ShortcutModel.setPassThrough(v);
-              setLocalState(() {});
-            },
-            trailing: const InfoTooltipIcon(tipKey: 'shortcut-passthrough-tip'),
-          ),
-          _ShortcutsConfigureRow(),
-        ],
-      ]);
-    });
-  }
-
   Widget theme() {
     final current = MyTheme.getThemeModePreference().toShortString();
-    final fixed = isOptionFixed(kCommConfKeyTheme);
-    Widget choice(String value, String label, IconData icon) {
-      final selected = value == current;
-      final accent = settingsAccent(context);
-      return ChoiceChip(
-        avatar: Icon(icon, size: 17, color: selected ? accent : null),
-        label: Text(translate(label)),
-        labelStyle: TextStyle(color: selected ? accent : null),
-        showCheckmark: false,
-        selected: selected,
-        selectedColor: accent.withOpacity(.12),
-        onSelected: fixed
-            ? null
-            : (checked) async {
-                if (!checked) return;
-                await MyTheme.changeDarkMode(
-                    MyTheme.themeModeFromString(value));
-                if (mounted) setState(() {});
-              },
-      );
-    }
-
-    return _Card(title: 'Theme', children: [
-      Wrap(
-        spacing: 8,
-        runSpacing: 4,
-        children: [
-          choice('light', 'Light', Icons.light_mode_outlined),
-          choice('dark', 'Dark', Icons.dark_mode_outlined),
-          choice('system', 'Follow System', Icons.brightness_auto_outlined),
+    const keys = ['light', 'dark', 'system'];
+    return SettingsRow(
+      icon: Icons.palette_outlined,
+      title: translate('Theme'),
+      trailing: ComboBox(
+        enabled: !isOptionFixed(kCommConfKeyTheme),
+        keys: keys,
+        values: [
+          translate('Light'),
+          translate('Dark'),
+          translate('Follow System')
         ],
-      ).marginOnly(left: _kContentHMargin),
-    ]);
+        initialKey: current,
+        onChanged: (value) async {
+          await MyTheme.changeDarkMode(MyTheme.themeModeFromString(value));
+          if (mounted) setState(() {});
+        },
+      ),
+    );
   }
 
   Widget service() {
@@ -395,43 +342,28 @@ class _GeneralState extends State<_General> {
       }
 
       final stopped = serviceStop.value;
-      return _Card(title: 'Service', children: [
-        Row(
-          children: [
-            AnimatedContainer(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 180),
-              width: 9,
-              height: 9,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: stopped ? Colors.grey : const Color(0xFF13B77A),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(translate(
-                  stopped ? 'Service is not running' : 'Service is running')),
-            ),
-            const SizedBox(width: 12),
-            ElevatedButton(
-              onPressed: serviceBtnEnabled.value
-                  ? () async {
+      return SettingsRow(
+        icon: Icons.power_settings_new_rounded,
+        title: translate('Service'),
+        description: translate(
+            stopped ? 'Service is not running' : 'Service is running'),
+        trailing: SettingsSwitch(
+          value: !stopped,
+          label: translate(stopped ? 'Off' : 'On'),
+          onChanged:
+              serviceBtnEnabled.value && !isOptionFixed(kOptionStopService)
+                  ? (start) async {
                       serviceBtnEnabled.value = false;
                       try {
-                        await start_service(stopped);
+                        await start_service(start);
                       } finally {
                         await Future.delayed(const Duration(seconds: 1));
                         serviceBtnEnabled.value = true;
                       }
                     }
                   : null,
-              child: Text(translate(stopped ? 'Start' : 'Stop')),
-            ),
-          ],
-        ).marginOnly(left: _kContentHMargin),
-      ]);
+        ),
+      );
     });
   }
 
@@ -684,18 +616,16 @@ class _GeneralState extends State<_General> {
     final vram = bind.mainHasVram();
     return Offstage(
       offstage: !(hwcodec || vram),
-      child: _Card(title: 'Hardware Codec', children: [
-        _OptionCheckBox(
-          context,
-          'Enable hardware codec',
-          kOptionEnableHwcodec,
-          update: (bool v) {
-            if (v) {
-              bind.mainCheckHwcodec();
-            }
-          },
-        )
-      ]),
+      child: _OptionCheckBox(
+        context,
+        'Enable hardware codec',
+        kOptionEnableHwcodec,
+        rowIcon: Icons.memory_outlined,
+        rowTitle: 'Hardware Codec',
+        update: (bool v) {
+          if (v) bind.mainCheckHwcodec();
+        },
+      ),
     );
   }
 
@@ -711,10 +641,14 @@ class _GeneralState extends State<_General> {
         initialKey: currentDevice,
         onChanged: (key) async {
           setDevice(key);
-          setState(() {});
+          if (mounted) setState(() {});
         },
-      ).marginOnly(left: _kContentHMargin);
-      return _Card(title: 'Audio Input Device', children: [child]);
+      );
+      return SettingsRow(
+        icon: Icons.mic_none_rounded,
+        title: translate('Audio Input Device'),
+        trailing: child,
+      );
     }
 
     return AudioInput(builder: builder, isCm: false, isVoiceCall: false);
@@ -834,18 +768,22 @@ class _GeneralState extends State<_General> {
         currentKey = defaultOptionLang;
       }
       final isOptFixed = isOptionFixed(kCommConfKeyLang);
-      return ComboBox(
-        keys: keys,
-        values: values,
-        initialKey: currentKey,
-        onChanged: (key) async {
-          await bind.mainSetLocalOption(key: kCommConfKeyLang, value: key);
-          if (isWeb) reloadCurrentWindow();
-          if (!isWeb) reloadAllWindows();
-          if (!isWeb) bind.mainChangeLanguage(lang: key);
-        },
-        enabled: !isOptFixed,
-      ).marginOnly(left: _kContentHMargin);
+      return SettingsRow(
+        icon: Icons.language_outlined,
+        title: translate('Language'),
+        trailing: ComboBox(
+          keys: keys,
+          values: values,
+          initialKey: currentKey,
+          onChanged: (key) async {
+            await bind.mainSetLocalOption(key: kCommConfKeyLang, value: key);
+            if (isWeb) reloadCurrentWindow();
+            if (!isWeb) reloadAllWindows();
+            if (!isWeb) bind.mainChangeLanguage(lang: key);
+          },
+          enabled: !isOptFixed,
+        ),
+      );
     });
   }
 
@@ -1757,137 +1695,76 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
       return Offstage();
     }
 
-    // Helper function to create network setting ListTiles
-    Widget listTile({
-      required IconData icon,
-      required String title,
-      VoidCallback? onTap,
-      Widget? trailing,
-      String? tooltipMessage,
-    }) {
-      final text = Text(
-        translate(title),
-        style: const TextStyle(fontSize: _kContentFontSize),
-      );
-      return ListTile(
-        leading: Icon(icon,
-            color: locked
-                ? Theme.of(context).disabledColor
-                : settingsAccent(context)),
-        title: tooltipMessage == null
-            ? text
-            : Tooltip(
-                waitDuration: const Duration(milliseconds: 400),
-                message: translate(tooltipMessage),
-                child: Row(
-                  children: [
-                    Flexible(child: text),
-                    const SizedBox(width: 6),
-                    const Icon(Icons.help_outline_rounded, size: 16),
-                  ],
-                ),
-              ),
-        enabled: !locked,
-        onTap: onTap,
-        trailing: trailing ?? const Icon(Icons.chevron_right_rounded, size: 20),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
+    Widget switchWidget(
+        IconData icon, String title, String description, String optionKey) {
+      // UDP uses an explicit opt-in value. An empty option keeps UDP enabled.
+      final udp = optionKey == kOptionDisableUdp;
+      final enabled = udp
+          ? bind.mainGetOptionSync(key: optionKey) == 'Y'
+          : mainGetBoolOptionSync(optionKey);
+      return SettingsRow(
+        icon: icon,
+        title: translate(title),
+        description: translate(description),
+        trailing: SettingsSwitch(
+          value: enabled,
+          label: translate(enabled ? 'On' : 'Off'),
+          onChanged: locked || isOptionFixed(optionKey)
+              ? null
+              : (value) async {
+                  if (udp) {
+                    await bind.mainSetOption(
+                        key: optionKey, value: value ? 'Y' : 'N');
+                  } else {
+                    await mainSetBoolOption(optionKey, value);
+                  }
+                  if (mounted) setState(() {});
+                },
         ),
-        contentPadding: const EdgeInsetsDirectional.only(start: 16, end: 4),
-        minLeadingWidth: 0,
-        horizontalTitleGap: 12,
       );
     }
 
-    Widget switchWidget(IconData icon, String title, String tooltipMessage,
-            String optionKey) =>
-        listTile(
-          icon: icon,
-          title: title,
-          tooltipMessage: tooltipMessage,
-          trailing: Switch(
-            value: mainGetBoolOptionSync(optionKey),
-            onChanged: locked || isOptionFixed(optionKey)
-                ? null
-                : (value) async {
-                    await mainSetBoolOption(optionKey, value);
-                    if (mounted) setState(() {});
-                  },
-          ),
-        );
-
-    final outgoingOnly = bind.isOutgoingOnly();
-
-    final divider = const Divider(height: 1, indent: 16, endIndent: 16);
-    return _Card(
-      title: 'Network',
+    return Column(
       children: [
-        Container(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (!hideServer)
-                listTile(
-                  icon: Icons.dns_outlined,
-                  title: 'ID/Relay Server',
-                  onTap: () => showServerSettings(gFFI.dialogManager, setState),
-                ),
-              if (!hideProxy && !hideServer) divider,
-              if (!hideProxy)
-                listTile(
-                  icon: Icons.network_ping_outlined,
-                  title: 'Socks5/Http(s) Proxy',
-                  onTap: changeSocks5Proxy,
-                ),
-              if (!hideWebSocket && (!hideServer || !hideProxy)) divider,
-              if (!hideWebSocket)
-                switchWidget(Icons.web_asset_outlined, 'Use WebSocket',
-                    'websocket_tip', kOptionAllowWebSocket),
-              if (!isWeb)
-                futureBuilder(
-                  future: bind.mainIsUsingPublicServer(),
-                  hasData: (isUsingPublicServer) {
-                    if (isUsingPublicServer) {
-                      return Offstage();
-                    } else {
-                      return Column(
-                        children: [
-                          if (!hideServer || !hideProxy || !hideWebSocket)
-                            divider,
-                          switchWidget(
-                              Icons.no_encryption_outlined,
-                              'Allow insecure TLS fallback',
-                              'allow-insecure-tls-fallback-tip',
-                              kOptionAllowInsecureTLSFallback),
-                          if (!outgoingOnly) divider,
-                          if (!outgoingOnly)
-                            listTile(
-                              icon: Icons.lan_outlined,
-                              title: 'Disable UDP',
-                              tooltipMessage: 'disable-udp-tip',
-                              trailing: Switch(
-                                value: bind.mainGetOptionSync(
-                                        key: kOptionDisableUdp) ==
-                                    'Y',
-                                onChanged:
-                                    locked || isOptionFixed(kOptionDisableUdp)
-                                        ? null
-                                        : (value) async {
-                                            await bind.mainSetOption(
-                                                key: kOptionDisableUdp,
-                                                value: value ? 'Y' : 'N');
-                                            if (mounted) setState(() {});
-                                          },
-                              ),
-                            ),
-                        ],
-                      );
-                    }
-                  },
-                ),
-            ],
+        if (!hideServer)
+          SettingsRow(
+            icon: Icons.dns_outlined,
+            title: translate('ID/Relay Server'),
+            onTap: locked
+                ? null
+                : () => showServerSettings(gFFI.dialogManager, setState),
+            trailing: const Icon(Icons.chevron_right_rounded, size: 20),
           ),
-        ),
+        if (!hideProxy)
+          SettingsRow(
+            icon: Icons.network_ping_outlined,
+            title: translate('Socks5/Http(s) Proxy'),
+            onTap: locked ? null : changeSocks5Proxy,
+            trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+          ),
+        if (!hideWebSocket)
+          switchWidget(Icons.web_asset_outlined, 'Use WebSocket',
+              'websocket_tip', kOptionAllowWebSocket),
+        if (!isWeb)
+          futureBuilder(
+            future: bind.mainIsUsingPublicServer(),
+            hasData: (isPublic) {
+              if (isPublic) return const SizedBox.shrink();
+              return Column(
+                children: [
+                  switchWidget(
+                    Icons.no_encryption_outlined,
+                    'Allow insecure TLS fallback',
+                    'allow-insecure-tls-fallback-tip',
+                    kOptionAllowInsecureTLSFallback,
+                  ),
+                  if (!bind.isOutgoingOnly())
+                    switchWidget(Icons.lan_outlined, 'Disable UDP',
+                        'disable-udp-tip', kOptionDisableUdp),
+                ],
+              );
+            },
+          ),
       ],
     );
   }
@@ -1910,6 +1787,93 @@ bool shouldShowKeyboardModeSetting() {
   }
 }
 
+class _Keyboard extends StatefulWidget {
+  const _Keyboard();
+
+  @override
+  State<_Keyboard> createState() => _KeyboardState();
+}
+
+class _KeyboardState extends State<_Keyboard> {
+  @override
+  Widget build(BuildContext context) {
+    final allowShortcuts =
+        bind.mainGetBuildinOption(key: kOptionHideGeneralSetting) != 'Y';
+    final enabled = allowShortcuts && ShortcutModel.isEnabled();
+    return ListView(
+      primary: false,
+      padding: const EdgeInsets.only(bottom: _kListViewBottomMargin),
+      children: [
+        if (shouldShowKeyboardModeSetting()) keyboardMode(),
+        if (allowShortcuts)
+          _Card(title: 'Keyboard shortcuts', children: [
+            _OptionCheckBox(
+              context,
+              'Enable keyboard shortcuts in remote session',
+              kShortcutLocalConfigKey,
+              isServer: false,
+              optGetter: ShortcutModel.isEnabled,
+              optSetter: (_, v) async {
+                await ShortcutModel.setEnabled(v);
+                if (mounted) setState(() {});
+              },
+            ),
+            if (enabled) ...[
+              _OptionCheckBox(
+                context,
+                'Pass-through to remote',
+                kShortcutLocalConfigKey,
+                isServer: false,
+                optGetter: ShortcutModel.isPassThrough,
+                optSetter: (_, v) async {
+                  await ShortcutModel.setPassThrough(v);
+                  if (mounted) setState(() {});
+                },
+                trailing:
+                    const InfoTooltipIcon(tipKey: 'shortcut-passthrough-tip'),
+              ),
+            ],
+          ]),
+        if (enabled)
+          KeyboardShortcutsPageBody(
+            showMasterToggles: false,
+            editorBuilder: (groups, edit, clear, reset) => KeyboardSettings(
+              groups: groups,
+              passThrough: ShortcutModel.isPassThrough(),
+              readOnly: isOptionFixed(kShortcutLocalConfigKey),
+              localize: translate,
+              bindingFor: (id) =>
+                  ShortcutDisplay.formatFor(id, requireEnabled: false),
+              onEdit: edit,
+              onClear: clear,
+              onReset: reset,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget keyboardMode() {
+    return _Card(title: 'Keyboard mode', children: [
+      ComboBox(
+        keys: [kKeyMapMode, kKeyTranslateMode, kKeyLegacyMode],
+        values: [
+          translate('Map mode'),
+          translate('Translate mode'),
+          translate('Legacy mode'),
+        ],
+        initialKey: bind.mainGetUserDefaultOption(key: kOptionKeyboardMode),
+        enabled: !isOptionFixed(kOptionKeyboardMode),
+        onChanged: (mode) async {
+          await bind.mainSetUserDefaultOption(
+              key: kOptionKeyboardMode, value: mode);
+          if (mounted) setState(() {});
+        },
+      ).marginOnly(left: _kContentHMargin),
+    ]);
+  }
+}
+
 class _Display extends StatefulWidget {
   const _Display({Key? key}) : super(key: key);
 
@@ -1926,7 +1890,6 @@ class _DisplayState extends State<_Display> {
       imageQuality(context),
       codec(context),
       if (isDesktop) trackpadSpeed(context),
-      if (shouldShowKeyboardModeSetting()) keyboardMode(),
       if (!isWeb) privacyModeImpl(context),
       other(context),
     ]).marginOnly(bottom: _kListViewBottomMargin);
@@ -2055,26 +2018,6 @@ class _DisplayState extends State<_Display> {
         value: curSpeed,
         onDebouncer: onDebouncer,
       ),
-    ]);
-  }
-
-  Widget keyboardMode() {
-    return _Card(title: 'Keyboard mode', children: [
-      ComboBox(
-        keys: [kKeyMapMode, kKeyTranslateMode, kKeyLegacyMode],
-        values: [
-          translate('Map mode'),
-          translate('Translate mode'),
-          translate('Legacy mode'),
-        ],
-        initialKey: bind.mainGetUserDefaultOption(key: kOptionKeyboardMode),
-        enabled: !isOptionFixed(kOptionKeyboardMode),
-        onChanged: (mode) async {
-          await bind.mainSetUserDefaultOption(
-              key: kOptionKeyboardMode, value: mode);
-          if (mounted) setState(() {});
-        },
-      ).marginOnly(left: _kContentHMargin),
     ]);
   }
 
@@ -2608,43 +2551,50 @@ class _AboutState extends State<_About> {
 
 // ignore: non_constant_identifier_names
 Widget _Card({required String title, required List<Widget> children}) {
-  return Builder(builder: (context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return Card(
-      margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      elevation: 0,
-      color: dark ? const Color(0xFF202A38) : Colors.white,
-      shape: RoundedRectangleBorder(
-        side: BorderSide(
-          color: dark ? Colors.white10 : const Color(0xFFE3EAF2),
-        ),
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-              child: Semantics(
+  final icon = switch (title) {
+    'Recording' => Icons.videocam_outlined,
+    'Password' => Icons.key_outlined,
+    'Security' || 'Permissions' || '2FA' => Icons.shield_outlined,
+    'Keyboard mode' || 'Keyboard shortcuts' => Icons.keyboard_outlined,
+    'Account' => Icons.person_outline_rounded,
+    'About RustDesk' => Icons.info_outline_rounded,
+    'ID' => Icons.badge_outlined,
+    'Default Codec' || 'Default Image Quality' => Icons.high_quality_outlined,
+    'Default View Style' ||
+    'Default Scroll Style' =>
+      Icons.desktop_windows_outlined,
+    'Outgoing Print Jobs' || 'Incoming Print Jobs' => Icons.print_outlined,
+    'Privacy mode' => Icons.visibility_off_outlined,
+    _ => Icons.tune_outlined,
+  };
+  return SettingsCard(
+    child: Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Row(children: [
+              Icon(icon, size: 18),
+              const SizedBox(width: 12),
+              Expanded(
+                  child: Semantics(
                 header: true,
-                child: Text(
-                  translate(title),
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ),
-            for (final child in children)
-              child.marginOnly(top: 4, right: _kContentHMargin),
-          ],
-        ),
+                child: Text(translate(title),
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    )),
+              )),
+            ]),
+          ),
+          for (final child in children)
+            child.marginOnly(top: 4, right: _kContentHMargin),
+        ],
       ),
-    );
-  });
+    ),
+  );
 }
 
 // ignore: non_constant_identifier_names
@@ -2660,7 +2610,8 @@ Widget _OptionCheckBox(
   bool isServer = true,
   bool Function()? optGetter,
   Future<void> Function(String, bool)? optSetter,
-  // Optional widget rendered between the label and the trailing space.
+  IconData? rowIcon,
+  String? rowTitle,
   Widget? trailing,
 }) {
   getOpt() => optGetter != null
@@ -2693,44 +2644,48 @@ Widget _OptionCheckBox(
     enabled = false;
   }
 
-  return GestureDetector(
-    child: Obx(
-      () => Row(
+  return Obx(() {
+    final editable = enabled && !isOptFixed;
+    final toggle = SettingsSwitch(
+      value: ref.value,
+      label: translate(ref.value ? 'On' : 'Off'),
+      onChanged: editable ? onChanged : null,
+    );
+    if (rowIcon != null) {
+      return SettingsRow(
+        icon: rowIcon,
+        title: translate(rowTitle ?? label),
+        description: rowTitle == null ? null : translate(label),
+        trailing: toggle,
+        onTap: editable ? () => onChanged(!ref.value) : null,
+      );
+    }
+    return InkWell(
+      onTap: editable ? () => onChanged(!ref.value) : null,
+      child: Row(
         children: [
-          Checkbox(
-                  value: ref.value,
-                  onChanged: enabled && !isOptFixed ? onChanged : null)
-              .marginOnly(right: 5),
-          Offstage(
-            offstage: !ref.value || checkedIcon == null,
-            child: checkedIcon?.marginOnly(right: 5),
-          ),
-          // Without `trailing`, keep the original Expanded(Text) layout.
-          if (trailing == null)
-            Expanded(
+          if (ref.value && checkedIcon != null)
+            checkedIcon.marginOnly(right: 5),
+          Expanded(
+            child: Row(children: [
+              Flexible(
                 child: Text(
-              translate(label),
-              style: TextStyle(color: disabledTextColor(context, enabled)),
-            ))
-          else ...[
-            Flexible(
-              child: Text(
-                translate(label),
-                style: TextStyle(color: disabledTextColor(context, enabled)),
+                  translate(label),
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: disabledTextColor(context, editable),
+                  ),
+                ),
               ),
-            ),
-            trailing,
-            const Spacer(),
-          ],
+              if (trailing != null) trailing,
+            ]),
+          ),
+          const SizedBox(width: 6),
+          toggle,
         ],
-      ),
-    ).marginOnly(left: _kCheckBoxLeftMargin),
-    onTap: enabled && !isOptFixed
-        ? () {
-            onChanged(!ref.value);
-          }
-        : null,
-  );
+      ).marginOnly(left: _kContentHMargin),
+    );
+  });
 }
 
 // ignore: non_constant_identifier_names
@@ -2993,7 +2948,7 @@ Widget _lock(
 ) {
   if (!locked) return const SizedBox.shrink();
   return Padding(
-    padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+    padding: const EdgeInsets.only(bottom: 4),
     child: SizedBox(
       width: double.infinity,
       child: ElevatedButton.icon(
@@ -3121,37 +3076,6 @@ class _CountDownButtonState extends State<_CountDownButton> {
             },
       child: Text(
         _isButtonDisabled ? '$_countdownSeconds s' : translate(widget.text),
-      ),
-    );
-  }
-}
-
-// Tappable row that pushes the shortcut configuration page.
-class _ShortcutsConfigureRow extends StatelessWidget {
-  // ignore: unused_element
-  const _ShortcutsConfigureRow({Key? key}) : super(key: key);
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: () {
-        Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => const DesktopKeyboardShortcutsPage(),
-        ));
-      },
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(translate('Configure shortcuts...')),
-          ),
-          Icon(Icons.arrow_forward_ios,
-                  size: 16, color: disabledTextColor(context, true))
-              .marginOnly(right: 4),
-        ],
-      ).marginOnly(
-        left: _kCheckBoxLeftMargin,
-        top: 6,
-        bottom: 6,
       ),
     );
   }
