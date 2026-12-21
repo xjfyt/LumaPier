@@ -2655,6 +2655,13 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 Some(message::Union::PeerInfo(pi)) => {
+                    // Subsequent SwitchDisplay messages read the scale from
+                    // this cache. The login-time index may now be another head.
+                    if !pi.displays.is_empty() {
+                        if let Some(info) = self.handler.lc.write().unwrap().peer_info.as_mut() {
+                            info.displays.clone_from(&pi.displays);
+                        }
+                    }
                     self.handler.set_displays(&pi.displays);
                     self.handler.set_platform_additions(&pi.platform_additions);
                 }

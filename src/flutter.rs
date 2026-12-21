@@ -632,15 +632,19 @@ impl FlutterHandler {
     fn make_displays_msg(displays: &Vec<DisplayInfo>) -> String {
         let mut msg_vec = Vec::new();
         for ref d in displays.iter() {
-            let mut h: HashMap<&str, i32> = Default::default();
-            h.insert("x", d.x);
-            h.insert("y", d.y);
-            h.insert("width", d.width);
-            h.insert("height", d.height);
-            h.insert("cursor_embedded", if d.cursor_embedded { 1 } else { 0 });
+            // Keep the peer's monitor identity when unplugging another screen
+            // changes the indices. This stays within the existing JSON event.
+            let mut h = json!({
+                "name": d.name,
+                "x": d.x,
+                "y": d.y,
+                "width": d.width,
+                "height": d.height,
+                "cursor_embedded": i32::from(d.cursor_embedded),
+            });
             if let Some(original_resolution) = d.original_resolution.as_ref() {
-                h.insert("original_width", original_resolution.width);
-                h.insert("original_height", original_resolution.height);
+                h["original_width"] = json!(original_resolution.width);
+                h["original_height"] = json!(original_resolution.height);
             }
             // Don't convert scale (x 100) to i32 directly.
             // (d.scale * 100.0f64) as i32 may produces inaccuracies.
@@ -656,7 +660,7 @@ impl FlutterHandler {
             // Send scaled_width for accurate logical scale calculation.
             if d.scale > 0.0 {
                 let scaled_width = (d.width as f64 / d.scale).round() as i32;
-                h.insert("scaled_width", scaled_width);
+                h["scaled_width"] = json!(scaled_width);
             }
             msg_vec.push(h);
         }
@@ -2422,6 +2426,25 @@ pub mod sessions {
     mod tests {
         use super::*;
         use hbb_common::{config::OVERWRITE_LOCAL_SETTINGS, tokio::sync::mpsc};
+
+        #[test]
+        fn monitor_identity_survives_the_flutter_event() {
+            let display = DisplayInfo {
+                name: r"\\.\DISPLAY2".to_owned(),
+                x: -1920,
+                width: 1920,
+                height: 1080,
+                scale: 1.5,
+                cursor_embedded: true,
+                ..Default::default()
+            };
+            let msg = FlutterHandler::make_displays_msg(&vec![display]);
+            let data: serde_json::Value = serde_json::from_str(&msg).unwrap();
+            assert_eq!(data[0]["name"], r"\\.\DISPLAY2");
+            assert_eq!(data[0]["x"], -1920);
+            assert_eq!(data[0]["scaled_width"], 1280);
+            assert_eq!(data[0]["cursor_embedded"], 1);
+        }
 
         #[test]
         fn view_only_session_cannot_share_an_active_controller() {

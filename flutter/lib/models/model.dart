@@ -107,6 +107,7 @@ class CachedPeerData {
 class FfiModel with ChangeNotifier {
   CachedPeerData cachedPeerData = CachedPeerData();
   PeerInfo _pi = PeerInfo();
+  bool _waitingForDisplay = false;
   int? lastUserDisplay;
   int? pendingMonitorRestore;
   Timer? _pendingRestoreTimer;
@@ -251,6 +252,7 @@ class FfiModel with ChangeNotifier {
 
   clear() {
     _pi = PeerInfo();
+    _waitingForDisplay = false;
     lastUserDisplay = null;
     _cancelPendingMonitorRestore();
     _secure = null;
@@ -788,7 +790,7 @@ class FfiModel with ChangeNotifier {
   }
 
   Future<void> updateCurDisplay(SessionID sessionId,
-      {updateCursorPos = false}) async {
+      {updateCursorPos = false, bool refreshSizes = false}) async {
     final newRect = displaysRect();
     if (newRect == null) {
       return;
@@ -813,12 +815,28 @@ class FfiModel with ChangeNotifier {
       if (inputModel != null && inputModel.relativeMouseMode.value) {
         inputModel.updatePointerLockCenter();
       }
+    } else if (refreshSizes) {
+      // A different display can occupy exactly the same bounding rectangle.
+      _updateSessionWidthHeight(sessionId);
     }
   }
 
   handleSwitchDisplay(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) {
-    final display = int.parse(evt['display']);
+    final display = int.tryParse(evt['display']?.toString() ?? '');
+    // The old capturer can send one final event after a topology update.
+    if (display == null ||
+        display < 0 ||
+        display >= _pi.displays.length ||
+        _waitingForDisplay ||
+        parent.target?.closed != false) {
+      return;
+    }
+    final width = int.tryParse(evt['width']?.toString() ?? '');
+    final height = int.tryParse(evt['height']?.toString() ?? '');
+    if (isPeerWindows && ((width ?? 0) <= 0 || (height ?? 0) <= 0)) {
+      return;
+    }
 
     if (_pi.currentDisplay != kAllDisplayValue) {
       if (bind.peerGetSessionsCount(
@@ -836,10 +854,11 @@ class FfiModel with ChangeNotifier {
     }
 
     var newDisplay = Display();
+    newDisplay.name = _pi.displays[display].name;
     newDisplay.x = double.tryParse(evt['x']) ?? newDisplay.x;
     newDisplay.y = double.tryParse(evt['y']) ?? newDisplay.y;
-    newDisplay.width = int.tryParse(evt['width']) ?? newDisplay.width;
-    newDisplay.height = int.tryParse(evt['height']) ?? newDisplay.height;
+    newDisplay.width = width ?? newDisplay.width;
+    newDisplay.height = height ?? newDisplay.height;
     newDisplay.cursorEmbedded = int.tryParse(evt['cursor_embedded']) == 1;
     newDisplay.originalWidth = int.tryParse(
             evt['original_width'] ?? kInvalidResolutionValue.toString()) ??
@@ -1377,6 +1396,7 @@ class FfiModel with ChangeNotifier {
     _pi.username = evt['username'];
     _pi.hostname = evt['hostname'];
     _pi.platform = evt['platform'];
+    _waitingForDisplay = false;
     _pi.sasEnabled = evt['sas_enabled'] == 'true';
     final currentDisplay = int.parse(evt['current_display']);
     if (_pi.primaryDisplay == kInvalidDisplayIndex) {
@@ -1641,6 +1661,7 @@ class FfiModel with ChangeNotifier {
 
   Display evtToDisplay(Map<String, dynamic> evt) {
     var d = Display();
+    d.name = evt['name'] as String? ?? '';
     d.x = evt['x']?.toDouble() ?? d.x;
     d.y = evt['y']?.toDouble() ?? d.y;
     d.width = evt['width'] ?? d.width;
@@ -1686,17 +1707,49 @@ class FfiModel with ChangeNotifier {
   /// Handle the peer info synchronization event based on [evt].
   handleSyncPeerInfo(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) async {
+    final ffi = parent.target;
+    if (ffi == null || ffi.closed) return;
     if (evt['displays'] != null) {
-      cachedPeerData.peerInfo['displays'] = evt['displays'];
       List<dynamic> displays = json.decode(evt['displays']);
       List<Display> newDisplays = [];
       for (int i = 0; i < displays.length; ++i) {
         newDisplays.add(evtToDisplay(displays[i]));
       }
+      final windowsDesktop =
+          isPeerWindows && ffi.connType == ConnType.defaultConn;
+      final change = windowsDesktop
+          ? planDisplayRecovery(_pi.displays, newDisplays, _pi.currentDisplay,
+              resuming: _waitingForDisplay)
+          : null;
+      if (windowsDesktop && change == null) {
+        // Keep the last usable canvas and cached peer data through hot-plug.
+        // An error dialog here used to close the entire remote session.
+        if (!_waitingForDisplay) {
+          _waitingForDisplay = true;
+          _cancelPendingMonitorRestore();
+          showToast(translate('Waiting for the remote display to return'));
+        }
+        return;
+      }
+      _waitingForDisplay = false;
+      cachedPeerData.peerInfo['displays'] = evt['displays'];
       _pi.displays.value = newDisplays;
       _pi.displaysCount.value = _pi.displays.length;
 
-      if (_pi.currentDisplay == kAllDisplayValue) {
+      if (change != null) {
+        _pi.primaryDisplay = change.primary;
+        cachedPeerData.peerInfo['current_display'] = change.primary.toString();
+        if (change.subscribe) {
+          if (lastUserDisplay == _pi.currentDisplay) {
+            lastUserDisplay = change.selected;
+          }
+          _cancelPendingMonitorRestore();
+          openMonitorInTheSameTab(change.selected, ffi, pi,
+              updateCursorPos: false, recordSelection: false);
+        } else {
+          updateCurDisplay(sessionId, refreshSizes: change.refreshSizes);
+        }
+      } else if (_pi.currentDisplay == kAllDisplayValue) {
         updateCurDisplay(sessionId);
         // to-do: What if the displays are changed?
       } else {
@@ -1731,8 +1784,7 @@ class FfiModel with ChangeNotifier {
         }
       }
     }
-    parent.target!.canvasModel
-        .tryUpdateScrollStyle(Duration(milliseconds: 300), null);
+    ffi.canvasModel.tryUpdateScrollStyle(Duration(milliseconds: 300), null);
     notifyListeners();
   }
 
@@ -1775,7 +1827,14 @@ class FfiModel with ChangeNotifier {
       if (pi.currentDisplay == kAllDisplayValue) {
         return;
       }
-      _pi.currentDisplay = int.parse(evt['display_idx']);
+      final display = int.tryParse(evt['display_idx'].toString());
+      if (_waitingForDisplay ||
+          display == null ||
+          display < 0 ||
+          display >= _pi.displays.length) {
+        return;
+      }
+      _pi.currentDisplay = display;
       try {
         CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
       } catch (e) {
@@ -1795,7 +1854,8 @@ class FfiModel with ChangeNotifier {
       {bool updateCursorPos = false}) {
     // no need to wait for the response
     pi.currentDisplay = display;
-    updateCurDisplay(sessionId, updateCursorPos: updateCursorPos);
+    updateCurDisplay(sessionId,
+        updateCursorPos: updateCursorPos, refreshSizes: true);
     try {
       CurrentDisplayState.find(peerId).value = display;
     } catch (e) {
@@ -4500,7 +4560,55 @@ class FFI {
 const kInvalidResolutionValue = -1;
 const kVirtualDisplayResolutionValue = 0;
 
+/// Plan a Windows desktop hot-plug without changing the remote connection.
+/// Do not filter invalid entries: all subsequent protocol indices would shift.
+({int selected, int primary, bool subscribe, bool refreshSizes})?
+    planDisplayRecovery(
+        List<Display> previous, List<Display> next, int selected,
+        {required bool resuming}) {
+  if (next.isEmpty || next.any((d) => d.width <= 0 || d.height <= 0)) {
+    return null;
+  }
+  final primary = max(0, next.indexWhere((d) => d.x == 0 && d.y == 0));
+  if (selected == kAllDisplayValue) {
+    final countChanged = previous.length != next.length;
+    return (
+      selected: selected,
+      primary: primary,
+      subscribe: resuming || countChanged,
+      refreshSizes: countChanged ||
+          next.asMap().entries.any((entry) {
+            final old = previous[entry.key];
+            return old != entry.value || old.name != entry.value.name;
+          }),
+    );
+  }
+  final old =
+      selected >= 0 && selected < previous.length ? previous[selected] : null;
+  var target = selected >= 0 && selected < next.length ? selected : primary;
+  // Prefer a unique name over an index which may now refer to another monitor.
+  // Unnamed and mirrored displays from older peers retain the index fallback.
+  if (old != null &&
+      old.name.isNotEmpty &&
+      previous.where((d) => d.name == old.name).length == 1) {
+    final index = next.indexWhere((d) => d.name == old.name);
+    if (index >= 0 && index == next.lastIndexWhere((d) => d.name == old.name)) {
+      target = index;
+    } else if (index < 0 && next[target].name.isNotEmpty) {
+      target = primary;
+    }
+  }
+  final changed = old == null || old.name != next[target].name;
+  return (
+    selected: target,
+    primary: primary,
+    subscribe: resuming || target != selected || changed,
+    refreshSizes: old != next[target],
+  );
+}
+
 class Display {
+  String name = '';
   double x = 0;
   double y = 0;
   int width = 0;

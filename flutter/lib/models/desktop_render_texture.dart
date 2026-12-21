@@ -29,9 +29,10 @@ class _PixelbufferTexture {
 
     textureRenderer.createTexture(_textureKey).then((id) async {
       _id = id;
-      if (id != -1) {
+      if (id != -1 && !_destroying) {
         ffi.textureModel.setRgbaTextureId(display: d, id: id);
         final ptr = await textureRenderer.getTexturePtr(_textureKey);
+        if (_destroying) return;
         platformFFI.registerPixelbufferTexture(sessionId, display, ptr);
         debugPrint(
             "create pixelbuffer texture: peerId: ${ffi.id} display:$_display, textureId:$id, texturePtr:$ptr");
@@ -49,7 +50,6 @@ class _PixelbufferTexture {
       }
       await textureRenderer.closeTexture(_textureKey);
       _textureKey = -1;
-      _destroying = false;
       debugPrint(
           "destroy pixelbuffer texture: peerId: ${ffi.id} display:$_display, textureId:$_id");
     }
@@ -79,11 +79,15 @@ class _GpuTexture {
       gpuTextureRenderer.registerTexture().then((id) async {
         _id = id;
         if (id != null) {
+          if (_destroying) {
+            await gpuTextureRenderer.unregisterTexture(id);
+            return;
+          }
           _textureId = id;
           ffi.textureModel.setGpuTextureId(display: d, id: id);
           final output = await gpuTextureRenderer.output(id);
           _output = output;
-          if (output != null) {
+          if (!_destroying && output != null) {
             platformFFI.registerGpuTexture(sessionId, d, output);
           }
           debugPrint(
@@ -97,8 +101,9 @@ class _GpuTexture {
 
   destroy(bool unregisterTexture, FFI ffi) async {
     // must stop texture render, render unregistered texture cause crash
-    if (!_destroying && support && _sessionId != null && _textureId != -1) {
+    if (!_destroying && support && _sessionId != null) {
       _destroying = true;
+      if (_textureId == -1) return;
       if (unregisterTexture) {
         platformFFI.registerGpuTexture(_sessionId!, _display, 0);
         // sleep for a while to avoid the texture is used after it's unregistered.
@@ -106,7 +111,6 @@ class _GpuTexture {
       }
       await gpuTextureRenderer.unregisterTexture(_textureId);
       _textureId = -1;
-      _destroying = false;
       debugPrint(
           "destroy gpu texture: peerId: ${ffi.id} display:$_display, textureId:$_id, output:$_output");
     }
@@ -209,18 +213,20 @@ class TextureModel {
       }
     }
 
+    final count = ffi.ffiModel.pi.displays.length;
+    // The monitor which just disappeared is no longer in the new list.
+    // Walk allocated slots, including ones past the new display count.
+    for (final idx in _pixelbufferRenderTextures.keys.toList()) {
+      if (curDisplay == kAllDisplayValue ? idx >= count : idx != curDisplay) {
+        tryRemoveTexture(idx);
+      }
+    }
     if (curDisplay == kAllDisplayValue) {
-      final displays = ffi.ffiModel.pi.getCurDisplays();
-      for (var i = 0; i < displays.length; i++) {
+      for (var i = 0; i < count; i++) {
         tryCreateTexture(i);
       }
     } else {
       tryCreateTexture(curDisplay);
-      for (var i = 0; i < ffi.ffiModel.pi.displays.length; i++) {
-        if (i != curDisplay) {
-          tryRemoveTexture(i);
-        }
-      }
     }
   }
 
