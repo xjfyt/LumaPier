@@ -1,6 +1,9 @@
 lazy_static::lazy_static! {
 pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
+        ("Pan image", "手形拖动画面"),
+        ("Zoom in", "放大"),
+        ("Zoom out", "缩小"),
         ("More tools", "更多工具"),
         ("Reorder", "调整顺序"),
         ("Move up", "上移"),

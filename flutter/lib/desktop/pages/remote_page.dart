@@ -21,6 +21,7 @@ import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
+import '../widgets/viewer_surface.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
 import 'macos_full_screen_focus_recovery.dart';
@@ -163,9 +164,11 @@ class _RemotePageState extends State<RemotePage>
     }
     Get.put<FFI>(_ffi, tag: widget.id);
     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
-      _ffi.canvasModel.activateLocalCursor();
-      showKBLayoutTypeChooserIfNeeded(
-          _ffi.ffiModel.pi.platform, _ffi.dialogManager);
+      if (!_ffi.ffiModel.viewOnlySession) {
+        _ffi.canvasModel.activateLocalCursor();
+        showKBLayoutTypeChooserIfNeeded(
+            _ffi.ffiModel.pi.platform, _ffi.dialogManager);
+      }
       _ffi.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: _ffi.sessionId));
       // Seed shortcut action callbacks once the session is ready, so that
@@ -173,7 +176,7 @@ class _RemotePageState extends State<RemotePage>
       // toolbar menu. The returned list is intentionally discarded — the
       // side effect of registering callbacks (inside toolbarControls) is
       // what we want here.
-      if (mounted) {
+      if (mounted && !_ffi.ffiModel.viewOnlySession) {
         toolbarControls(context, widget.id, _ffi);
         registerSessionShortcutActions(_ffi,
             tabController: widget.tabController,
@@ -263,6 +266,7 @@ class _RemotePageState extends State<RemotePage>
 
   Future<void> _normalizeWaylandKeyboardModeIfNeeded() async {
     if (!mounted ||
+        _ffi.ffiModel.viewOnlySession ||
         _waylandKeyboardModeNormalized ||
         _waylandKeyboardModeNormalizing) {
       return;
@@ -374,7 +378,7 @@ class _RemotePageState extends State<RemotePage>
     bool reassert = false,
     bool allowInactiveLifecycle = false,
   }) {
-    if (!isMacOS) return;
+    if (!isMacOS || _ffi.ffiModel.viewOnlySession) return;
     // A secondary engine may stay hidden while its window is visible, so
     // explicit pointer/fullscreen recovery must bypass the global lifecycle.
     final lifecycleAllowsInput = allowInactiveLifecycle ||
@@ -753,6 +757,39 @@ class _RemotePageState extends State<RemotePage>
         );
 
     bodyWidget() {
+      if (_ffi.ffiModel.viewOnlySession) {
+        // Reuse rendering and cursor layers, outside the remote keyboard and
+        // pointer handlers. A fresh transform on resize always fits the window.
+        final fullscreen = stateGlobal.fullscreen.value;
+        return ColoredBox(
+          color: kColorCanvas,
+          child: Stack(fit: StackFit.expand, children: [
+            LayoutBuilder(builder: (context, constraints) {
+              return ViewerSurface(
+                key: ValueKey(constraints.biggest),
+                translate: translate,
+                fullscreen: fullscreen,
+                onFullscreen: () => stateGlobal.setFullscreen(!fullscreen),
+                onDisconnect: () async {
+                  if (await showConnEndAuditDialogCloseCanceled(ffi: _ffi)) {
+                    return;
+                  }
+                  if (mounted) closeConnection(id: widget.id);
+                },
+                child: getBodyForDesktop(context),
+              );
+            }),
+            Positioned(
+              top: 10,
+              right: 10,
+              child: QualityMonitor(_ffi.qualityMonitorModel),
+            ),
+            if (_ffi.ffiModel.pi.isSet.isFalse ||
+                _ffi.ffiModel.waitForFirstImage.isTrue)
+              emptyOverlay(),
+          ]),
+        );
+      }
       return Stack(
         children: [
           Container(
@@ -1004,8 +1041,9 @@ class _RemotePageState extends State<RemotePage>
                         cursorOverImage: _cursorOverImage,
                         keyboardEnabled: _keyboardEnabled,
                         remoteCursorMoved: _remoteCursorMoved,
-                        listenerBuilder: (child) =>
-                            _buildRawTouchAndPointerRegion(
+                        listenerBuilder: _ffi.ffiModel.viewOnlySession
+                            ? null
+                            : (child) => _buildRawTouchAndPointerRegion(
                                 child, enterView, leaveView),
                         ffi: _ffi,
                       );
@@ -1025,14 +1063,16 @@ class _RemotePageState extends State<RemotePage>
                   zoomCursor: _zoomCursor,
                 )));
     }
-    paints.add(
-      Positioned(
-        top: 10,
-        right: 10,
-        child: _buildRawTouchAndPointerRegion(
-            QualityMonitor(_ffi.qualityMonitorModel), null, null),
-      ),
-    );
+    if (!_ffi.ffiModel.viewOnlySession) {
+      paints.add(
+        Positioned(
+          top: 10,
+          right: 10,
+          child: _buildRawTouchAndPointerRegion(
+              QualityMonitor(_ffi.qualityMonitorModel), null, null),
+        ),
+      );
+    }
     return Stack(
       children: paints,
     );

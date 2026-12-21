@@ -2401,7 +2401,11 @@ class CanvasModel with ChangeNotifier {
   updateSize() => _size = getSize();
 
   updateViewStyle({refreshMousePos = true, notify = true}) async {
-    final style = await bind.sessionGetViewStyle(sessionId: sessionId);
+    // Viewer zoom is local to its viewport, independent of saved control settings.
+    final viewer = parent.target?.ffiModel.viewOnlySession == true;
+    final style = viewer
+        ? kRemoteViewStyleAdaptive
+        : await bind.sessionGetViewStyle(sessionId: sessionId);
     if (style == null) {
       return;
     }
@@ -2460,7 +2464,7 @@ class CanvasModel with ChangeNotifier {
     if (notify) {
       notifyListeners();
     }
-    if (!isMobile && refreshMousePos) {
+    if (!viewer && !isMobile && refreshMousePos) {
       parent.target?.inputModel.refreshMousePos();
     }
     tryUpdateScrollStyle(Duration.zero, style);
@@ -2491,6 +2495,10 @@ class CanvasModel with ChangeNotifier {
   }
 
   Future<void> updateScrollStyle() async {
+    if (parent.target?.ffiModel.viewOnlySession == true) {
+      _scrollStyle = ScrollStyle.scrollauto;
+      return;
+    }
     final style = await bind.sessionGetScrollStyle(sessionId: sessionId);
 
     _scrollStyle =
