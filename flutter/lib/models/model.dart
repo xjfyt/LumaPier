@@ -3931,6 +3931,10 @@ class QualityMonitorModel with ChangeNotifier {
   QualityMonitorModel(this.parent);
   var _show = false;
   final _data = QualityMonitorData();
+  // Per desktop session, not per overlay. The existing periodic traffic sample
+  // repaints the clock without a timer or a subscription in each remote tab.
+  Stopwatch? _streamClock;
+  Duration? get streamElapsed => _streamClock?.elapsed;
 
   bool get show => _show;
   QualityMonitorData get data => _data;
@@ -3959,14 +3963,21 @@ class QualityMonitorModel with ChangeNotifier {
 
   updateQualityStatus(Map<String, dynamic> evt) {
     try {
-      if (evt.containsKey('speed') && (evt['speed'] as String).isNotEmpty) {
-        _data.speed = evt['speed'];
+      final speed = evt['speed'] as String?;
+      if (speed != null && speed.isNotEmpty) {
+        _data.speed = speed;
+        if (isDesktop) _streamClock ??= Stopwatch()..start();
       }
       if (evt.containsKey('fps') && (evt['fps'] as String).isNotEmpty) {
         final fps = jsonDecode(evt['fps']) as Map<String, dynamic>;
         final pi = parent.target?.ffiModel.pi;
         if (pi != null) {
           final currentDisplay = pi.currentDisplay;
+          // A traffic sample replaces the previous frame rates. Delay-only
+          // events also carry an empty FPS map, but must retain the last sample.
+          if (isDesktop && (fps.isNotEmpty || speed?.isNotEmpty == true)) {
+            _data.fps = null;
+          }
           if (currentDisplay != kAllDisplayValue) {
             final fps2 = fps[currentDisplay.toString()];
             if (fps2 != null) {
@@ -3975,7 +3986,9 @@ class QualityMonitorModel with ChangeNotifier {
           } else if (fps.isNotEmpty) {
             final fpsList = [];
             for (var i = 0; i < pi.displays.length; i++) {
-              fpsList.add((fps[i.toString()] ?? 0).toString());
+              // Preserve display numbers without reporting missing samples as zero.
+              fpsList.add(
+                  (fps[i.toString()] ?? (isDesktop ? '-' : 0)).toString());
             }
             _data.fps = fpsList.join(' ');
           }

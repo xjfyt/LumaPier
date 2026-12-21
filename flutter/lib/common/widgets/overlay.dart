@@ -7,6 +7,7 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../consts.dart';
+import '../../desktop/widgets/session_quality_strip.dart';
 import '../../desktop/widgets/tabbar_widget.dart';
 import '../../models/chat_model.dart';
 import '../../models/model.dart';
@@ -562,6 +563,28 @@ class QualityMonitor extends StatelessWidget {
   final QualityMonitorModel qualityMonitorModel;
   QualityMonitor(this.qualityMonitorModel);
 
+  Widget _desktop(QualityMonitorModel model) {
+    final peer = model.parent.target?.ffiModel;
+    final direct = peer?.direct;
+    final display = peer?.pi.tryGetDisplayIfNotAllDisplay();
+    final data = model.data;
+    return SessionQualityStrip(
+      elapsed: model.streamElapsed,
+      connection: direct == null
+          ? null
+          : translate(direct ? 'Direct Connection' : 'Relay Connection'),
+      transport: peer?.cachedPeerData.streamType,
+      speed: data.speed,
+      fps: data.fps,
+      delay: data.delay,
+      targetBitrate: data.targetBitrate,
+      codec: data.codecFormat,
+      chroma: data.chroma,
+      width: display?.width,
+      height: display?.height,
+    );
+  }
+
   Widget _row(String info, String? value, {Color? rightColor}) {
     return Row(
       children: [
@@ -585,34 +608,33 @@ class QualityMonitor extends StatelessWidget {
   Widget build(BuildContext context) => ChangeNotifierProvider.value(
       value: qualityMonitorModel,
       child: Consumer<QualityMonitorModel>(
-          builder: (context, qualityMonitorModel, child) => qualityMonitorModel
-                  .show
-              ? Container(
-                  constraints: BoxConstraints(maxWidth: 200),
-                  padding: const EdgeInsets.all(8),
-                  color: MyTheme.canvasColor.withAlpha(150),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _row("Speed", qualityMonitorModel.data.speed ?? '-'),
-                      _row("FPS", qualityMonitorModel.data.fps ?? '-'),
-                      // let delay be 0 if fps is 0
-                      _row(
-                          "Delay",
-                          "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
-                          rightColor: Colors.green),
-                      _row("Target Bitrate",
-                          "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
-                      _row(
-                          "Codec", qualityMonitorModel.data.codecFormat ?? '-'),
-                      _row("Chroma", qualityMonitorModel.data.chroma ?? '-'),
-                      if (qualityMonitorModel.webrtcTransport != null)
-                        _row("Transport",
-                            qualityMonitorModel.webrtcTransport!),
-                    ],
-                  ),
-                )
-              : const SizedBox.shrink()));
+          builder: (context, qualityMonitorModel, child) {
+        if (!qualityMonitorModel.show) return const SizedBox.shrink();
+        if (isDesktop) return _desktop(qualityMonitorModel);
+        return Container(
+          constraints: BoxConstraints(maxWidth: 200),
+          padding: const EdgeInsets.all(8),
+          color: MyTheme.canvasColor.withAlpha(150),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _row("Speed", qualityMonitorModel.data.speed ?? '-'),
+              _row("FPS", qualityMonitorModel.data.fps ?? '-'),
+              // let delay be 0 if fps is 0
+              _row(
+                  "Delay",
+                  "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
+                  rightColor: Colors.green),
+              _row("Target Bitrate",
+                  "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
+              _row("Codec", qualityMonitorModel.data.codecFormat ?? '-'),
+              _row("Chroma", qualityMonitorModel.data.chroma ?? '-'),
+              if (qualityMonitorModel.webrtcTransport != null)
+                _row("Transport", qualityMonitorModel.webrtcTransport!),
+            ],
+          ),
+        );
+      }));
 }
 
 class BlockableOverlayState extends OverlayKeyState {
