@@ -3,11 +3,57 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import os
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import lumapier_source
 import verify_source
+
+
+class WindowsPackage(unittest.TestCase):
+    @staticmethod
+    def pe(machine):
+        return b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<H", machine)
+
+    def test_native_zip_brand_and_architecture(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder) / "rustdesk"
+            root.mkdir()
+            output = Path(folder) / "native.zip"
+            for name in ("LumaPier.exe", "librustdesk.dll", "flutter_windows.dll"):
+                (root / name).write_bytes(self.pe(0x8664))
+            lumapier_source.windows_zip(root, output)
+            lumapier_source.check_windows(output, "windows-x64")
+            with self.assertRaisesRegex(SystemExit, "architecture"):
+                lumapier_source.check_windows(output, "windows-arm64")
+            (root / "rustdesk.exe").write_bytes(self.pe(0x8664))
+            lumapier_source.windows_zip(root, output)
+            with self.assertRaisesRegex(SystemExit, "layout"):
+                lumapier_source.check_windows(output, "windows-x64")
+
+    def test_setup_must_embed_exact_standalone_msi(self):
+        with TemporaryDirectory() as folder:
+            exe = Path(folder) / "setup.exe"
+            msi = Path(folder) / "app.msi"
+            target = "windows-arm64-installers"
+            payload = bytes.fromhex("d0 cf 11 e0 a1 b1 1a e1") + b"sample"
+            msi.write_bytes(payload)
+            exe.write_bytes(self.pe(0xAA64) + payload + b"padding")
+            lumapier_source.check_windows_installers([msi, exe], target)
+            with self.assertRaisesRegex(SystemExit, "architecture"):
+                lumapier_source.check_windows_installers([exe, msi], "windows-x64-installers")
+            with self.assertRaisesRegex(SystemExit, "one Windows setup"):
+                lumapier_source.check_windows_installers([exe], target)
+            for wrong in (b"portable", payload[:-1] + b"x"):
+                exe.write_bytes(self.pe(0xAA64) + wrong)
+                with self.assertRaisesRegex(SystemExit, "matching MSI"):
+                    lumapier_source.check_windows_installers([exe, msi], target)
+            msi.write_bytes(b"not an MSI")
+            with self.assertRaisesRegex(SystemExit, "compound"):
+                lumapier_source.check_windows_installers([exe, msi], target)
 
 
 class PackagePlan(unittest.TestCase):

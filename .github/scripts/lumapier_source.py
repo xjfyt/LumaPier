@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -9,7 +10,7 @@ import shutil
 import struct
 import subprocess
 import sys
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 # The target/toolchain pairs follow flutter-build.yml. Dispatch values never enter a shell.
 JOBS = {
@@ -58,14 +59,52 @@ def plan(text):
     return result
 
 
-def check_windows(root, target):
-    machine = 0xAA64 if target.endswith("arm64") else 0x8664
-    for name in ["rustdesk.exe", "librustdesk.dll", "flutter_windows.dll"]:
-        with (root / name).open("rb") as file:
-            file.seek(60)
-            file.seek(struct.unpack("<I", file.read(4))[0])
-            if file.read(6) != b"PE\0\0" + struct.pack("<H", machine):
-                raise SystemExit(f"Wrong PE architecture in {name}")
+def check_pe(stream, target, name):
+    machine = 0xAA64 if target.removesuffix("-installers").endswith("arm64") else 0x8664
+    header = stream.read(64)
+    if len(header) != 64 or header[:2] != b"MZ":
+        raise SystemExit(f"Invalid Windows executable: {name}")
+    stream.seek(struct.unpack_from("<I", header, 60)[0])
+    if stream.read(6) != b"PE\0\0" + struct.pack("<H", machine):
+        raise SystemExit(f"Wrong PE architecture in {name}")
+
+
+def windows_zip(root, output):
+    # Keep the CI staging name private. Users should extract a single LumaPier directory.
+    with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
+        for path in sorted(root.rglob("*")):
+            archive.write(path, Path("LumaPier") / path.relative_to(root))
+    return output
+
+
+def check_windows(path, target):
+    with ZipFile(path) as archive:
+        names = archive.namelist()
+        if (len(names) != len(set(n.casefold() for n in names))
+                or any(not n.startswith("LumaPier/") or ".." in n.split("/") or "\\" in n for n in names)
+                or any(n.casefold() == "lumapier/rustdesk.exe" for n in names)):
+            raise SystemExit("Unexpected Windows archive layout")
+        for name in ["LumaPier.exe", "librustdesk.dll", "flutter_windows.dll"]:
+            entry = "LumaPier/" + name
+            if entry not in names:
+                raise SystemExit(f"Missing {entry}")
+            with archive.open(entry) as stream:
+                check_pe(stream, target, name)
+
+
+def check_windows_installers(files, target):
+    if len(files) != 2 or {p.suffix for p in files} != {".exe", ".msi"}:
+        raise SystemExit("Expected one Windows setup EXE and one MSI")
+    exe, msi = sorted(files, key=lambda p: p.suffix)
+    with exe.open("rb") as setup, msi.open("rb") as package:
+        check_pe(setup, target, exe.name)
+        if package.read(8) != bytes.fromhex("d0 cf 11 e0 a1 b1 1a e1"):
+            raise SystemExit("Expected an MSI compound file")
+        # The native setup embeds the exact standalone MSI as an uncompressed resource.
+        with mmap.mmap(setup.fileno(), 0, access=mmap.ACCESS_READ) as binary, \
+                mmap.mmap(package.fileno(), 0, access=mmap.ACCESS_READ) as payload:
+            if binary.find(payload) == -1:
+                raise SystemExit("Windows setup does not contain the matching MSI")
 
 
 def check_android(path, target):
@@ -99,8 +138,10 @@ def package(target, files):
     root = Path("source-artifacts") / target
     root.mkdir(parents=True)
     if target in ("windows-x64", "windows-arm64"):
-        check_windows(Path("rustdesk"), target)
-        files = [shutil.make_archive("windows-build", "zip", ".", "rustdesk")]
+        files = [windows_zip(Path("rustdesk"), Path("windows-build.zip"))]
+        check_windows(files[0], target)
+    if target in ("windows-x64-installers", "windows-arm64-installers"):
+        check_windows_installers([Path(name) for name in files], target)
     if not files:
         raise SystemExit(f"No files provided for {target}")
     for name in files:

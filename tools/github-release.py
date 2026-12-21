@@ -27,6 +27,7 @@ MANIFEST = Path(".github/lumapier-release.json")
 BETA = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+-beta\.([0-9]+)")
 NOTES = Path("docs/08-progress/03-beta9.md")
 TITLE = "LumaPier 客户端"
+WINDOWS_CHECK = "Windows LumaPier offline launch, EXE install and MSI uninstall"
 
 
 def require(ok, message):
@@ -111,6 +112,11 @@ def validate_full(native, full):
             and all(job["run_id"] == full["id"] and job["head_sha"] == full["commit"]
                     and job["status"] == "completed" and job["conclusion"] == "success" for job in jobs),
             "Expected a successful plan and all 11 full package checks for this source run")
+    for job in jobs:
+        if job["name"].startswith(f"Full {native['id']} / windows-"):
+            steps = [s for s in job["steps"] if s["name"] == WINDOWS_CHECK]
+            require(len(steps) == 1 and steps[0]["conclusion"] == "success",
+                    f"Windows installation check missing or skipped for {job['name']}")
     subprocess.run(["git", "merge-base", "--is-ancestor", native["commit"], full["commit"]], check=True)
     subprocess.run(["git", "diff", "--quiet", full["commit"], "HEAD", "--", *VERIFICATION_FILES,
                     ".github/scripts/lumapier_source.py"], check=True)
@@ -164,6 +170,8 @@ def package(source, output, runs):
         require(engine == "1.5.5", "Unexpected RustDesk version")
         for path in files:
             shutil.copyfile(path, output / path.name)
+    # Only the separate compatibility launcher uses the upstream signed runtime.
+    # Native ZIP and setup names and payloads were checked by verify_package above.
     bundle = source / launcher / "LumaPier-Windows-x64.zip"
     sidecar = bundle.with_suffix(".zip.sha256")
     require(set(bundle.parent.iterdir()) == {bundle, sidecar}

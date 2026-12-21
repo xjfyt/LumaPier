@@ -74,10 +74,15 @@ class ReleaseChecks(unittest.TestCase):
             "windows-x64", "windows-arm64", "macos-x64", "macos-arm64", "linux-x64", "linux-arm64",
             "android-armv7", "android-arm64", "android-x64", "android-universal", "ios-arm64-unsigned")]
         jobs = [{"name": name, "status": "completed", "conclusion": "success",
+                 "steps": [{"name": release.WINDOWS_CHECK, "conclusion": "success"}] if "windows-" in name else [],
                  "run_id": 8, "head_sha": full["commit"]} for name in rows]
         data = {"total_count": len(rows), "jobs": jobs}
         with patch.object(release, "api", return_value=data), patch.object(release.subprocess, "run"):
             release.validate_full(native, full)
+            for steps in ([], [{"name": release.WINDOWS_CHECK, "conclusion": "skipped"}]):
+                data["jobs"] = [jobs[0], {**jobs[1], "steps": steps}, *jobs[2:]]
+                with self.assertRaises(SystemExit):
+                    release.validate_full(native, full)
             for change in ({"name": "Full 6 / ios-arm64-unsigned"}, {"conclusion": "skipped"}, {"run_id": 7}):
                 data["jobs"] = jobs[:-1] + [{**jobs[-1], **change}]
                 with self.assertRaises(SystemExit):

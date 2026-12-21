@@ -8,7 +8,7 @@ import sys
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
-from lumapier_source import JOBS, check_android, check_windows, digest
+from lumapier_source import JOBS, check_android, check_windows, check_windows_installers, digest
 
 EXTRA_TESTS = {
     "windows_ui": ("-ui", ("windows", "windows-x64", "windows-arm64")),
@@ -126,6 +126,11 @@ def verify_package(root, target, extensions):
             or meta["distribution"] != "test" or not re.fullmatch(r"\d+\.\d+\.\d+", meta["engine_version"])):
         raise SystemExit(f"Build source mismatch for {target}")
     print(*expected, sep="\n")
+    # Shared by the pre-execution smoke test and the final release staging job.
+    if target in ("windows-x64", "windows-arm64"):
+        check_windows(files[1], target)
+    elif target in ("windows-x64-installers", "windows-arm64-installers"):
+        check_windows_installers(files[1:], target)
     return meta["engine_version"], files[1:]
 
 
@@ -143,7 +148,6 @@ def check():
             raise SystemExit("Installer version mismatch")
         with ZipFile(files[0]) as archive:
             archive.extractall(temp / "unpacked")
-        check_windows(temp / "unpacked" / "rustdesk", target)
     elif platform == "linux":
         other, images = verify_package(root, target + "-appimage", [".AppImage"])
         with images[0].open("rb") as stream:

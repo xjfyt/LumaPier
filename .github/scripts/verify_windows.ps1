@@ -4,7 +4,7 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'tru
     throw 'This smoke test only runs on disposable GitHub-hosted Windows runners.'
 }
 
-function Test-LumaPierWindowCycle([System.Diagnostics.Process]$Application) {
+if ($env:WINDOWS_UI -eq 'true') {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -19,6 +19,9 @@ public static class LumaPierTestWindow {
     }
 }
 '@
+}
+
+function Test-LumaPierWindowCycle([System.Diagnostics.Process]$Application) {
     $handle = $Application.MainWindowHandle
     # SW_SHOWMINNOACTIVE and SW_SHOWNOACTIVATE avoid switching to another window.
     foreach ($command in 7, 4) {
@@ -44,72 +47,155 @@ public static class LumaPierTestWindow {
     Write-Output 'The same offline Windows window minimized, restored and responded.'
 }
 
-$folder = Join-Path $env:RUNNER_TEMP 'unpacked/rustdesk'
-$exe = (Get-Item -LiteralPath (Join-Path $folder 'rustdesk.exe')).FullName
-if (Get-Process -Name rustdesk -ErrorAction SilentlyContinue) { throw 'An instance already exists.' }
-$config = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'RustDesk/config'
-if (Test-Path -LiteralPath $config) { throw 'Expected a fresh profile.' }
+function Invoke-LumaPierSetup([string]$File, [string]$Arguments) {
+    $process = Start-Process -FilePath $File -ArgumentList $Arguments -WindowStyle Hidden -PassThru
+    if (-not $process.WaitForExit(150000)) {
+        $process.Kill($true)
+        throw "Timed out waiting for $File."
+    }
+    if ($process.ExitCode -ne 0) { throw "$File returned $($process.ExitCode)." }
+}
+
+function Get-LumaPierProductCode([string]$Package) {
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $database = $installer.OpenDatabase($Package, 0)
+    $view = $database.OpenView('SELECT `Property`, `Value` FROM `Property`')
+    try {
+        $null = $view.Execute()
+        $properties = @{}
+        while ($record = $view.Fetch()) {
+            $properties[$record.StringData(1)] = $record.StringData(2)
+        }
+    } finally {
+        $null = $view.Close()
+        foreach ($com in @($view, $database, $installer)) {
+            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($com)
+        }
+    }
+    if ($properties.ProductName -cne 'LumaPier' -or $properties.ProductLanguage -ne '2052' -or
+        $properties.ProductCode -notmatch '^\{[0-9a-f-]{36}\}$') {
+        throw 'Expected a Simplified Chinese LumaPier MSI.'
+    }
+    return $properties.ProductCode
+}
+
+function Test-LumaPierLaunch([string]$Exe) {
+    $folder = Split-Path -Parent $Exe
+    $info = (Get-Item -LiteralPath $Exe).VersionInfo
+    if ($info.ProductName -cne 'LumaPier' -or $info.OriginalFilename -cne 'LumaPier.exe' -or
+        $info.InternalName -cne 'LumaPier' -or $info.FileDescription -cne 'LumaPier Remote Desktop') {
+        throw 'Unexpected Windows application identity.'
+    }
+    $out = Join-Path $env:RUNNER_TEMP 'version.txt'
+    $err = Join-Path $env:RUNNER_TEMP 'version.err'
+    $child = $null
+    try {
+        $child = Start-Process -FilePath $Exe -ArgumentList '--version' -WorkingDirectory $folder -WindowStyle Hidden -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+        if (-not $child.WaitForExit(20000) -or $child.ExitCode -ne 0 -or
+            (Get-Content -LiteralPath $out) -notcontains $env:ENGINE_VERSION) {
+            throw 'Version check failed.'
+        }
+        Write-Output "Checked Windows $env:ENGINE_VERSION."
+
+        $child = Start-Process -FilePath $Exe -ArgumentList '--no-server' -WorkingDirectory $folder -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+        $deadline = [DateTime]::UtcNow.AddSeconds(45)
+        do {
+            Start-Sleep -Milliseconds 500
+            $child.Refresh()
+            if ($child.HasExited) { throw 'The app closed before showing its window.' }
+            if ($child.MainWindowHandle -ne 0 -and $child.MainWindowTitle -ceq 'LumaPier' -and $child.Responding) {
+                Start-Sleep -Seconds 3
+                $child.Refresh()
+                if (-not $child.HasExited -and $child.MainWindowHandle -ne 0 -and $child.Responding) {
+                    Write-Output "The offline LumaPier window is visible and responding ($Exe)."
+                    if ($env:WINDOWS_UI -eq 'true') { Test-LumaPierWindowCycle $child }
+                    return
+                }
+            }
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw 'Timed out waiting for an interactive LumaPier window.'
+    } finally {
+        if ($child -and -not $child.HasExited) {
+            $null = $child.CloseMainWindow()
+            if (-not $child.WaitForExit(5000)) {
+                $child.Kill($true)
+                $child.WaitForExit()
+            }
+        }
+    }
+}
+
+if ($env:TARGET -notin 'windows-x64', 'windows-arm64' -or $env:SOURCE_COMMIT -notmatch '^[a-f0-9]{40}$') {
+    throw 'Expected validated Windows package inputs.'
+}
+$portable = (Get-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'unpacked/LumaPier/LumaPier.exe')).FullName
+$installed = Join-Path $env:ProgramFiles 'LumaPier\LumaPier.exe'
+$group = "LumaPier-$env:TARGET-installers"
+$base = Join-Path $env:RUNNER_TEMP "packages/$group/$group-$($env:SOURCE_COMMIT.Substring(0,12))"
+$setup = (Get-Item -LiteralPath "$base.exe").FullName
+$msi = (Get-Item -LiteralPath "$base.msi").FullName
+$product = Get-LumaPierProductCode $msi
+$registration = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$product"
+$config = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'LumaPier/config'
+if ((Get-Process -Name LumaPier -ErrorAction SilentlyContinue) -or
+    (Get-Service -Name LumaPier -ErrorAction SilentlyContinue) -or
+    (Test-Path -LiteralPath (Split-Path -Parent $installed)) -or
+    (Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $config)) {
+    throw 'Expected a fresh machine and profile.'
+}
 $null = New-Item -ItemType Directory -Path $config
-Set-Content -LiteralPath (Join-Path $config 'RustDesk2.toml') -Encoding utf8 -Value @"
+Set-Content -LiteralPath (Join-Path $config 'LumaPier2.toml') -Encoding utf8 -Value @"
 [options]
 custom-rendezvous-server = '127.0.0.1'
 "@
-Set-Content -LiteralPath (Join-Path $config 'RustDesk_local.toml') -Encoding utf8 -Value @"
+Set-Content -LiteralPath (Join-Path $config 'LumaPier_local.toml') -Encoding utf8 -Value @"
 [options]
 enable-check-update = 'N'
 "@
 
 $rules = @()
-$child = $null
 try {
     if ((Get-Service -Name MpsSvc).Status -ne 'Running') { throw 'Firewall unavailable.' }
     $active = @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object Enabled -eq 'True')
     if ($active.Count -ne 3) { throw 'Firewall must be enabled on all profiles.' }
-    foreach ($direction in 'Outbound', 'Inbound') {
-        $name = "LumaPier-$direction-$([guid]::NewGuid())"
-        $rules += New-NetFirewallRule -Name $name -DisplayName $name -Direction $direction -Profile Any -Action Block -Program $exe
-        $effective = Get-NetFirewallRule -PolicyStore ActiveStore -Name $name
-        if ($effective.Enabled -ne 'True' -or $effective.Action -ne 'Block' -or
-            ($effective | Get-NetFirewallApplicationFilter).Program -ne $exe) {
-            throw 'Application network isolation unavailable.'
-        }
-    }
-
-    $out = Join-Path $env:RUNNER_TEMP 'version.txt'
-    $err = Join-Path $env:RUNNER_TEMP 'version.err'
-    $child = Start-Process -FilePath $exe -ArgumentList '--version' -WorkingDirectory $folder -WindowStyle Hidden -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
-    if (-not $child.WaitForExit(20000) -or $child.ExitCode -ne 0 -or
-        (Get-Content -LiteralPath $out) -notcontains $env:ENGINE_VERSION) {
-        throw 'Version check failed.'
-    }
-    Write-Output "Checked Windows $env:ENGINE_VERSION."
-
-    $child = Start-Process -FilePath $exe -ArgumentList '--no-server' -WorkingDirectory $folder -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
-    $deadline = [DateTime]::UtcNow.AddSeconds(45)
-    do {
-        Start-Sleep -Milliseconds 500
-        $child.Refresh()
-        if ($child.HasExited) { throw 'The app closed before showing its window.' }
-        if ($child.MainWindowHandle -ne 0 -and $child.MainWindowTitle -eq 'RustDesk' -and $child.Responding) {
-            Start-Sleep -Seconds 3
-            $child.Refresh()
-            if (-not $child.HasExited -and $child.MainWindowHandle -ne 0 -and $child.Responding) {
-                Write-Output 'The offline RustDesk main window is visible and responding.'
-                if ($env:WINDOWS_UI -eq 'true') { Test-LumaPierWindowCycle $child }
-                return
+    foreach ($exe in $portable, $installed, $setup) {
+        foreach ($direction in 'Outbound', 'Inbound') {
+            $name = "LumaPier-$direction-$([guid]::NewGuid())"
+            $rules += New-NetFirewallRule -Name $name -DisplayName $name -Direction $direction -Profile Any -Action Block -Program $exe
+            $effective = Get-NetFirewallRule -PolicyStore ActiveStore -Name $name
+            $program = ($effective | Get-NetFirewallApplicationFilter).Program
+            if ($effective.Enabled -ne 'True' -or $effective.Action -ne 'Block' -or
+                [Environment]::ExpandEnvironmentVariables($program) -ne $exe) {
+                throw 'Application network isolation unavailable.'
             }
         }
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw 'Timed out waiting for an interactive RustDesk window.'
-} finally {
-    if ($child -and -not $child.HasExited) {
-        $null = $child.CloseMainWindow()
-        if (-not $child.WaitForExit(5000)) {
-            $child.Kill($true)
-            $child.WaitForExit()
+    }
+    Test-LumaPierLaunch $portable
+
+    try {
+        Invoke-LumaPierSetup $setup '/quiet /norestart'
+        if ((Get-ItemProperty -LiteralPath $registration).DisplayName -cne 'LumaPier' -or
+            (Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $portable).Hash) {
+            throw 'Setup did not register and install the matching LumaPier application.'
+        }
+        $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='LumaPier'"
+        if ($service.PathName -ne ('"{0}" --service' -f $installed)) {
+            throw 'Unexpected LumaPier service registration.'
+        }
+        Test-LumaPierLaunch $installed
+    } finally {
+        if (Test-Path -LiteralPath $registration) {
+            Invoke-LumaPierSetup (Join-Path $env:SystemRoot 'System32\msiexec.exe') ('/x "{0}" /qn /norestart' -f $msi)
         }
     }
-    foreach ($rule in $rules) {
-        Remove-NetFirewallRule -Name $rule.Name
+    if ((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $installed) -or
+        (Get-Service -Name LumaPier -ErrorAction SilentlyContinue)) {
+        throw 'MSI uninstall left the application, product or service registered.'
+    }
+    Write-Output 'Verified LumaPier EXE setup, installed app, Chinese MSI and uninstallation.'
+} finally {
+    # Never release isolation while an unsuccessful uninstall could leave the service active.
+    if (-not (Test-Path -LiteralPath $installed) -and -not (Get-Process -Name LumaPier -ErrorAction SilentlyContinue)) {
+        foreach ($rule in $rules) { Remove-NetFirewallRule -Name $rule.Name }
     }
 }

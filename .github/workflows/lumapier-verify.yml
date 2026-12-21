@@ -78,7 +78,7 @@ jobs:
       - name: Check source, archive contents, architecture and SHA-256
         shell: bash
         run: python3 .github/scripts/verify_source.py check
-      - name: Windows version and offline window
+      - name: Windows LumaPier offline launch, EXE install and MSI uninstall
         if: matrix.job.platform == 'windows'
         shell: pwsh
         env:
