@@ -62,7 +62,6 @@ use hbb_common::{tokio::sync::Mutex as TokioMutex, ResultType};
 use scrap::CodecFormat;
 use std::{
     collections::{HashMap, HashSet},
-    ffi::c_void,
     num::NonZeroI64,
     path::PathBuf,
     sync::{
@@ -2997,7 +2996,6 @@ impl<T: InvokeUiSession> Remote<T> {
             frame_count: frame_count.clone(),
             fps_control: Default::default(),
         };
-        let handler = self.handler.ui_handler.clone();
         crate::client::start_video_thread(
             self.handler.clone(),
             display,
@@ -3005,18 +3003,7 @@ impl<T: InvokeUiSession> Remote<T> {
             video_queue,
             decode_fps,
             self.chroma.clone(),
-            move |display: usize,
-                  data: &mut scrap::ImageRgb,
-                  _texture: *mut c_void,
-                  pixelbuffer: bool| {
-                frame_count.fetch_add(1, Ordering::Relaxed);
-                if pixelbuffer {
-                    handler.on_rgba(display, data);
-                } else {
-                    #[cfg(all(feature = "vram", feature = "flutter"))]
-                    handler.on_texture(display, _texture);
-                }
-            },
+            frame_count,
         );
         self.video_threads.insert(display, video_thread);
         if self.video_threads.len() == 1 {

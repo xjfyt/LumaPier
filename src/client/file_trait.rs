@@ -36,6 +36,7 @@ pub trait FileManager: Interface {
         target_os = "ios",
         feature = "flutter"
     )))]
+    #[cfg(feature = "legacy-sciter")]
     fn read_dir(&self, path: String, include_hidden: bool) -> sciter::Value {
         match fs::read_dir(&fs::get_path(&path), include_hidden) {
             Err(_) => sciter::Value::null(),

@@ -4574,6 +4574,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
+name = "lumapier-media"
+version = "0.1.0"
+
+[[package]]
 name = "mac_address"
 version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7112,6 +7116,7 @@ dependencies = [
  "libpulse-simple-binding",
  "libsamplerate-sys",
  "libxdo-sys",
+ "lumapier-media",
  "mac_address",
  "magnum-opus",
  "nix 0.29.0",

@@ -13,7 +13,6 @@ use ringbuf::{ring_buffer::RbBase, Rb};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    ffi::c_void,
     net::SocketAddr,
     ops::Deref,
     str::FromStr,
@@ -4038,24 +4037,16 @@ pub enum MediaData {
 
 pub type MediaSender = mpsc::Sender<MediaData>;
 
-/// Start video thread.
-///
-/// # Arguments
-///
-/// * `video_callback` - The callback for video frame. Being called when a video frame is ready.
-fn start_video_thread<F, T>(
+/// Start one decoder per display, retaining the host's presentation callbacks.
+fn start_video_thread<T: InvokeUiSession>(
     session: Session<T>,
     display: usize,
     video_receiver: mpsc::Receiver<MediaData>,
     video_queue: Arc<video_playback::VideoQueue<VideoFrame>>,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
-    video_callback: F,
-) where
-    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) + Send,
-    T: InvokeUiSession,
-{
-    let mut video_callback = video_callback;
+    frame_count: Arc<std::sync::atomic::AtomicUsize>,
+) {
     let mut last_chroma = None;
     let is_view_camera = session.is_view_camera();
 
@@ -4091,6 +4082,7 @@ fn start_video_thread<F, T>(
                             if handler.decoder.format() != format {
                                 decode_rate.reset(&fps);
                             }
+                            let present = session.prepare_frame(display);
                             let result =
                                 handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma);
                             // A refresh can arrive while decoding. Do not present the old
@@ -4100,12 +4092,15 @@ fn start_video_thread<F, T>(
                             }
                             match result {
                                 Ok(true) => {
-                                    video_callback(
-                                        display,
-                                        &mut handler.rgb,
-                                        handler.texture.texture,
-                                        pixelbuffer,
-                                    );
+                                    frame_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    if pixelbuffer {
+                                        present(&mut handler.rgb);
+                                    } else {
+                                        #[cfg(all(feature = "vram", feature = "flutter"))]
+                                        session
+                                            .ui_handler
+                                            .on_texture(display, handler.texture.texture);
+                                    }
 
                                     // chroma
                                     if tmp_chroma.is_some() && last_chroma != tmp_chroma {

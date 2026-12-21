@@ -23,6 +23,10 @@ pub use self::rendezvous_mediator::*;
 pub mod common;
 #[cfg(not(any(target_os = "ios")))]
 pub mod ipc;
+#[cfg(all(feature = "native-host", not(any(target_os = "android", target_os = "ios"))))]
+/// cbindgen:ignore
+pub mod native_host;
+#[cfg(feature = "legacy-sciter")]
 #[cfg(not(any(
     target_os = "android",
     target_os = "ios",

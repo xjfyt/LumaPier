@@ -29,9 +29,15 @@ fn main() -> std::process::ExitCode {
     // Preserve command failures, notably verified macOS offline update failures,
     // as a non-zero process exit status for CLI callers.
     let exit_code = match crate::core_main::core_main() {
+        #[cfg(feature = "legacy-sciter")]
         Some(crate::core_main::CoreMainAction::StartUi(mut args)) => {
             ui::start(&mut args);
             std::process::ExitCode::SUCCESS
+        }
+        #[cfg(not(feature = "legacy-sciter"))]
+        Some(crate::core_main::CoreMainAction::StartUi(_)) => {
+            eprintln!("The core-only build has no window. Start the desktop host instead.");
+            std::process::ExitCode::FAILURE
         }
         Some(crate::core_main::CoreMainAction::ExitFailure(err)) => {
             eprintln!("Command failed: {err}");

@@ -202,6 +202,24 @@ impl SessionPermissionConfig {
 }
 
 impl<T: InvokeUiSession> Session<T> {
+    /// Capture the display generation before decoding. The host may invalidate
+    /// its layout while the codec is running. Older hosts use on_rgba as usual.
+    pub(crate) fn prepare_frame(&self, display: usize) -> impl FnOnce(&mut scrap::ImageRgb) + '_ {
+        #[cfg(all(feature = "native-host", not(any(target_os = "android", target_os = "ios"))))]
+        let pending = self
+            .ui_handler
+            .frame_output()
+            .map(|output| (output, output.begin(display)));
+        move |image| {
+            #[cfg(all(feature = "native-host", not(any(target_os = "android", target_os = "ios"))))]
+            if let Some((output, ticket)) = pending {
+                output.submit(ticket, image);
+                return;
+            }
+            self.ui_handler.on_rgba(display, image);
+        }
+    }
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn get_permission_config(&self) -> SessionPermissionConfig {
         SessionPermissionConfig {
@@ -1743,6 +1761,11 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn update_block_input_state(&self, on: bool);
     fn job_progress(&self, id: i32, file_num: i32, speed: f64, finished_size: f64);
     fn adapt_size(&self);
+    /// Opt in to owning packed BGRA frames instead of the legacy callback.
+    #[cfg(all(feature = "native-host", not(any(target_os = "android", target_os = "ios"))))]
+    fn frame_output(&self) -> Option<&crate::native_host::FrameOutput> {
+        None
+    }
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb);
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool);
     #[cfg(any(target_os = "android", target_os = "ios"))]
