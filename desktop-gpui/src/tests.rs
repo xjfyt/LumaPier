@@ -85,7 +85,6 @@ fn render_gallery(width: u32, height: u32) {
         ("devices", Page::Directory),
         ("guide", Page::Directory),
         ("detail", Page::Device),
-        ("watch", Page::Confirm),
         ("favorites", Page::Favorites),
         ("recent", Page::Recent),
         ("assist", Page::Assist),
@@ -112,6 +111,9 @@ fn render_gallery(width: u32, height: u32) {
                 } else if v.session.is_none() {
                     v.local_name = "本机工作站".into();
                     v.session = Some(account::fixture_session());
+                    v.local_peer = Some(fixture("1234567890", "本机工作站", "Windows", Some(true)));
+                    v.live.id = "1234567890".into();
+                    v.live.ready = true;
                     v.directory.replace(vec![
                         fixture("100100", "设计工作站", "Windows", Some(true)),
                         fixture("200200", "MacBook Air", "macOS", Some(true)),
@@ -136,9 +138,6 @@ fn render_gallery(width: u32, height: u32) {
                 }
                 if name == "guide" {
                     v.add_device_guide(w, cx);
-                } else if page == Page::Confirm {
-                    v.launch(super::Target::Watch, cx);
-                    assert!(v.page == Page::Confirm);
                 } else if page == Page::Sessions {
                     let account = v.session.as_ref().unwrap();
                     v.sessions = vec![

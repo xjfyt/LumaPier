@@ -1,4 +1,4 @@
-//! LumaPier desktop client. No startup IPC, inbound service or credential store.
+//! LumaPier desktop client. Remote sessions live only inside the signed-in app.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod account;
@@ -7,6 +7,7 @@ mod detail;
 mod directory;
 mod displays;
 mod launch;
+mod live;
 mod local_peer;
 mod media;
 mod rail;
@@ -19,8 +20,6 @@ mod tests;
 #[cfg(windows)]
 mod tray;
 mod ui;
-#[cfg(windows)]
-mod viewer;
 mod workspace;
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
@@ -74,7 +73,7 @@ fn main() {
                                 if v.session.is_none() {
                                     v.incoming = Some(link);
                                     v.notice = "请登录后核对设备".into();
-                                } else if v.busy() || v.page == Page::Confirm {
+                                } else if v.busy() || v.live.engaged() {
                                     v.notice = "当前操作尚未完成，请稍后重新选择设备".into();
                                 } else {
                                     v.incoming = Some(link);
@@ -116,7 +115,6 @@ enum Page {
     Assist,
     Local,
     Sessions,
-    Confirm,
     Displays,
 }
 
@@ -207,13 +205,13 @@ struct Desktop {
     details: detail::DetailState,
     local_name: String,
     local_peer: Option<Device>,
-    local_id_input: Entity<InputState>,
+    live: live::Live,
+    window: AnyWindowHandle,
     devices_expanded: bool,
     assist_expanded: bool,
     focus: FocusHandle,
     active: bool,
     incoming: Option<launch::Handoff>,
-    confirmation: Option<workspace::Confirmation>,
     sessions: Vec<account::LoginDevice>,
     revoking: Option<i32>,
     session_note: String,
@@ -222,8 +220,6 @@ struct Desktop {
     session: Option<Session>,
     directory: Directory,
     recent: recent::Recents,
-    #[cfg(windows)]
-    viewers: viewer::Group,
     #[cfg(windows)]
     tray: Option<tray::Tray>,
     listing: directory::DirectoryView,
@@ -254,28 +250,24 @@ impl Desktop {
         window.focus(&focus, cx);
         cx.observe_window_activation(window, |this, window, _| {
             this.active = window.is_window_active();
+            if !this.active {
+                this.release_live_input();
+            }
         })
         .detach();
         #[cfg(not(test))]
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_secs(45))
+                    .timer(Duration::from_secs(10))
                     .await;
                 if this
                     .update(cx, |v, cx| {
-                        if v.active
+                        if v.live.ready
+                            && !v.live.engaged()
                             && v.settings.auto_refresh
                             && v.session.is_some()
                             && !v.busy()
-                            && matches!(
-                                v.page,
-                                Page::Directory
-                                    | Page::Favorites
-                                    | Page::Recent
-                                    | Page::Device
-                                    | Page::Local
-                            )
                         {
                             v.background_refresh(cx);
                         }
@@ -297,7 +289,7 @@ impl Desktop {
         let password = cx.new(|cx| InputState::new(window, cx).placeholder("密码").masked(true));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("验证码"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、编号或系统"));
-        let remote = cx.new(|cx| InputState::new(window, cx).placeholder("对方的设备 ID"));
+        let remote = cx.new(|cx| InputState::new(window, cx).placeholder("对方的 10 位设备 ID"));
         cx.subscribe(&search, |v, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 v.listing.reset_scroll();
@@ -313,7 +305,6 @@ impl Desktop {
                     &this.password,
                     &this.code,
                     &this.remote,
-                    &this.local_id_input,
                     &this.search,
                     &this.username,
                 ] {
@@ -352,11 +343,11 @@ impl Desktop {
             active: window.is_window_active(),
             local_name: account::local_name(),
             local_peer: None,
-            local_id_input: cx.new(|cx| InputState::new(window, cx).placeholder("本机被控 ID")),
+            live: Default::default(),
+            window: window.window_handle(),
             devices_expanded: true,
             assist_expanded: true,
             incoming,
-            confirmation: None,
             sessions: Vec::new(),
             revoking: None,
             session_note: String::new(),
@@ -365,8 +356,6 @@ impl Desktop {
             session: None,
             directory: Directory::default(),
             recent: Default::default(),
-            #[cfg(windows)]
-            viewers: Default::default(),
             #[cfg(windows)]
             tray: None,
             listing: directory::DirectoryView::default(),
@@ -560,13 +549,13 @@ impl Desktop {
             LoginStep::SignedIn(session) => {
                 cx.emit(ResetInputs);
                 self.providers.clear();
-                self.session = Some(session);
+                self.session = Some(session.clone());
                 #[cfg(windows)]
                 if let Some(tray) = &self.tray {
                     tray.set_signed_in(true);
                 }
                 self.page = self.settings.home();
-                self.refresh(cx);
+                self.start_live(session, cx);
             }
         }
     }
@@ -575,12 +564,12 @@ impl Desktop {
         self.requests.invalidate();
         self.waiting_browser = false;
         self.session = None;
+        self.reset_live(cx);
         self.local_peer = None;
         self.directory = Directory::default();
         self.recent = Default::default();
         #[cfg(windows)]
         {
-            self.viewers = Default::default();
             if let Some(tray) = &self.tray {
                 tray.set_signed_in(false);
             }
@@ -588,7 +577,6 @@ impl Desktop {
         self.listing = directory::DirectoryView::default();
         self.chrome = chrome::Chrome::default();
         self.details.reset();
-        self.confirmation = None;
         self.sessions.clear();
         self.revoking = None;
         self.refreshing = false;
@@ -674,8 +662,8 @@ impl Desktop {
         );
     }
 
-    fn apply_directory(&mut self, mut devices: Vec<Device>, cx: &mut Context<Self>) {
-        self.separate_local_peer(&mut devices);
+    fn apply_directory(&mut self, (local, devices): (Device, Vec<Device>), cx: &mut Context<Self>) {
+        self.local_peer = Some(local);
         let previous = self.directory.selected().map(|d| (d.id.clone(), d.row_id));
         self.chrome.observe(&self.directory.devices, &devices);
         self.directory.replace(devices);

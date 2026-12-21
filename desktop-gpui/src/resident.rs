@@ -14,7 +14,7 @@ fn native(window: &Window) -> Option<HWND> {
     Some(HWND(handle.hwnd.get() as _))
 }
 
-fn show(window: &Window, cx: &App) {
+pub(super) fn show(window: &Window, cx: &App) {
     if let Some(hwnd) = native(window) {
         // SAFETY: the handle belongs to this live GPUI window. Defer native
         // visibility changes so window events cannot re-enter GPUI's update.
@@ -49,7 +49,7 @@ pub(super) fn attach(handle: AnyWindowHandle, desktop: &Entity<Desktop>, cx: &mu
             window.on_window_should_close(cx, move |w, cx| {
                 let hide = close.upgrade().is_some_and(|v| {
                     let view = v.read(cx);
-                    view.tray.is_some() && view.settings.close_to_tray
+                    view.tray.is_some() && view.settings.close_to_tray && !view.live.engaged()
                 });
                 if hide && let Some(hwnd) = native(w) {
                     // SAFETY: this callback runs on the window owner while HWND is valid.

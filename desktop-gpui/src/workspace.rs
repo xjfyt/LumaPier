@@ -16,26 +16,6 @@ use gpui_kit_assets::IconName as Extra;
 
 const LOCAL_TARGET: &str = "这是本机的设备 ID，请选择其他设备";
 
-pub(super) struct Confirmation {
-    pub origin: Page,
-    id: String,
-    name: String,
-    row: Option<i32>,
-    target: Target,
-}
-
-impl Confirmation {
-    fn valid(&self, directory: &Directory) -> bool {
-        match self.origin {
-            Page::Device => directory.selected().is_some_and(|d| {
-                d.id == self.id && d.row_id == self.row && d.online != Some(false)
-            }),
-            Page::Assist => self.row.is_none(),
-            _ => false,
-        }
-    }
-}
-
 fn login_time(timestamp: i64) -> String {
     chrono::DateTime::from_timestamp(timestamp, 0)
         .map(|utc| {
@@ -51,14 +31,6 @@ fn pinned(directory: &Directory, show_offline: bool) -> impl Iterator<Item = &De
         .devices
         .iter()
         .filter(move |d| directory.star(d) && (show_offline || d.online != Some(false)))
-}
-
-fn property(label: &'static str, value: impl Into<SharedString>) -> Div {
-    h_flex()
-        .gap_3()
-        .min_h(px(36.))
-        .child(hint(label).w(px(82.)))
-        .child(div().flex_1().min_w_0().truncate().child(value.into()))
 }
 
 impl Desktop {
@@ -153,7 +125,11 @@ impl Desktop {
                                     .min_w_0()
                                     .flex_1()
                                     .child(div().truncate().child(session.username.clone()))
-                                    .child(hint(format!("{} · 主控端", account::local_platform()))),
+                                    .child(hint(format!(
+                                        "{} · {}",
+                                        account::local_platform(),
+                                        self.local_status()
+                                    ))),
                             ),
                     )
                     .child(chrome::divider())
@@ -177,7 +153,7 @@ impl Desktop {
         let title_row = h_flex()
             .h(px(36.))
             .gap_2()
-            .child(device_badge("本机", true))
+            .child(device_badge(self.local_status(), self.live.ready))
             .child(
                 div()
                     .min_w_0()
@@ -189,10 +165,10 @@ impl Desktop {
             )
             .child(menu);
         let os = account::local_platform();
-        let (status, copy_label) = match &self.local_peer {
-            Some(device) => (format!("{os}  ·  本机 ID  {}", device.id), "复制 ID"),
-            None => (format!("{os}  ·  当前登录"), "复制名称"),
-        };
+        let status = format!(
+            "{os}  ·  本机 ID  {}",
+            self.local_device_id().unwrap_or("等待分配")
+        );
         let identity = h_flex()
             .w_full()
             .px_6()
@@ -244,19 +220,7 @@ impl Desktop {
                 .icon(chrome::extra_icon(Extra::Clock))
                 .label("最近打开")
                 .on_click(cx.listener(|v, _, _, cx| v.go(Page::Recent, cx))),
-            Button::new("copy-local")
-                .ghost()
-                .icon(Glyph::Copy)
-                .label(copy_label)
-                .on_click(cx.listener(|v, _, _, cx| {
-                    let (value, message) = match &v.local_peer {
-                        Some(device) => (&device.id, "本机 ID 已复制"),
-                        None => (&v.local_name, "设备名称已复制"),
-                    };
-                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                    v.notice = message.into();
-                    cx.notify();
-                })),
+            self.copy_local_button("copy-local", cx),
             Button::new("local-settings")
                 .ghost()
                 .icon(Glyph::Settings)
@@ -266,11 +230,19 @@ impl Desktop {
         v_flex()
             .child(title_row.mb(px(20.)))
             .child(self.device_hero(false, identity, toolbar))
+            .when(!self.live.status.is_empty() && !self.live.ready, |page| {
+                page.child(
+                    hint(self.live.status.clone())
+                        .mt_3()
+                        .text_color(rgb(0x86610d)),
+                )
+            })
+            .child(self.local_peer_setting(cx).mt_3())
             .child(self.favorite_launchers(cx).mt_4())
     }
 
     // Keep shortcuts in sync with the current account's directory. Opening
-    // one leads to the device page, with the normal confirmation path intact.
+    // one leads to the device detail page.
     fn favorite_launchers(&self, cx: &Context<Self>) -> Div {
         let mut header = h_flex().h(px(22.)).child("快速启动").child(div().flex_1());
         let mut body = h_flex()
@@ -421,7 +393,7 @@ impl Desktop {
                     .rounded_md()
                     .child(glyph(Glyph::Info, BLUE))
                     .child(
-                        hint("每条记录代表一次登录。退出后，已建立的远程连接仍会保留。")
+                        hint("每条记录代表一次登录。退出该次登录后，对应的桌面连接也会断开。")
                             .flex_1()
                             .min_w_0(),
                     ),
@@ -523,6 +495,49 @@ impl Desktop {
         view
     }
 
+    fn identity_card(&self, cx: &Context<Self>) -> Div {
+        let id = self.local_device_id().unwrap_or("等待分配");
+        let connected = self.live.ready;
+        let color = if connected { 0x087e60 } else { 0x86610d };
+        let row = h_flex()
+            .gap_3()
+            .child(hint("本机 ID").flex_none())
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(id.to_owned()),
+            )
+            .child(self.copy_local_button("assist-copy-id", cx))
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_2()
+                    .child(div().flex_none().size(px(7.)).rounded_full().bg(rgb(color)))
+                    .child(hint(self.local_status()).text_color(rgb(color))),
+            );
+        panel()
+            .p_4()
+            .rounded_md()
+            .gap_2()
+            .child(row)
+            .when(!connected && !self.live.status.is_empty(), |card| {
+                card.child(hint(self.live.status.clone()).text_color(rgb(color)))
+            })
+            .when(cfg!(target_os = "macos"), |card| {
+                card.child(hint(
+                    "Mac 接收协助需允许屏幕录制，远程操作还需开启辅助功能权限。",
+                ))
+            })
+            .child(hint(if cfg!(any(windows, target_os = "macos")) {
+                "仅向可信的人提供 ID。收到协助请求时，请核对对方身份及操作权限。"
+            } else {
+                "此设备暂时只能发起连接。"
+            }))
+    }
+
     pub(super) fn assist_page(&self, cx: &Context<Self>) -> Div {
         let input = Input::new(&self.remote)
             .prefix(glyph(Glyph::Network, BLUE))
@@ -548,11 +563,13 @@ impl Desktop {
                     .on_click(cx.listener(|v, _, _, cx| v.launch(Target::Web, cx))),
             );
         v_flex()
-            .gap_5()
+            .gap_4()
             .child(title("开始协助").text_size(px(24.)))
+            .child(self.identity_card(cx))
             .child(
                 panel()
                     .rounded_md()
+                    .p_4()
                     .gap_3()
                     .child(
                         div()
@@ -560,9 +577,10 @@ impl Desktop {
                             .child("连接其他设备"),
                     )
                     .child(input)
-                    .child(hint("输入设备 ID 发起连接，仍需对方设备授权。"))
+                    .child(hint("输入同一站点的 10 位设备 ID，无需输入密码。"))
                     .child(actions),
             )
+            .child(self.local_peer_setting(cx))
             .child(
                 v_flex().gap_2().child("从我的设备选择").child(
                     device_toolbar([
@@ -587,19 +605,26 @@ impl Desktop {
         if self.busy() || self.session.is_none() {
             return;
         }
-        let (id, name, row) = match self.page {
+        let (id, name) = match self.page {
             Page::Assist => {
-                let id = self.remote.read(cx).value().trim().to_owned();
-                if id.is_empty() {
-                    self.notice = "请输入对方的设备 ID".into();
+                let value = self.remote.read(cx).value();
+                let id = value.trim();
+                if !account::valid_id(id) {
+                    self.notice = "请输入对方的 10 位数字设备 ID".into();
                     cx.notify();
                     return;
                 }
-                (id, "临时协助".to_string(), None)
+                (id.to_owned(), format!("远程协助 · {id}"))
             }
             Page::Device => match self.directory.selected() {
-                Some(d) if d.online != Some(false) => (d.id.clone(), device_name(d), d.row_id),
-                _ => return,
+                Some(d) if d.can_host() && d.online == Some(true) && d.row_id.is_some() => {
+                    (d.id.clone(), device_name(d))
+                }
+                _ => {
+                    self.notice = "设备不可用，请刷新后再试".into();
+                    cx.notify();
+                    return;
+                }
             },
             _ => return,
         };
@@ -608,141 +633,26 @@ impl Desktop {
             cx.notify();
             return;
         }
-        self.confirmation = Some(Confirmation {
-            origin: self.page,
-            id,
-            name,
-            row,
-            target,
-        });
-        if self.settings.confirm_launch {
-            self.go(Page::Confirm, cx)
-        } else {
-            self.finish_launch(self.settings.embedded_viewer, cx)
-        }
-    }
-
-    fn finish_launch(&mut self, embedded: bool, cx: &mut Context<Self>) {
-        let Some(intent) = self.confirmation.take() else {
-            return;
-        };
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        self.go(intent.origin, cx);
-        if self.is_local_id(&intent.id, cx) {
-            self.notice = LOCAL_TARGET.into();
+        if self
+            .directory
+            .devices
+            .iter()
+            .any(|d| d.id == id && !d.can_host())
+        {
+            self.notice = "该设备目前只能发起连接，无法接受协助".into();
             cx.notify();
             return;
         }
-        if !intent.valid(&self.directory) {
-            self.notice = "设备状态已改变，请重新选择".into();
-            return;
-        }
-        let opened_id = intent.id.clone();
-        #[cfg(windows)]
-        let ticket = self.viewers.ticket();
-        self.action(
-            if embedded {
-                "正在打开会话窗口"
-            } else {
-                "正在打开浏览器"
-            },
-            cx,
-            move || {
-                if intent.target == Target::Watch {
-                    session.check_watch()?;
-                }
-                let url = launch::destination(&session.site, &intent.id, intent.target)?;
-                #[cfg(windows)]
-                if embedded {
-                    return ticket.open(url);
-                }
-                open::that_detached(url.as_str()).map_err(|_| "无法打开默认浏览器".into())
-            },
-            move |v, _, _| {
-                if intent.origin == Page::Device {
-                    v.note_opened(&opened_id, intent.row, intent.target);
-                }
-                v.notice = if embedded {
-                    "请在独立窗口中登录并核对设备"
-                } else {
-                    "请在浏览器中核对账户和设备，继续连接"
-                }
-                .into();
-            },
-        );
-    }
-
-    pub(super) fn confirmation_page(&self, cx: &Context<Self>) -> Div {
-        let (Some(intent), Some(session)) = (&self.confirmation, &self.session) else {
-            return panel().child(hint("请求已取消"));
-        };
-        let back = intent.origin;
-        let embedded = self.settings.embedded_viewer;
-        v_flex().gap_4().child(title("确认远程连接")).child(
-            panel()
-                .gap_1()
-                .child(property(
-                    "连接方式",
-                    match intent.target {
-                        Target::Watch => "观看模式 · 不发送键盘或鼠标操作",
-                        Target::Web => "远程桌面",
-                    },
-                ))
-                .child(property("设备名称", intent.name.clone()))
-                .child(property("设备 ID", intent.id.clone()))
-                .child(property("登录账户", session.username.clone()))
-                .child(property("服务器", session.site.clone()))
-                .child(
-                    hint(if embedded {
-                        "独立窗口需单独登录和设备授权。退出客户端账号会关闭独立窗口。"
-                    } else {
-                        "将打开系统浏览器。对方设备仍按现有策略验证本次连接。"
-                    })
-                    .my_3(),
-                )
-                .child(
-                    h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("cancel-connect")
-                                .label("取消")
-                                .on_click(cx.listener(move |v, _, _, cx| v.go(back, cx))),
-                        )
-                        .when(embedded, |row| {
-                            row.child(
-                                Button::new("external-connect")
-                                    .label("用浏览器打开")
-                                    .on_click(
-                                        cx.listener(|v, _, _, cx| v.finish_launch(false, cx)),
-                                    ),
-                            )
-                        })
-                        .child(
-                            Button::new("continue-connect")
-                                .primary()
-                                .label(if embedded {
-                                    "打开会话窗口"
-                                } else {
-                                    "打开网页远程"
-                                })
-                                .on_click(
-                                    cx.listener(move |v, _, _, cx| v.finish_launch(embedded, cx)),
-                                ),
-                        ),
-                ),
-        )
+        self.call_live(id, name, target == Target::Watch, cx);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Confirmation, Directory, Page, Target, account::fixture};
+    use super::{Directory, Page, Target, account::fixture};
 
     #[test]
-    fn local_selection_and_both_launch_steps_block_only_the_marked_id() {
+    fn selection_and_assistance_exclude_the_server_assigned_local_id() {
         use super::{Desktop, LOCAL_TARGET, account};
         use gpui_kit::{AppContext, HeadlessAppContext, px, size};
         use std::sync::Arc;
@@ -761,9 +671,8 @@ mod tests {
         window
             .update(&mut cx, |v, w, cx| {
                 v.session = Some(account::fixture_session());
-                v.settings.confirm_launch = true;
-                let here = fixture("100100", "同名电脑", "Windows", Some(true));
-                let mut other = fixture("200200", "同名电脑", "Windows", Some(true));
+                let here = fixture("1234512345", "同名电脑", "Windows", Some(true));
+                let mut other = fixture("6789067890", "同名电脑", "Windows", Some(true));
                 other.row_id = Some(2);
                 v.local_peer = Some(here.clone());
                 v.directory.replace(vec![other.clone()]);
@@ -771,24 +680,25 @@ mod tests {
                 assert!(v.page == Page::Local && v.directory.selected.is_none());
                 v.go(Page::Assist, cx);
                 v.remote
-                    .update(cx, |input, cx| input.set_value(" 100100 ", w, cx));
+                    .update(cx, |input, cx| input.set_value(" 1234512345 ", w, cx));
                 for mode in [Target::Web, Target::Watch] {
                     v.notice.clear();
                     v.launch(mode, cx);
-                    assert!(v.page == Page::Assist && v.confirmation.is_none());
+                    assert!(v.page == Page::Assist);
                     assert_eq!(v.notice, LOCAL_TARGET);
                 }
+                v.remote
+                    .update(cx, |input, cx| input.set_value("0123456789", w, cx));
+                v.launch(Target::Web, cx);
+                assert!(v.notice.contains("10 位数字"));
                 v.select_device(other.id.clone(), cx);
                 assert!(v.page == Page::Device);
+                // Registration can complete before the directory refresh.
+                v.local_peer = None;
+                v.live.id = other.id;
                 v.launch(Target::Web, cx);
-                assert!(v.page == Page::Confirm && v.confirmation.is_some());
-                // Marking the target after confirmation was shown must also stop launch.
-                // Occupy the request gate so even a regression cannot start a browser.
-                v.local_peer = Some(other);
-                assert!(v.requests.start("测试占用").is_some());
-                v.finish_launch(false, cx);
                 assert_eq!(v.notice, LOCAL_TARGET);
-                assert!(v.confirmation.is_none());
+                assert!(!v.live.allow);
             })
             .unwrap();
     }
@@ -811,33 +721,5 @@ mod tests {
         assert_eq!(ids(&directory, false), ["online"]);
         directory.replace(vec![]);
         assert!(ids(&directory, true).is_empty());
-    }
-
-    #[test]
-    fn confirmation_tracks_owned_row_even_if_the_display_name_stays_the_same() {
-        let mut directory = Directory::default();
-        let mut d = fixture("100", "工作站", "Windows", Some(true));
-        directory.replace(vec![d.clone()]);
-        directory.selected = Some(d.id.clone());
-        let mut intent = Confirmation {
-            origin: Page::Device,
-            id: d.id.clone(),
-            name: d.name.clone(),
-            row: d.row_id,
-            target: Target::Web,
-        };
-        assert!(intent.valid(&directory));
-        intent.origin = Page::Local;
-        assert!(!intent.valid(&directory));
-        intent.origin = Page::Device;
-        d.online = Some(false);
-        directory.replace(vec![d.clone()]);
-        assert!(!intent.valid(&directory));
-        d.online = Some(true);
-        d.row_id = Some(27);
-        directory.replace(vec![d]);
-        assert!(!intent.valid(&directory));
-        directory.replace(vec![]);
-        assert!(!intent.valid(&directory));
     }
 }

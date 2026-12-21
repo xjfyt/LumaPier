@@ -87,6 +87,14 @@ enum Tool {
     Settings,
 }
 
+impl Device {
+    // The native registry reports canonical platform names. Online presence
+    // alone does not imply this version can share a desktop on that platform.
+    pub(super) fn can_host(&self) -> bool {
+        matches!(self.platform.as_str(), "Windows" | "macOS")
+    }
+}
+
 impl Tool {
     const ALL: [Self; 9] = [
         Self::Desktop,
@@ -116,7 +124,7 @@ impl Tool {
     }
 
     fn banner_target(online: Option<bool>) -> Self {
-        if online == Some(false) {
+        if online != Some(true) {
             Self::Refresh
         } else {
             Self::Desktop
@@ -125,7 +133,7 @@ impl Tool {
 
     fn available(self, d: &Device, busy: bool) -> bool {
         match self {
-            Self::Desktop | Self::Watch => !busy && d.online != Some(false),
+            Self::Desktop | Self::Watch => !busy && d.can_host() && d.online == Some(true),
             Self::Rename => !busy && d.favorite.is_some() && d.row_id.is_some(),
             Self::Favorite | Self::Refresh | Self::Sessions => !busy,
             _ => true,
@@ -468,6 +476,8 @@ impl Desktop {
                     .child(device_name(d)),
             )
             .child(menu)
+            .child(div().flex_1())
+            .child(hint(format!("ID  {}", d.id)).flex_none())
     }
 
     fn shortcut_area(&self, d: &Device, cx: &Context<Self>) -> Div {
@@ -663,12 +673,14 @@ impl Desktop {
             return hint("请重新选择设备");
         };
         let action = Tool::banner_target(d.online);
-        let offline = d.online == Some(false);
+        let offline = d.online != Some(true);
         let enter = match d.online {
+            Some(true) if !d.can_host() => hero_button("detail-enter", "此设备仅可主控", cx),
             Some(true) => hero_button("detail-enter", "进入桌面", cx).tooltip("打开远程桌面"),
             Some(false) => banner_action("detail-refresh", "刷新状态", Glyph::RefreshCw, cx)
                 .tooltip("设备离线，请确认已开机并联网"),
-            None => hero_button("detail-enter", "在网页中核对设备", cx).tooltip("暂未收到在线状态"),
+            None => banner_action("detail-refresh", "刷新状态", Glyph::RefreshCw, cx)
+                .tooltip("暂未收到在线状态"),
         }
         .disabled(!action.available(d, self.busy()))
         .on_click(cx.listener(move |v, _, w, cx| v.perform_tool(action, w, cx)));
@@ -752,10 +764,23 @@ mod tests {
     }
 
     #[test]
+    fn only_desktop_hosts_can_receive_calls() {
+        for platform in ["Linux", "Android", "Windows", "macOS"] {
+            let d = account::fixture("1234567890", "Laptop", platform, Some(true));
+            for mode in [Tool::Desktop, Tool::Watch] {
+                assert_eq!(
+                    mode.available(&d, false),
+                    matches!(platform, "Windows" | "macOS")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn offline_banner_refreshes_without_launching_a_session() {
         assert_eq!(Tool::banner_target(Some(false)), Tool::Refresh);
         assert_eq!(Tool::banner_target(Some(true)), Tool::Desktop);
-        assert_eq!(Tool::banner_target(None), Tool::Desktop);
+        assert_eq!(Tool::banner_target(None), Tool::Refresh);
     }
 
     #[test]
@@ -778,7 +803,7 @@ mod tests {
         assert!(Tool::Copy.available(&device, false));
         assert!(!Tool::Rename.available(&device, false));
         device.online = None;
-        assert!(Tool::Desktop.available(&device, false));
+        assert!(!Tool::Desktop.available(&device, false));
         device.online = Some(true);
         device.favorite = Some(true);
         assert!(Tool::Rename.available(&device, false));

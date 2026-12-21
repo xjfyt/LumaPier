@@ -389,7 +389,7 @@ impl Desktop {
                             .child("LumaPier"),
                     ),
             )
-            .child(controls)
+            .when(!self.live.viewing(), |bar| bar.child(controls))
     }
 }
 

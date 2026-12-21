@@ -1,4 +1,4 @@
-//! Grouped directory. The local controller is never a remote target.
+//! Grouped directory. The local installation is never a remote target.
 use super::{Desktop, Device, Directory, Page, account};
 use crate::ui::{self, BLUE, INK, MUTED, device_name, glyph, hint, platform_badge, status};
 use component::{
@@ -274,12 +274,12 @@ impl Desktop {
             );
         if steps {
             text = text
-                .child("1. 在另一台设备上，打开支持被控的 LumaPier 客户端。")
+                .child("1. 在另一台 Windows 或 Mac 电脑打开新版 LumaPier。")
                 .child("2. 在「设置 → 网络」核对站点，登录同一账号。")
-                .child("3. 完成设备绑定，或请管理员将该设备分配给你。")
-                .child(hint("登录不会自动开启被控。连接时仍需设备授权。"));
+                .child("3. 等待自动同步或点击刷新，再点「进入桌面」。")
+                .child(hint("可在对方的「开始协助」中允许同账号免确认连接。"));
         } else {
-            text = text.child("在其他设备上登录同一账号并绑定，即可在这里连接。");
+            text = text.child("在同一站点登录同一账号，其他电脑就会自动出现在这里。");
         }
         let mut actions = h_flex().mt(px(6.)).gap_2().child(
             Button::new("how-to-add")
@@ -390,7 +390,7 @@ impl Desktop {
             (
                 self.local_name.clone(),
                 account::local_platform(),
-                "当前登录",
+                self.local_status(),
                 BLUE,
                 "local".to_owned(),
             )
@@ -422,7 +422,12 @@ impl Desktop {
                     })),
             );
         } else {
-            details = details.child(hint("这是当前使用的电脑。点击名称查看本机和账号。"));
+            details = details
+                .child(hint(format!(
+                    "本机 ID  {}",
+                    self.local_device_id().unwrap_or("等待分配")
+                )))
+                .child(self.copy_local_button("directory-copy-local", cx));
         }
         let info = Popover::new(SharedString::from(format!("directory-info-{key}")))
             .anchor(Anchor::TopRight)
@@ -500,8 +505,23 @@ impl Desktop {
             .rounded(px(4.))
             .bg(white())
             .hover(|el| el.border_color(rgb(0xa4c8ff)).bg(rgb(0xfafdff)))
-            .child(label)
-            .child(info);
+            .child(label);
+        if device.is_some_and(|d| !d.can_host()) {
+            card = card.child(hint("仅可主控").flex_none());
+        } else if let Some(device) = device.filter(|d| d.online == Some(true)) {
+            let target = device.id.clone();
+            card = card.child(
+                Button::new("directory-connect")
+                    .small()
+                    .label("进入桌面")
+                    .disabled(self.busy())
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.select_device(target.clone(), cx);
+                        v.launch(crate::Target::Web, cx);
+                    })),
+            );
+        }
+        card = card.child(info);
         if let Some(d) = device {
             let id = d.id.clone();
             card = card.child(
@@ -548,7 +568,11 @@ impl Desktop {
         let favorites = self.page == Page::Favorites;
         let rows = self.listing.rows(
             &self.directory,
-            &self.local_name,
+            &format!(
+                "{} {}",
+                self.local_name,
+                self.local_device_id().unwrap_or_default()
+            ),
             &self.search.read(cx).value(),
             favorites,
             self.online_only,

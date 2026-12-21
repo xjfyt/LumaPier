@@ -1,6 +1,6 @@
 //! A protocol link can select a device after login. It never opens a session.
 use crate::account::normalize_site;
-use url::{Url, form_urlencoded};
+use url::form_urlencoded;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -88,51 +88,11 @@ pub fn incoming() -> Option<Handoff> {
     Handoff::parse(argument.to_str()?)
 }
 
-pub(super) fn destination(site: &str, id: &str, target: Target) -> Result<Url, String> {
-    if !valid_id(id) {
-        return Err("请输入有效的设备 ID，仅支持字母、数字、下划线和短横线".into());
-    }
-    let mut url = Url::parse(&normalize_site(site)?).map_err(|_| "无效的站点地址")?;
-    url.set_path("/webclient/");
-    let fragment = match target {
-        Target::Web => format!("/{id}"),
-        Target::Watch => format!("/?id={id}&mode=watch"),
-    };
-    url.set_fragment(Some(&fragment));
-    Ok(url)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     const SITE: &str = "https://example.test:8443";
     const URI: &str = "lumapier-desktop://handoff-v1/desktop/001234567?site=https%3A%2F%2Fexample.test%3A8443&account=42&row=9";
-
-    #[test]
-    fn web_only_prefills_the_target_in_the_fragment() {
-        assert_eq!(
-            destination(SITE, "Desk_A-2", Target::Web).unwrap().as_str(),
-            "https://example.test:8443/webclient/#/Desk_A-2"
-        );
-        for site in [
-            "http://example.test",
-            "https://x@example.test",
-            "https://example.test/?id",
-        ] {
-            assert!(destination(site, "Desk_A-2", Target::Web).is_err());
-            assert!(destination(site, "Desk_A-2", Target::Watch).is_err());
-        }
-    }
-
-    #[test]
-    fn watch_mode_is_explicit_and_only_in_the_fragment() {
-        let url = destination(SITE, "001Desk_A-2", Target::Watch).unwrap();
-        assert_eq!(
-            url.as_str(),
-            "https://example.test:8443/webclient/#/?id=001Desk_A-2&mode=watch"
-        );
-        assert!(url.query().is_none());
-    }
 
     #[test]
     fn console_handoff_requires_the_same_account_origin_and_record() {
@@ -167,8 +127,6 @@ mod tests {
             "a%2Fb",
             &"a".repeat(65),
         ] {
-            assert!(destination(SITE, id, Target::Web).is_err());
-            assert!(destination(SITE, id, Target::Watch).is_err());
             assert!(Handoff::parse(&URI.replace("001234567", id)).is_none());
         }
     }

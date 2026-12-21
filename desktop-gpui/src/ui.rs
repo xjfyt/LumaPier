@@ -84,10 +84,7 @@ impl Desktop {
             self.notice.clear();
             self.revoking = None;
             self.recent.cancel_clear();
-            if page != Page::Confirm {
-                self.confirmation = None;
-            }
-            if self.page == Page::Device && page != Page::Confirm {
+            if self.page == Page::Device {
                 self.details.reset();
             }
         }
@@ -178,6 +175,16 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.live.viewing() {
+            return v_flex()
+                .size_full()
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|v, event, _, cx| v.live_key_down(event, cx)))
+                .on_key_up(cx.listener(|v, event, _, cx| v.live_key_up(event, cx)))
+                .on_modifiers_changed(cx.listener(|v, event, _, _| v.live_modifiers(event)))
+                .child(self.title_bar(cx))
+                .child(self.live_screen(cx));
+        }
         self.details.fit_height(w.viewport_size().height);
         let compact = w.viewport_size().width < px(900.);
         let mut content = v_flex().bg(rgb(PAPER)).flex_1().min_w_0().h_full();
@@ -210,7 +217,6 @@ impl Render for Desktop {
             Page::Local => self.local_page(cx),
             Page::Sessions => self.sessions_page(cx),
             Page::Recent => self.recent_page(cx),
-            Page::Confirm => self.confirmation_page(cx),
             Page::Assist => self.assist_page(cx),
             Page::Settings => self.settings_page(cx),
             Page::Displays => self.displays_page(cx),
@@ -259,6 +265,7 @@ impl Render for Desktop {
                 }
             }))
             .child(self.title_bar(cx))
+            .when(self.live.engaged(), |root| root.child(self.live_banner(cx)))
             .child(
                 h_flex()
                     .w_full()

@@ -52,10 +52,8 @@ pub(super) struct Settings {
     home_index: usize,
     pub(super) reduce_motion: bool,
     pub(super) show_offline: bool,
-    pub(super) confirm_launch: bool,
     pub(super) remember_devices: bool,
     pub(super) close_to_tray: bool,
-    pub(super) embedded_viewer: bool,
     pub(super) auto_refresh: bool,
     shortcuts: bool,
     keys: [u8; 4],
@@ -73,10 +71,8 @@ impl Default for Settings {
             home_index: 0,
             reduce_motion: false,
             show_offline: true,
-            confirm_launch: true,
             remember_devices: true,
             close_to_tray: true,
-            embedded_viewer: cfg!(windows),
             auto_refresh: true,
             shortcuts: true,
             keys: DEFAULT_KEYS,
@@ -199,11 +195,8 @@ impl Settings {
             .unwrap_or(0) as usize;
         settings.reduce_motion = value["reduce_motion"].as_bool().unwrap_or(false);
         settings.show_offline = value["show_offline"].as_bool().unwrap_or(true);
-        settings.embedded_viewer =
-            cfg!(windows) && value["embedded_viewer"].as_bool().unwrap_or(true);
         settings.close_to_tray = value["close_to_tray"].as_bool().unwrap_or(true);
         settings.remember_devices = value["remember_devices"].as_bool().unwrap_or(true);
-        settings.confirm_launch = value["confirm_launch"].as_bool().unwrap_or(true);
         settings.auto_refresh = value["auto_refresh"].as_bool().unwrap_or(true);
         settings.shortcuts = value["shortcuts"].as_bool().unwrap_or(true);
         if let Ok(keys) = serde_json::from_value::<[u8; 4]>(value["keys"].clone())
@@ -224,7 +217,7 @@ impl Settings {
         let Some(path) = &self.storage else { return };
         let data = json!({
             "version": 1, "home": self.home_index, "reduce_motion": self.reduce_motion,
-            "show_offline": self.show_offline, "confirm_launch": self.confirm_launch, "embedded_viewer": self.embedded_viewer,
+            "show_offline": self.show_offline,
             "remember_devices": self.remember_devices, "close_to_tray": self.close_to_tray,
             "auto_refresh": self.auto_refresh, "shortcuts": self.shortcuts,
             "keys": self.keys, "site": self.site,
@@ -433,7 +426,7 @@ impl Desktop {
                 cx,
                 Glyph::RefreshCw,
                 "自动刷新设备",
-                "定期同步列表、收藏和在线状态",
+                "浏览设备时每 10 秒同步列表、收藏和在线状态",
                 |s| &mut s.auto_refresh,
                 s.auto_refresh,
             ))
@@ -490,28 +483,7 @@ impl Desktop {
     }
 
     fn settings_security(&self, cx: &Context<Self>) -> Div {
-        let mut page = v_flex()
-            .gap(px(6.))
-            .flex_none()
-            .child(self.preference_toggle(
-                cx,
-                Glyph::CircleCheck,
-                "连接前确认",
-                "发起连接前再次核对目标。关闭后仍需设备授权。",
-                |s| &mut s.confirm_launch,
-                self.settings.confirm_launch,
-            ));
-        #[cfg(windows)]
-        {
-            page = page.child(self.preference_toggle(
-                cx,
-                Glyph::LayoutDashboard,
-                "独立会话窗口",
-                "在 WebView2 中单独登录，关闭此选项后使用默认浏览器",
-                |s| &mut s.embedded_viewer,
-                self.settings.embedded_viewer,
-            ));
-        }
+        let mut page = v_flex().gap(px(6.)).flex_none();
         if let Some(session) = &self.session {
             page = page.child(self.local_peer_setting(cx));
             page = page.child(item(
@@ -877,12 +849,11 @@ mod tests {
     }
 
     #[test]
-    fn defaults_do_not_read_the_installed_app_and_keep_confirmation_on() {
+    fn defaults_do_not_read_the_installed_app() {
         assert!(config_dir().is_none());
         let s = Settings::load();
         assert!(s.storage.is_none());
-        assert!(s.confirm_launch && s.show_offline && s.auto_refresh);
-        assert_eq!(s.embedded_viewer, cfg!(windows));
+        assert!(s.show_offline && s.auto_refresh);
         assert!(s.remember_devices && s.close_to_tray);
         assert!(!s.reduce_motion);
         assert!(s.home() == Page::Directory);
@@ -895,7 +866,6 @@ mod tests {
         s.site = Some("https://example.org".into());
         s.home_index = 2;
         s.show_offline = false;
-        s.embedded_viewer = false;
         s.remember_devices = false;
         s.close_to_tray = false;
         s.reduce_motion = true;
@@ -905,10 +875,11 @@ mod tests {
         s.auto_refresh = false;
         s.save();
         let saved = read_config(&path).unwrap();
-        assert_eq!(saved.as_object().unwrap().len(), 12);
+        assert_eq!(saved.as_object().unwrap().len(), 10);
+        assert!(saved.get("allow").is_none());
         let snapshot = Settings::load_path(Some(path.clone()));
         fs::remove_file(path).unwrap();
-        assert!(!snapshot.embedded_viewer && !snapshot.remember_devices && !snapshot.close_to_tray);
+        assert!(!snapshot.remember_devices && !snapshot.close_to_tray);
         assert!(snapshot.home() == Page::Assist);
         assert!(snapshot.reduce_motion && !snapshot.show_offline && !snapshot.auto_refresh);
         assert_eq!(snapshot.site_or_default(), "https://example.org");
@@ -922,13 +893,13 @@ mod tests {
             &path,
             &json!({
                 "version":1, "home":9999,"keys":[1,1,3,4],
-                "confirm_launch":"false","site":"https://example.org/unsafe/path"
+                "site":"https://example.org/unsafe/path"
             }),
         )
         .unwrap();
         let s = Settings::load_path(Some(path.clone()));
         fs::remove_file(path).unwrap();
-        assert!(s.site.is_none() && s.confirm_launch);
+        assert!(s.site.is_none());
         assert_eq!(s.keys, DEFAULT_KEYS);
         assert!(s.home() == Page::Directory);
     }
