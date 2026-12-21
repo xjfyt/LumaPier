@@ -128,23 +128,23 @@ prebuild)
 
 	#
 	# Extract required versions for NDK, Rust, Flutter from
-	# '.github/workflows/flutter-build.yml'
+	# '.github/workflows/lumapier-source.yml'
 	#
 
 	CARGO_NDK_VERSION="$(yq -r \
 		.env.CARGO_NDK_VERSION \
-		.github/workflows/flutter-build.yml)"
+		.github/workflows/lumapier-source.yml)"
 
 	# Flutter used to compile main Rustdesk library
 
 	FLUTTER_VERSION="$(yq -r \
 		.env.ANDROID_FLUTTER_VERSION \
-		.github/workflows/flutter-build.yml)"
+		.github/workflows/lumapier-source.yml)"
 
 	if [ -z "${FLUTTER_VERSION}" ]; then
 		FLUTTER_VERSION="$(yq -r \
 			.env.FLUTTER_VERSION \
-			.github/workflows/flutter-build.yml)"
+			.github/workflows/lumapier-source.yml)"
 	fi
 
 	# Flutter used to compile Flutter<->Rust bridge files
@@ -163,15 +163,15 @@ prebuild)
 
 	NDK_VERSION="$(yq -r \
 		.env.NDK_VERSION \
-		.github/workflows/flutter-build.yml)"
+		.github/workflows/lumapier-source.yml)"
 
 	RUST_VERSION="$(yq -r \
 		.env.RUST_VERSION \
-		.github/workflows/flutter-build.yml)"
+		.github/workflows/lumapier-source.yml)"
 
 	VCPKG_COMMIT_ID="$(yq -r \
 		.env.VCPKG_COMMIT_ID \
-		.github/workflows/flutter-build.yml)"
+		.github/workflows/lumapier-source.yml)"
 
 	if [ -z "${CARGO_NDK_VERSION}" ] || [ -z "${FLUTTER_VERSION}" ] ||
 		[ -z "${FLUTTER_BRIDGE_VERSION}" ] ||
@@ -409,24 +409,24 @@ build)
 
 	#
 	# Extract required versions for NDK, Rust, Flutter from
-	# '.github/workflows/flutter-build.yml'
+	# '.github/workflows/lumapier-source.yml'
 	#
 
 	# Flutter used to compile main Rustdesk library
 
 	FLUTTER_VERSION="$(yq -r \
 		.env.ANDROID_FLUTTER_VERSION \
-		.github/workflows/flutter-build.yml)"
+		.github/workflows/lumapier-source.yml)"
 
 	if [ -z "${FLUTTER_VERSION}" ]; then
 		FLUTTER_VERSION="$(yq -r \
 			.env.FLUTTER_VERSION \
-			.github/workflows/flutter-build.yml)"
+			.github/workflows/lumapier-source.yml)"
 	fi
 
 	NDK_VERSION="$(yq -r \
 		.env.NDK_VERSION \
-		.github/workflows/flutter-build.yml)"
+		.github/workflows/lumapier-source.yml)"
 
 	# Map NDK version to revision
 	NDK_VERSION="$(curl https://gitlab.com/fdroid/android-sdk-transparency-log/-/raw/master/signed/checksums.json |

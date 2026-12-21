@@ -208,10 +208,6 @@ fn main() -> Result<()> {
     let win = ico(&sizes.map(|n| (n, png[&(n, Clear)].as_slice())));
     output(Path::new("res/icon.ico"), &win)?;
     output(
-        Path::new("flutter/windows/runner/resources/app_icon.ico"),
-        &win,
-    )?;
-    output(
         Path::new("res/tray-icon.ico"),
         &ico(&[(32, &png[&(32, Clear)])]),
     )?;
@@ -230,7 +226,7 @@ fn main() -> Result<()> {
         (b"ic14", 512),
     ];
     output(
-        Path::new("flutter/macos/Runner/AppIcon.icns"),
+        Path::new("desktop-gpui/assets/LumaPier.icns"),
         &icns(&apple.map(|(name, n)| (name, png[&(n, Mac)].as_slice()))),
     )?;
     output(Path::new("res/mac-icon.png"), &png[&(1024, Mac)])?;
