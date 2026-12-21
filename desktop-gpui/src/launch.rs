@@ -1,240 +1,211 @@
-//! A click requests a local confirmation. A URI is public input, never a grant.
+//! A protocol link can select a device after login. It never opens a session.
 use crate::account::normalize_site;
-use url::Url;
+use url::{Url, form_urlencoded};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Web,
-    Native,
-    FileTransfer,
-    ViewOnly,
+    Watch,
 }
 
-pub fn supported(target: Target) -> bool {
-    match target {
-        Target::Web => true,
-        Target::Native | Target::FileTransfer | Target::ViewOnly => cfg!(windows),
-    }
-}
-
-fn destination(
-    site: &str,
-    account_guid: &str,
-    id: &str,
-    row_id: Option<i32>,
-    target: Target,
-) -> Result<Url, String> {
-    // Deliberately narrower than manual connect: no IPs, alternate servers,
-    // relay suffixes, command line options or embedded parameters.
-    if !(1..=64).contains(&id.len())
-        || !id.as_bytes()[0].is_ascii_alphanumeric()
-        || !id
+fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-    {
+}
+
+fn positive_id(value: &str) -> Option<i32> {
+    let number = value.parse::<i32>().ok()?;
+    (number > 0 && number.to_string() == value).then_some(number)
+}
+
+#[derive(Clone)]
+pub struct Handoff {
+    pub site: String,
+    pub account: String,
+    pub row: i32,
+    pub id: String,
+}
+
+impl Handoff {
+    pub fn parse(raw: &str) -> Option<Self> {
+        if raw.len() > 1024 || raw.contains('#') || !raw.bytes().all(|b| b.is_ascii_graphic()) {
+            return None;
+        }
+        // Check the exact route before any URL parser can normalize path segments.
+        let path = raw
+            .strip_prefix("lumapier-desktop://handoff-v1/desktop/")
+            .or_else(|| raw.strip_prefix("lumapier://handoff-v1/desktop/"))?;
+        let (id, query) = path.split_once('?')?;
+        if !valid_id(id) || query.split('&').count() != 3 {
+            return None;
+        }
+
+        let (mut site, mut account, mut row) = (None, None, None);
+        for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+            match key.as_ref() {
+                "site" if site.is_none() => {
+                    // Only accept a serialized origin, just like window.location.origin.
+                    let origin = normalize_site(&value).ok()?;
+                    if origin != value {
+                        return None;
+                    }
+                    site = Some(origin);
+                }
+                "account" if account.is_none() => {
+                    positive_id(&value)?;
+                    account = Some(value.into_owned());
+                }
+                "row" if row.is_none() => row = Some(positive_id(&value)?),
+                _ => return None,
+            }
+        }
+        Some(Self {
+            site: site?,
+            account: account?,
+            row: row?,
+            id: id.to_owned(),
+        })
+    }
+
+    /// Compare against a freshly fetched record from the signed-in owner's directory.
+    pub fn matches(&self, site: &str, account: &str, id: &str, row: Option<i32>) -> bool {
+        self.account == account
+            && self.id == id
+            && Some(self.row) == row
+            && normalize_site(site).is_ok_and(|origin| origin == self.site)
+    }
+}
+
+pub fn incoming() -> Option<Handoff> {
+    let mut args = std::env::args_os().skip(1);
+    let argument = args.next()?;
+    if args.next().is_some() {
+        return None;
+    }
+    Handoff::parse(argument.to_str()?)
+}
+
+fn destination(site: &str, id: &str, target: Target) -> Result<Url, String> {
+    if !valid_id(id) {
         return Err("请输入有效的设备 ID，仅支持字母、数字、下划线和短横线".into());
     }
-    let site = normalize_site(site)?;
-    let mode = match target {
-        Target::Web => {
-            let mut url = Url::parse(&site).map_err(|_| "无效的站点地址")?;
-            url.set_path("/webclient/");
-            url.set_fragment(Some(&format!("/{id}")));
-            return Ok(url);
-        }
-        Target::Native => "desktop",
-        Target::ViewOnly => "view",
-        Target::FileTransfer => "file",
+    let mut url = Url::parse(&normalize_site(site)?).map_err(|_| "无效的站点地址")?;
+    url.set_path("/webclient/");
+    let fragment = match target {
+        Target::Web => format!("/{id}"),
+        Target::Watch => format!("/?id={id}&mode=watch"),
     };
-    let row = row_id
-        .filter(|n| *n > 0)
-        .ok_or("原生连接需要新版服务端的账户设备目录，请刷新或使用网页连接")?;
-    if !account_guid
-        .parse::<i32>()
-        .is_ok_and(|n| n > 0 && n.to_string() == account_guid)
-    {
-        return Err("账户信息不完整，请重新登录".into());
-    }
-    let mut link = Url::parse("lumapier://handoff-v1").map_err(|_| "无法生成连接请求")?;
-    link.set_path(&format!("/{mode}/{id}"));
-    link.query_pairs_mut()
-        .append_pair("site", &site)
-        .append_pair("account", account_guid)
-        .append_pair("row", &row.to_string());
-    Ok(link)
+    url.set_fragment(Some(&fragment));
+    Ok(url)
 }
 
 pub fn launch(
     site: &str,
-    account_guid: &str,
+    _account_guid: &str,
     id: &str,
-    row_id: Option<i32>,
+    _row_id: Option<i32>,
     target: Target,
 ) -> Result<(), String> {
-    if !supported(target) {
-        return Err("此平台暂不支持该操作，请使用网页连接".into());
-    }
-    let url = destination(site, account_guid, id, row_id, target)?;
-    if target == Target::Web {
-        return open::that_detached(url.as_str()).map_err(|_| "无法打开默认浏览器".into());
-    }
-    #[cfg(windows)]
-    return installed::request(&url);
-    #[cfg(not(windows))]
-    Err("请使用网页连接".into())
-}
-
-#[cfg(windows)]
-mod installed {
-    use std::{
-        ffi::OsString,
-        fs,
-        os::windows::{ffi::OsStringExt, fs::MetadataExt},
-        path::{Path, PathBuf},
-        process::{Command, Stdio},
-    };
-
-    // Resolve the system installation directory independently of PATH, the
-    // working directory, environment overrides and protocol registrations.
-    fn program_files() -> Option<PathBuf> {
-        #[link(name = "shell32")]
-        unsafe extern "system" {
-            fn SHGetFolderPathW(
-                hwnd: isize,
-                folder: i32,
-                token: isize,
-                flags: u32,
-                path: *mut u16,
-            ) -> i32;
-        }
-        const CSIDL_PROGRAM_FILES: i32 = 0x26;
-        let mut path = [0u16; 260];
-        // SAFETY: SHGetFolderPathW writes at most MAX_PATH UTF-16 code units
-        // into this live stack buffer. Both optional handles are null.
-        if unsafe { SHGetFolderPathW(0, CSIDL_PROGRAM_FILES, 0, 0, path.as_mut_ptr()) } != 0 {
-            return None;
-        }
-        let len = path.iter().position(|c| *c == 0)?;
-        Some(PathBuf::from(OsString::from_wide(&path[..len])))
-    }
-
-    fn regular(path: &Path, directory: bool) -> bool {
-        const REPARSE_POINT: u32 = 0x400;
-        fs::symlink_metadata(path).is_ok_and(|meta| {
-            meta.file_attributes() & REPARSE_POINT == 0
-                && if directory {
-                    meta.is_dir()
-                } else {
-                    meta.is_file()
-                }
-        })
-    }
-
-    pub(super) fn executable(root: &Path) -> Option<PathBuf> {
-        let app = root.join("LumaPier");
-        if !root.is_absolute() || !regular(root, true) || !regular(&app, true) {
-            return None;
-        }
-        ["LumaPier.exe", "librustdesk.dll", "flutter_windows.dll"]
-            .iter()
-            .all(|name| regular(&app.join(name), false))
-            .then(|| app.join("LumaPier.exe"))
-    }
-
-    pub(super) fn request(url: &url::Url) -> Result<(), String> {
-        let exe = program_files()
-            .and_then(|root| executable(&root))
-            .ok_or("未找到标准目录中的 LumaPier 安装版，请安装新版客户端或使用网页连接")?;
-        let dir = exe.parent().ok_or("客户端安装路径无效")?;
-        Command::new(&exe)
-            .current_dir(dir)
-            .arg(url.as_str())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map(|_| ())
-            .map_err(|_| "无法启动 LumaPier 安装版".into())
-    }
+    // This route only prefills the browser UI. No account information leaves the app.
+    open::that_detached(destination(site, id, target)?.as_str())
+        .map_err(|_| "无法打开默认浏览器".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     const SITE: &str = "https://example.test:8443";
+    const URI: &str = "lumapier-desktop://handoff-v1/desktop/001234567?site=https%3A%2F%2Fexample.test%3A8443&account=42&row=9";
 
     #[test]
     fn web_only_prefills_the_target_in_the_fragment() {
-        let url = destination(SITE, "42", "Desk_A-2", None, Target::Web).unwrap();
         assert_eq!(
-            url.as_str(),
+            destination(SITE, "Desk_A-2", Target::Web).unwrap().as_str(),
             "https://example.test:8443/webclient/#/Desk_A-2"
         );
-    }
-
-    #[test]
-    fn handoff_matches_flutter_protocol_for_each_allowed_mode() {
-        for (target, mode) in [
-            (Target::Native, "desktop"),
-            (Target::ViewOnly, "view"),
-            (Target::FileTransfer, "file"),
-        ] {
-            let url = destination(SITE, "42", "001234567", Some(9), target).unwrap();
-            assert_eq!(
-                url.as_str(),
-                format!(
-                    "lumapier://handoff-v1/{mode}/001234567?site=https%3A%2F%2Fexample.test%3A8443&account=42&row=9"
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_direct_connections_overrides_and_missing_identity() {
-        for id in [
-            "",
-            "a/b",
-            "a&b",
-            "a@host",
-            "127.0.0.1",
-            "-arg",
-            "a\nb",
-            "a?token",
-            &"a".repeat(65),
-        ] {
-            assert!(destination(SITE, "42", id, Some(1), Target::Native).is_err());
-        }
-        for account in ["", "0", "-1", "042", "42&password=123"] {
-            assert!(destination(SITE, account, "desk", Some(1), Target::Native).is_err());
-        }
-        for row in [None, Some(0), Some(-1)] {
-            assert!(destination(SITE, "42", "desk", row, Target::ViewOnly).is_err());
-        }
         for site in [
             "http://example.test",
             "https://x@example.test",
             "https://example.test/?id",
         ] {
-            assert!(destination(site, "42", "desk", Some(1), Target::Web).is_err());
+            assert!(destination(site, "Desk_A-2", Target::Web).is_err());
+            assert!(destination(site, "Desk_A-2", Target::Watch).is_err());
         }
     }
 
-    #[cfg(windows)]
     #[test]
-    fn only_accepts_an_installed_flutter_layout() -> std::io::Result<()> {
-        use std::fs;
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        let dir = root.join("LumaPier");
-        fs::create_dir_all(&dir)?;
-        fs::write(dir.join("LumaPier.exe"), [])?;
-        assert_eq!(installed::executable(&root), None);
-        fs::write(dir.join("librustdesk.dll"), [])?;
-        fs::write(dir.join("flutter_windows.dll"), [])?;
-        assert_eq!(installed::executable(&root), Some(dir.join("LumaPier.exe")));
-        for name in ["LumaPier.exe", "librustdesk.dll", "flutter_windows.dll"] {
-            fs::remove_file(dir.join(name))?;
+    fn watch_mode_is_explicit_and_only_in_the_fragment() {
+        let url = destination(SITE, "001Desk_A-2", Target::Watch).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://example.test:8443/webclient/#/?id=001Desk_A-2&mode=watch"
+        );
+        assert!(url.query().is_none());
+    }
+
+    #[test]
+    fn console_handoff_requires_the_same_account_origin_and_record() {
+        for uri in [
+            URI.to_owned(),
+            URI.replace("lumapier-desktop:", "lumapier:"),
+        ] {
+            let target = Handoff::parse(&uri).unwrap();
+            assert!(target.matches(SITE, "42", "001234567", Some(9)));
+            assert!(target.matches("https://EXAMPLE.test:8443/", "42", "001234567", Some(9)));
+            assert!(!target.matches("https://example.test", "42", "001234567", Some(9)));
+            assert!(!target.matches(SITE, "41", "001234567", Some(9)));
+            assert!(!target.matches(SITE, "42", "1234567", Some(9)));
+            assert!(!target.matches(SITE, "42", "001234567", None));
+            assert!(!target.matches(SITE, "42", "001234567", Some(10)));
         }
-        fs::remove_dir(dir)?;
-        fs::remove_dir(root)
+    }
+
+    #[test]
+    fn rejects_invalid_targets_in_both_directions() {
+        for id in [
+            "",
+            "a/b",
+            "../desk",
+            "a&b",
+            "a&mode=control",
+            "a@host",
+            "127.0.0.1",
+            "-arg",
+            "a\nb",
+            "a?token",
+            "a%2Fb",
+            &"a".repeat(65),
+        ] {
+            assert!(destination(SITE, id, Target::Web).is_err());
+            assert!(destination(SITE, id, Target::Watch).is_err());
+            assert!(Handoff::parse(&URI.replace("001234567", id)).is_none());
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_modes_ambiguous_fields_and_invalid_origins() {
+        for (needle, replacement) in [
+            ("handoff-v1", "connect"),
+            ("desktop/", "view/"),
+            ("desktop/", "file/"),
+            ("https%3A", "http%3A"),
+            ("example.test", "user%40example.test"),
+            ("example.test", "example.test%2Fpath"),
+            ("example.test", "%0Aexample.test"),
+            ("row=9", "account=9"),
+            ("row=9", "row=9&row=9"),
+            ("row=9", "row=9&auth=abc"),
+            ("row=9", "row=9#other"),
+            ("row=9", "row=2147483648"),
+            ("account=42", "account=0"),
+            ("account=42", "account=042"),
+            ("account=42", "account=-42"),
+            ("account=42", "account=42%20"),
+        ] {
+            assert!(Handoff::parse(&URI.replace(needle, replacement)).is_none());
+        }
     }
 }

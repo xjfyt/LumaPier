@@ -1,0 +1,676 @@
+//! Remote device detail. Local shortcuts carry actions only: no IDs, URLs or credentials.
+use super::*;
+use crate::ui::{BLUE, LINE, device_name, glyph, hint, status};
+use component::{
+    Disableable, IconName as Glyph,
+    button::{Button, ButtonVariants},
+    h_flex,
+    input::Input,
+    popover::Popover,
+    v_flex,
+};
+use gpui_kit::prelude::*;
+use std::{fs, path::Path};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tool {
+    Desktop,
+    Watch,
+    Copy,
+    Favorite,
+    Rename,
+    Refresh,
+    Assist,
+    Sessions,
+    Settings,
+}
+
+impl Tool {
+    const ALL: [Self; 9] = [
+        Self::Desktop,
+        Self::Watch,
+        Self::Copy,
+        Self::Favorite,
+        Self::Rename,
+        Self::Refresh,
+        Self::Assist,
+        Self::Sessions,
+        Self::Settings,
+    ];
+
+    fn info(self, favorite: bool) -> (&'static str, &'static str, Glyph) {
+        match self {
+            Self::Desktop => ("desktop", "进入桌面", Glyph::Globe),
+            Self::Watch => ("watch", "观看模式", Glyph::Eye),
+            Self::Copy => ("copy", "复制 ID", Glyph::Copy),
+            Self::Favorite if favorite => ("favorite", "取消收藏", Glyph::StarFill),
+            Self::Favorite => ("favorite", "收藏设备", Glyph::Star),
+            Self::Rename => ("rename", "修改备注", Glyph::FileText),
+            Self::Refresh => ("refresh", "刷新状态", Glyph::RefreshCw),
+            Self::Assist => ("assist", "开始协助", Glyph::Network),
+            Self::Sessions => ("sessions", "登录设备", Glyph::CircleUser),
+            Self::Settings => ("settings", "设置", Glyph::Settings),
+        }
+    }
+
+    fn available(self, d: &Device, busy: bool) -> bool {
+        match self {
+            Self::Desktop | Self::Watch => !busy && d.online != Some(false),
+            Self::Rename => !busy && d.favorite.is_some() && d.row_id.is_some(),
+            Self::Favorite | Self::Refresh | Self::Sessions => !busy,
+            _ => true,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Shortcuts(Vec<Tool>);
+
+impl Shortcuts {
+    fn read(path: &Path) -> Option<Self> {
+        if fs::metadata(path).ok()?.len() > 4096 {
+            return None;
+        }
+        let keys: Vec<String> = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let mut tools = Self::default();
+        for key in keys {
+            if let Some(t) = Tool::ALL.into_iter().find(|t| t.info(false).0 == key)
+                && !tools.0.contains(&t)
+            {
+                tools.0.push(t);
+            }
+        }
+        Some(tools)
+    }
+
+    fn save(&self, root: &Path) -> std::io::Result<()> {
+        fs::create_dir_all(root)?;
+        let keys: Vec<_> = self.0.iter().map(|t| t.info(false).0).collect();
+        let temp = root.join(format!("shortcuts-{}.tmp", uuid::Uuid::new_v4()));
+        let result = fs::write(&temp, serde_json::to_vec(&keys)?)
+            .and_then(|_| fs::rename(&temp, root.join("shortcuts.json")));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result
+    }
+
+    fn change(&mut self, tool: Tool, change: Change) {
+        let pos = self.0.iter().position(|t| *t == tool);
+        match (pos, change) {
+            (None, Change::Add) => self.0.push(tool),
+            (Some(i), Change::Left) if i > 0 => self.0.swap(i, i - 1),
+            (Some(i), Change::Right) if i + 1 < self.0.len() => self.0.swap(i, i + 1),
+            (Some(i), Change::Remove) => {
+                self.0.remove(i);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Add,
+    Left,
+    Right,
+    Remove,
+}
+
+pub(super) struct DetailState {
+    menu: bool,
+    edit: Option<Device>,
+    alias: Entity<InputState>,
+    shortcuts: Shortcuts,
+    draft: Option<Shortcuts>,
+}
+
+impl DetailState {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Desktop>) -> Self {
+        let alias = cx.new(|cx| InputState::new(window, cx).placeholder("清空备注后恢复设备名称"));
+        cx.subscribe(&alias, |view, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) && view.page == Page::Device {
+                view.save_alias(cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&cx.entity(), window, |view, _, _: &ResetInputs, w, cx| {
+            view.details
+                .alias
+                .update(cx, |state, cx| state.set_value("", w, cx));
+        })
+        .detach();
+        let shortcuts = settings::config_dir()
+            .and_then(|p| Shortcuts::read(&p.join("shortcuts.json")))
+            .unwrap_or_default();
+        Self {
+            menu: false,
+            edit: None,
+            alias,
+            shortcuts,
+            draft: None,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.edit = None;
+        self.draft = None;
+        self.menu = false;
+    }
+}
+
+impl Desktop {
+    fn tool_enabled(&self, tool: Tool, d: &Device) -> bool {
+        // 收藏与备注共享服务端的偏好版本，编辑时先保留当前草稿。
+        if self.details.edit.is_some() && matches!(tool, Tool::Rename | Tool::Favorite) {
+            return false;
+        }
+        tool.available(d, self.busy())
+    }
+
+    fn perform_tool(&mut self, tool: Tool, w: &mut Window, cx: &mut Context<Self>) {
+        self.details.menu = false;
+        let Some(d) = self.directory.selected() else {
+            return;
+        };
+        if self.page != Page::Device || !self.tool_enabled(tool, d) {
+            return;
+        }
+        self.notice.clear();
+        match tool {
+            Tool::Desktop => self.launch(Target::Web, cx),
+            Tool::Watch => self.launch(Target::Watch, cx),
+            Tool::Favorite => self.favorite(cx),
+            Tool::Copy => {
+                cx.write_to_clipboard(ClipboardItem::new_string(d.id.clone()));
+                self.notice = "已复制设备 ID".into();
+            }
+            Tool::Rename => {
+                self.details.edit = Some(d.clone());
+                self.details.alias.update(cx, |state, cx| {
+                    state.set_value(d.alias.clone(), w, cx);
+                    state.focus(w, cx);
+                });
+            }
+            Tool::Refresh => self.refresh(cx),
+            Tool::Assist => self.go(Page::Assist, cx),
+            Tool::Sessions => self.go(Page::Sessions, cx),
+            Tool::Settings => self.go(Page::Settings, cx),
+        }
+        cx.notify();
+    }
+
+    fn save_alias(&mut self, cx: &mut Context<Self>) {
+        let (Some(session), Some(d)) = (self.session.clone(), self.details.edit.clone()) else {
+            return;
+        };
+        if self.busy() || self.page != Page::Device {
+            return;
+        }
+        // Submit the version from the start of editing, even if a periodic
+        // refresh observed another client's newer preference in the meantime.
+        if !self
+            .directory
+            .selected()
+            .is_some_and(|now| now.id == d.id && now.row_id == d.row_id)
+        {
+            self.details.reset();
+            self.notice = "设备记录已变更，请重新选择设备".into();
+            cx.notify();
+            return;
+        }
+        let alias = self.details.alias.read(cx).value().trim().to_owned();
+        if alias.chars().count() > 128 || alias.chars().any(char::is_control) {
+            self.notice = "备注最多 128 个字符，不能包含控制字符".into();
+            cx.notify();
+            return;
+        }
+        if alias == d.alias {
+            self.details.edit = None;
+            cx.notify();
+            return;
+        }
+        let row = d.row_id;
+        self.action(
+            "正在保存备注",
+            cx,
+            move || session.set_alias(&d, &alias),
+            move |view, _, cx| {
+                if view.details.edit.as_ref().is_some_and(|d| d.row_id == row) {
+                    view.details.edit = None;
+                }
+                view.refresh(cx);
+            },
+        );
+    }
+
+    fn tool_button(
+        &self,
+        d: &Device,
+        tool: Tool,
+        area: &'static str,
+        cx: &Context<Self>,
+    ) -> Button {
+        let (_, label, icon) = tool.info(self.directory.star(d));
+        Button::new((area, tool as usize))
+            .ghost()
+            .icon(icon)
+            .label(label)
+            .disabled(!self.tool_enabled(tool, d))
+            .when(tool == Tool::Watch, |button| {
+                button.tooltip("在浏览器中打开观看模式")
+            })
+            .on_click(cx.listener(move |v, _, w, cx| v.perform_tool(tool, w, cx)))
+    }
+
+    fn device_heading(&self, d: &Device, cx: &Context<Self>) -> Div {
+        if self.details.edit.is_some() {
+            return h_flex()
+                .gap_2()
+                .h(px(38.))
+                .child("设备备注")
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.details.alias)
+                            .cleanable(true)
+                            .disabled(self.busy()),
+                    ),
+                )
+                .child(
+                    Button::new("alias-cancel")
+                        .ghost()
+                        .label("取消")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.details.edit = None;
+                            v.notice.clear();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("alias-save")
+                        .primary()
+                        .label("保存")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|v, _, _, cx| v.save_alias(cx))),
+                );
+        }
+        let (text, _) = status(d);
+        let mut actions = v_flex().gap_1().min_w(px(135.)).child(
+            hint(format!("ID  {}", d.id))
+                .max_w(px(235.))
+                .truncate()
+                .p_2(),
+        );
+        for tool in [
+            Tool::Rename,
+            Tool::Copy,
+            Tool::Favorite,
+            Tool::Refresh,
+            Tool::Settings,
+        ] {
+            if tool != Tool::Rename || d.favorite.is_some() {
+                actions = actions.child(self.tool_button(d, tool, "more", cx).justify_start());
+            }
+        }
+        let menu = Popover::new("detail-more")
+            .anchor(Anchor::TopRight)
+            .trigger(
+                Button::new("device-menu")
+                    .ghost()
+                    .icon(Glyph::EllipsisVertical)
+                    .tooltip("设备菜单"),
+            )
+            .open(self.details.menu)
+            .on_open_change(cx.listener(|v, open: &bool, _, cx| {
+                v.details.menu = *open;
+                cx.notify();
+            }))
+            .child(actions);
+
+        h_flex()
+            .gap_2()
+            .h(px(38.))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .px_2()
+                    .h(px(24.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(rgb(0x1b222c))
+                    .text_color(white())
+                    .text_size(px(12.))
+                    .child(
+                        div()
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(rgb(if d.online == Some(true) {
+                                0x00e8a2
+                            } else {
+                                0xaabac8
+                            })),
+                    )
+                    .child(text),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(24.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(device_name(d)),
+            )
+            .child(menu)
+            .child(div().flex_1())
+            .child(hint(d.platform.clone()).max_w(px(105.)).truncate())
+    }
+
+    fn shortcut_area(&self, d: &Device, cx: &Context<Self>) -> Div {
+        let mut heading = h_flex()
+            .h(px(32.))
+            .gap_2()
+            .child("快速启动")
+            .child(div().flex_1());
+        if let Some(draft) = &self.details.draft {
+            heading =
+                heading
+                    .child(
+                        Button::new("tools-cancel")
+                            .ghost()
+                            .label("取消")
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.details.draft = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(Button::new("tools-save").primary().label("保存").on_click(
+                        cx.listener(|v, _, _, cx| {
+                            if let Some(draft) = v.details.draft.take() {
+                                let saved = settings::config_dir()
+                                    .is_some_and(|dir| draft.save(&dir).is_ok());
+                                v.details.shortcuts = draft;
+                                v.notice = if saved {
+                                    String::new()
+                                } else {
+                                    "无法写入本机配置，本次启动期间仍可使用这些快捷方式".into()
+                                };
+                                cx.notify();
+                            }
+                        }),
+                    ));
+            let mut editor = v_flex()
+                .gap_2()
+                .p_3()
+                .bg(white())
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(LINE))
+                .child(hint(
+                    "选择要显示的操作，使用箭头调整顺序。快捷方式保存在本机。",
+                ));
+            let mut options = h_flex().flex_wrap().gap_1();
+            for tool in Tool::ALL {
+                if draft.0.contains(&tool) || (tool == Tool::Rename && d.favorite.is_none()) {
+                    continue;
+                }
+                options = options.child(
+                    Button::new(("pin", tool as usize))
+                        .ghost()
+                        .icon(Glyph::Plus)
+                        .label(tool.info(self.directory.star(d)).1)
+                        .on_click(
+                            cx.listener(move |v, _, _, cx| v.edit_tool(tool, Change::Add, cx)),
+                        ),
+                );
+            }
+            editor = editor.child(options);
+            let mut pinned = h_flex().flex_wrap().gap_2();
+            for (i, &tool) in draft.0.iter().enumerate() {
+                let mut row = h_flex()
+                    .bg(rgb(0xeff5fc))
+                    .px_2()
+                    .rounded_md()
+                    .child(tool.info(self.directory.star(d)).1);
+                for (change, label, icon, disabled) in [
+                    (Change::Left, "前移", Glyph::ArrowLeft, i == 0),
+                    (
+                        Change::Right,
+                        "后移",
+                        Glyph::ArrowRight,
+                        i + 1 == draft.0.len(),
+                    ),
+                    (Change::Remove, "移除", Glyph::Close, false),
+                ] {
+                    row = row.child(
+                        Button::new((label, i))
+                            .ghost()
+                            .compact()
+                            .disabled(disabled)
+                            .icon(icon)
+                            .tooltip(label)
+                            .on_click(
+                                cx.listener(move |v, _, _, cx| v.edit_tool(tool, change, cx)),
+                            ),
+                    );
+                }
+                pinned = pinned.child(row);
+            }
+            return v_flex().gap_2().child(heading).child(editor.child(pinned));
+        }
+        let shortcuts = &self.details.shortcuts;
+        let mut body = h_flex()
+            .min_h(px(138.))
+            .flex_wrap()
+            .gap_3()
+            .p_3()
+            .border_1()
+            .border_dashed()
+            .border_color(rgb(LINE))
+            .rounded_md();
+        if shortcuts.0.is_empty() {
+            body = body.justify_center().child(
+                Button::new("shortcut-add")
+                    .ghost()
+                    .h(px(90.))
+                    .w(px(106.))
+                    .child(
+                        v_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .justify_center()
+                                    .size(px(46.))
+                                    .rounded_full()
+                                    .bg(rgb(0xe8eef4))
+                                    .child(glyph(Glyph::Plus, 0x506277)),
+                            )
+                            .child(div().text_color(rgb(BLUE)).child("添加")),
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| v.configure_tools(cx))),
+            );
+        } else {
+            heading = heading.child(
+                Button::new("shortcut-edit")
+                    .ghost()
+                    .label("编辑")
+                    .on_click(cx.listener(|v, _, _, cx| v.configure_tools(cx))),
+            );
+            for &tool in &shortcuts.0 {
+                body = body.child(self.tool_button(d, tool, "shortcut", cx));
+            }
+        }
+        v_flex().gap_1().child(heading).child(body)
+    }
+
+    fn configure_tools(&mut self, cx: &mut Context<Self>) {
+        self.details.draft = Some(self.details.shortcuts.clone());
+        cx.notify();
+    }
+
+    fn edit_tool(&mut self, tool: Tool, change: Change, cx: &mut Context<Self>) {
+        if let Some(editor) = self.details.draft.as_mut() {
+            editor.change(tool, change);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn device_detail(&self, cx: &Context<Self>) -> Div {
+        let Some(d) = self.directory.selected() else {
+            return hint("请重新选择设备");
+        };
+        let (label, info) = match d.online {
+            Some(true) => ("进入桌面", None),
+            Some(false) => (
+                "设备离线",
+                Some("请检查设备是否开机并联网，恢复后可刷新状态。"),
+            ),
+            None => (
+                "在网页中核对设备",
+                Some("暂未收到在线状态，请在网页中核对目标并按提示连接。"),
+            ),
+        };
+        let banner = div()
+            .relative()
+            .w_full()
+            .h(px(240.))
+            .child(
+                img(self.landscape.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+            .child(
+                h_flex()
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba(if d.online == Some(false) {
+                        0x16233089
+                    } else {
+                        0x09224423
+                    }))
+                    .items_end()
+                    .justify_center()
+                    .pb_8()
+                    .child(
+                        Button::new("detail-enter")
+                            .primary()
+                            .h(px(38.))
+                            .px_5()
+                            .label(label)
+                            .icon(Glyph::ArrowRight)
+                            .tooltip("使用网页远程")
+                            .disabled(!Tool::Desktop.available(d, self.busy()))
+                            .on_click(
+                                cx.listener(|v, _, w, cx| v.perform_tool(Tool::Desktop, w, cx)),
+                            ),
+                    ),
+            );
+        let mut bar = h_flex()
+            .flex_wrap()
+            .justify_around()
+            .gap_1()
+            .px_1()
+            .py_2()
+            .bg(white());
+        for tool in [
+            Tool::Watch,
+            Tool::Copy,
+            Tool::Favorite,
+            Tool::Rename,
+            Tool::Refresh,
+        ] {
+            if tool != Tool::Rename || d.favorite.is_some() {
+                bar = bar.child(self.tool_button(d, tool, "toolbar", cx).px(px(6.)));
+            }
+        }
+        v_flex()
+            .gap_4()
+            .child(self.device_heading(d, cx))
+            .child(
+                v_flex()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(LINE))
+                    .child(banner)
+                    .child(bar),
+            )
+            .when_some(info, |el, info| el.child(hint(info)))
+            .child(self.shortcut_area(d, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, Shortcuts, Tool, account, fs};
+
+    #[test]
+    fn order_is_unique_and_cancel_does_not_affect_committed_tools() {
+        let mut saved = Shortcuts::default();
+        for t in [Tool::Copy, Tool::Copy, Tool::Favorite, Tool::Refresh] {
+            saved.change(t, Change::Add);
+        }
+        let mut draft = saved.clone();
+        draft.change(Tool::Copy, Change::Left);
+        draft.change(Tool::Refresh, Change::Right);
+        draft.change(Tool::Favorite, Change::Left);
+        draft.change(Tool::Copy, Change::Right);
+        draft.change(Tool::Refresh, Change::Remove);
+        assert_eq!(draft.0, [Tool::Favorite, Tool::Copy]);
+        assert_eq!(saved.0, [Tool::Copy, Tool::Favorite, Tool::Refresh]);
+    }
+
+    #[test]
+    fn persisted_actions_are_whitelisted_and_never_include_targets() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        let path = root.join("shortcuts.json");
+        fs::write(
+            &path,
+            br#"["copy","watch","arbitrary","copy","favorite","ID:42"]"#,
+        )
+        .unwrap();
+        let list = Shortcuts::read(&path).unwrap();
+        assert_eq!(list.0, [Tool::Copy, Tool::Watch, Tool::Favorite]);
+        list.save(&root).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            r#"["copy","watch","favorite"]"#
+        );
+        fs::write(&path, b"{").unwrap();
+        assert!(Shortcuts::read(&path).is_none());
+        fs::write(&path, format!("[{}]", " ".repeat(4096))).unwrap();
+        assert!(Shortcuts::read(&path).is_none());
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn watch_uses_the_same_availability_as_desktop() {
+        for online in [Some(false), None, Some(true)] {
+            let device = account::fixture("1", "Desk", "Windows", online);
+            for busy in [false, true] {
+                assert_eq!(
+                    Tool::Watch.available(&device, busy),
+                    Tool::Desktop.available(&device, busy),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn offline_targets_do_not_dial_and_unknown_servers_cannot_change_aliases() {
+        let mut device = account::fixture("1", "Desk", "Windows", Some(false));
+        assert!(!Tool::Desktop.available(&device, false));
+        assert!(Tool::Copy.available(&device, false));
+        assert!(!Tool::Rename.available(&device, false));
+        device.online = None;
+        assert!(Tool::Desktop.available(&device, false));
+        device.online = Some(true);
+        device.favorite = Some(true);
+        assert!(Tool::Rename.available(&device, false));
+        assert!(Tool::Desktop.available(&device, false));
+        assert!(!Tool::Desktop.available(&device, true));
+    }
+}
