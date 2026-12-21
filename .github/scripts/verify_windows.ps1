@@ -210,8 +210,19 @@ enable-check-update = 'N'
         if ($service.PathName -ne ('"{0}" --service' -f $installed)) {
             throw 'Unexpected LumaPier service registration.'
         }
+        # A new machine service has a separate profile. Its settings are the
+        # source of truth for connected GUIs, including --no-server clients.
         Test-LumaPierLaunch $installed
-        Test-LumaPierProfile $settings '{"host":"127.0.0.1"}'
+        if ($expected) {
+            Test-LumaPierProfile $settings $expected
+            Write-Output 'Verified the new Windows service supplied its own public profile.'
+        }
+        # Use the installed application's supported configuration path. A
+        # different address makes stale portable data distinguishable.
+        Invoke-LumaPierSetup $installed '--option custom-rendezvous-server 127.0.0.2'
+        Test-LumaPierLaunch $installed
+        Test-LumaPierProfile $settings '{"host":"127.0.0.2"}'
+        Write-Output 'Verified custom site selection on installed application relaunch.'
     } finally {
         if (Test-Path -LiteralPath $registration) {
             Invoke-LumaPierSetup (Join-Path $env:SystemRoot 'System32\msiexec.exe') ('/x "{0}" /qn /norestart' -f $msi)
