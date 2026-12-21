@@ -83,6 +83,7 @@ impl Desktop {
         if self.page != page {
             self.notice.clear();
             self.revoking = None;
+            self.recent.cancel_clear();
             if page != Page::Confirm {
                 self.confirmation = None;
             }
@@ -208,6 +209,7 @@ impl Render for Desktop {
             Page::Device => self.device_detail(cx),
             Page::Local => self.local_page(cx),
             Page::Sessions => self.sessions_page(cx),
+            Page::Recent => self.recent_page(cx),
             Page::Confirm => self.confirmation_page(cx),
             Page::Assist => self.assist_page(cx),
             Page::Settings => self.settings_page(cx),

@@ -9,6 +9,7 @@ mod displays;
 mod launch;
 mod media;
 mod rail;
+mod recent;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -100,6 +101,7 @@ enum Page {
     Login,
     Directory,
     Favorites,
+    Recent,
     Device,
     Settings,
     Assist,
@@ -208,6 +210,7 @@ struct Desktop {
     online_only: bool,
     session: Option<Session>,
     directory: Directory,
+    recent: recent::Recents,
     listing: directory::DirectoryView,
     chrome: chrome::Chrome,
     _display_events: Subscription,
@@ -252,7 +255,11 @@ impl Desktop {
                             && !v.busy()
                             && matches!(
                                 v.page,
-                                Page::Directory | Page::Favorites | Page::Device | Page::Local
+                                Page::Directory
+                                    | Page::Favorites
+                                    | Page::Recent
+                                    | Page::Device
+                                    | Page::Local
                             )
                         {
                             v.background_refresh(cx);
@@ -339,6 +346,7 @@ impl Desktop {
             online_only: false,
             session: None,
             directory: Directory::default(),
+            recent: Default::default(),
             listing: directory::DirectoryView::default(),
             chrome: chrome::Chrome::default(),
             _display_events: Self::observe_display_changes(cx),
@@ -542,6 +550,7 @@ impl Desktop {
         self.waiting_browser = false;
         self.session = None;
         self.directory = Directory::default();
+        self.recent = Default::default();
         self.listing = directory::DirectoryView::default();
         self.chrome = chrome::Chrome::default();
         self.details.reset();
@@ -614,6 +623,7 @@ impl Desktop {
         let previous = self.directory.selected().map(|d| (d.id.clone(), d.row_id));
         self.chrome.observe(&self.directory.devices, &devices);
         self.directory.replace(devices);
+        self.recent.sync(self.session.as_ref(), &self.directory);
         if previous.is_some()
             && previous != self.directory.selected().map(|d| (d.id.clone(), d.row_id))
         {

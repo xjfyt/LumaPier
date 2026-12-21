@@ -87,6 +87,7 @@ fn render_gallery(width: u32, height: u32) {
         ("detail", Page::Device),
         ("watch", Page::Confirm),
         ("favorites", Page::Favorites),
+        ("recent", Page::Recent),
         ("assist", Page::Assist),
         ("local", Page::Local),
         ("sessions", Page::Sessions),
@@ -118,6 +119,8 @@ fn render_gallery(width: u32, height: u32) {
                         fixture("400400", "开发服务器", "Linux", Some(false)),
                     ]);
                     v.directory.selected = Some("100100".into());
+                    v.recent.sync(v.session.as_ref(), &v.directory);
+                    v.note_opened("100100", Some(1), super::Target::Watch);
                     v.favorite(cx);
                     v.directory.devices[0].favorite = Some(true);
                     assert_eq!(v.directory.matching("", true).len(), 1);

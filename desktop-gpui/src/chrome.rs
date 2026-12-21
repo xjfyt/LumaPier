@@ -407,6 +407,7 @@ mod click_tests {
             (154., Page::Directory),
             (234., Page::Assist),
             (274., Page::Favorites),
+            (314., Page::Recent),
             (652., Page::Settings),
         ] {
             click(&mut cx, h, 52., y);

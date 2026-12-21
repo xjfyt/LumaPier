@@ -101,6 +101,9 @@ fn nav_symbol(page: Page) -> impl IntoElement {
         Page::Assist => {
             r#"<rect x="2" y="11" width="10" height="10" rx="2.5"/><rect x="12" y="2" width="10" height="10" rx="2.5"/><path d="M4 9V7q0-3 3-3h3v2H7q-1 0-1 1v2zm16 5v3q0 3-3 3h-3v-2h3q1 0 1-1v-3z"/>"#
         }
+        Page::Recent => {
+            r#"<path fill-rule="evenodd" d="M1 12a11 11 0 1 0 22 0a11 11 0 1 0-22 0M11 5h2v6.5l4.6 3.2-1.2 1.8-5.4-4z"/>"#
+        }
         Page::Favorites => {
             r#"<path fill-rule="evenodd" d="M4 2h16q2 0 2 2v19l-10-5-10 5V4q0-2 2-2M12 5l-1.7 3.6L6.5 9l2.8 2.8-.7 3.8L12 14l3.4 1.6-.7-3.8L17.5 9l-3.8-.4z"/>"#
         }
@@ -239,7 +242,8 @@ impl Desktop {
         if self.assist_expanded {
             list = list
                 .child(self.nav("assist", "开始协助", Page::Assist, cx))
-                .child(self.nav("favorites", "收藏设备", Page::Favorites, cx));
+                .child(self.nav("favorites", "收藏设备", Page::Favorites, cx))
+                .child(self.nav("recent", "最近打开", Page::Recent, cx));
         }
         v_flex()
             .h_full()

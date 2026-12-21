@@ -561,6 +561,7 @@ impl Desktop {
             self.notice = "设备状态已改变，请重新选择".into();
             return;
         }
+        let opened_id = intent.id.clone();
         self.action(
             "正在打开网页远程",
             cx,
@@ -576,7 +577,12 @@ impl Desktop {
                     intent.target,
                 )
             },
-            |v, _, _| v.notice = "请在浏览器中核对账户和设备，继续连接".into(),
+            move |v, _, _| {
+                if intent.origin == Page::Device {
+                    v.note_opened(&opened_id, intent.row, intent.target);
+                }
+                v.notice = "请在浏览器中核对账户和设备，继续连接".into();
+            },
         );
     }
 
