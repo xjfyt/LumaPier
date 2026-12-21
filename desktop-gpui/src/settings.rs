@@ -54,6 +54,7 @@ pub(super) struct Settings {
     pub(super) show_offline: bool,
     pub(super) confirm_launch: bool,
     pub(super) remember_devices: bool,
+    pub(super) close_to_tray: bool,
     pub(super) embedded_viewer: bool,
     pub(super) auto_refresh: bool,
     shortcuts: bool,
@@ -74,6 +75,7 @@ impl Default for Settings {
             show_offline: true,
             confirm_launch: true,
             remember_devices: true,
+            close_to_tray: true,
             embedded_viewer: cfg!(windows),
             auto_refresh: true,
             shortcuts: true,
@@ -199,6 +201,7 @@ impl Settings {
         settings.show_offline = value["show_offline"].as_bool().unwrap_or(true);
         settings.embedded_viewer =
             cfg!(windows) && value["embedded_viewer"].as_bool().unwrap_or(true);
+        settings.close_to_tray = value["close_to_tray"].as_bool().unwrap_or(true);
         settings.remember_devices = value["remember_devices"].as_bool().unwrap_or(true);
         settings.confirm_launch = value["confirm_launch"].as_bool().unwrap_or(true);
         settings.auto_refresh = value["auto_refresh"].as_bool().unwrap_or(true);
@@ -222,7 +225,7 @@ impl Settings {
         let data = json!({
             "version": 1, "home": self.home_index, "reduce_motion": self.reduce_motion,
             "show_offline": self.show_offline, "confirm_launch": self.confirm_launch, "embedded_viewer": self.embedded_viewer,
-            "remember_devices": self.remember_devices,
+            "remember_devices": self.remember_devices, "close_to_tray": self.close_to_tray,
             "auto_refresh": self.auto_refresh, "shortcuts": self.shortcuts,
             "keys": self.keys, "site": self.site,
         });
@@ -442,6 +445,16 @@ impl Desktop {
                 |s| &mut s.reduce_motion,
                 s.reduce_motion,
             ))
+            .when(cfg!(windows), |page| {
+                page.child(self.preference_toggle(
+                    cx,
+                    Glyph::LayoutDashboard,
+                    "关闭时最小化到托盘",
+                    "单击托盘图标恢复窗口，右键可锁定或退出",
+                    |s| &mut s.close_to_tray,
+                    s.close_to_tray,
+                ))
+            })
             .child(item(
                 Glyph::Play,
                 "画面自检",
@@ -870,7 +883,7 @@ mod tests {
         assert!(s.storage.is_none());
         assert!(s.confirm_launch && s.show_offline && s.auto_refresh);
         assert_eq!(s.embedded_viewer, cfg!(windows));
-        assert!(s.remember_devices);
+        assert!(s.remember_devices && s.close_to_tray);
         assert!(!s.reduce_motion);
         assert!(s.home() == Page::Directory);
     }
@@ -884,6 +897,7 @@ mod tests {
         s.show_offline = false;
         s.embedded_viewer = false;
         s.remember_devices = false;
+        s.close_to_tray = false;
         s.reduce_motion = true;
         s.assign(2, 8);
         s.save();
@@ -891,10 +905,10 @@ mod tests {
         s.auto_refresh = false;
         s.save();
         let saved = read_config(&path).unwrap();
-        assert_eq!(saved.as_object().unwrap().len(), 11);
+        assert_eq!(saved.as_object().unwrap().len(), 12);
         let snapshot = Settings::load_path(Some(path.clone()));
         fs::remove_file(path).unwrap();
-        assert!(!snapshot.embedded_viewer && !snapshot.remember_devices);
+        assert!(!snapshot.embedded_viewer && !snapshot.remember_devices && !snapshot.close_to_tray);
         assert!(snapshot.home() == Page::Assist);
         assert!(snapshot.reduce_motion && !snapshot.show_offline && !snapshot.auto_refresh);
         assert_eq!(snapshot.site_or_default(), "https://example.org");

@@ -4139,6 +4139,7 @@ dependencies = [
  "image",
  "lumapier-media",
  "open",
+ "raw-window-handle",
  "reqwest",
  "serde_json",
  "sha2 0.10.9",
@@ -4146,6 +4147,7 @@ dependencies = [
  "tempfile",
  "url",
  "uuid",
+ "windows 0.62.2",
  "wry",
 ]
 

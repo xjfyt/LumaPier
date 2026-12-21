@@ -11,9 +11,13 @@ mod local_peer;
 mod media;
 mod rail;
 mod recent;
+#[cfg(windows)]
+mod resident;
 mod settings;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod tray;
 mod ui;
 #[cfg(windows)]
 mod viewer;
@@ -60,6 +64,8 @@ fn main() {
             cx.new(|cx| Desktop::new(window, cx))
         }) {
             Ok((handle, desktop)) => {
+                #[cfg(windows)]
+                resident::attach(handle, &desktop, cx);
                 let weak = desktop.downgrade();
                 cx.spawn(async move |cx| {
                     while let Ok(link) = receive.recv().await {
@@ -218,6 +224,8 @@ struct Desktop {
     recent: recent::Recents,
     #[cfg(windows)]
     viewers: viewer::Group,
+    #[cfg(windows)]
+    tray: Option<tray::Tray>,
     listing: directory::DirectoryView,
     chrome: chrome::Chrome,
     _display_events: Subscription,
@@ -359,6 +367,8 @@ impl Desktop {
             recent: Default::default(),
             #[cfg(windows)]
             viewers: Default::default(),
+            #[cfg(windows)]
+            tray: None,
             listing: directory::DirectoryView::default(),
             chrome: chrome::Chrome::default(),
             _display_events: Self::observe_display_changes(cx),
@@ -551,6 +561,10 @@ impl Desktop {
                 cx.emit(ResetInputs);
                 self.providers.clear();
                 self.session = Some(session);
+                #[cfg(windows)]
+                if let Some(tray) = &self.tray {
+                    tray.set_signed_in(true);
+                }
                 self.page = self.settings.home();
                 self.refresh(cx);
             }
@@ -567,6 +581,9 @@ impl Desktop {
         #[cfg(windows)]
         {
             self.viewers = Default::default();
+            if let Some(tray) = &self.tray {
+                tray.set_signed_in(false);
+            }
         }
         self.listing = directory::DirectoryView::default();
         self.chrome = chrome::Chrome::default();
