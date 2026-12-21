@@ -95,6 +95,8 @@ async fn password_and_configuration_revocation_gate_real_persisted_grants() {
     let (trusted, valid, _) = host::begin(proof(PASSWORD, &token)).await.unwrap().unwrap();
     let trusted = trusted.unwrap();
     assert!(valid);
+    assert!(!config::changes_password("Abc123"));
+    assert!(!config::set_password("Abc123").unwrap());
     trusted.check().await.unwrap();
     configuration::encrypted_store_preserves_grants(&token).await;
     configuration::renewal_preserves_authorization(&token).await;

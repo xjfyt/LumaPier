@@ -1165,8 +1165,8 @@ class PasswordArea: Reactor.Component {
             if (p0.length == 0 && p1.length == 0) {
                 return " ";
             }
-            if (p0.length < 6 && p0.length != 0) {
-                return translate("Too short, at least 6 characters.");
+            if (p0.length < 7 && p0.length != 0) {
+                return translate("Requires at least {7} characters");
             }
             if (p0 != p1) {
                 return translate("The confirmation is not identical.");

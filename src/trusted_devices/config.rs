@@ -236,14 +236,24 @@ pub fn set_options(options: HashMap<String, String>) -> ResultType<()> {
     })
 }
 
+fn valid_password_update(value: &str) -> bool {
+    // Only an explicit empty value removes the password. Existing passwords
+    // are checked at login without applying the new length requirement.
+    value.is_empty() || value.trim().chars().count() >= 7
+}
+
 pub fn set_password(value: &str) -> ResultType<bool> {
+    // Reject before change() can revoke trusted device grants.
+    if !valid_password_update(value) {
+        return Ok(false);
+    }
     change(changes_password(value), || {
         Ok(Config::set_permanent_password(value))
     })
 }
 
 pub fn changes_password(value: &str) -> bool {
-    if Config::is_disable_change_permanent_password() {
+    if !valid_password_update(value) || Config::is_disable_change_permanent_password() {
         return false;
     }
     let (password, salt) = Config::get_local_permanent_password_storage_and_salt();
@@ -295,5 +305,20 @@ impl Snapshot {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_password_update;
+
+    #[test]
+    fn permanent_password_update_requires_only_seven_characters_or_explicit_removal() {
+        for value in ["", "1234567", "abcdefg", "一二三四五六七", "123456🍊"] {
+            assert!(valid_password_update(value));
+        }
+        for value in ["       ", "123456", " Abc123 ", "一二三四五六", "12345🍊"] {
+            assert!(!valid_password_update(value));
+        }
     }
 }
