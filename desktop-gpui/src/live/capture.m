@@ -1,0 +1,225 @@
+// ScreenCaptureKit stays on its own serial queue. Only a full RGB frame is
+// retained, never a borrowed IOSurface, and no audio output is attached.
+#import <Accelerate/Accelerate.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <Foundation/Foundation.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+
+API_AVAILABLE(macos(12.3))
+@interface LPDesktopFrames : NSObject <SCStreamOutput, SCStreamDelegate>
+@property(nonatomic, strong) SCStream *stream;
+@property(nonatomic, strong) dispatch_semaphore_t first;
+@property(nonatomic, strong) NSMutableData *rgb;
+@property(nonatomic) size_t width, height;
+@property(nonatomic) CGDirectDisplayID display;
+@property(nonatomic) CGRect bounds;
+@property(nonatomic) BOOL ended;
+@end
+
+@implementation LPDesktopFrames
+- (void)finish {
+    @synchronized (self) {
+        self.ended = YES;
+        self.rgb = nil;
+        dispatch_semaphore_signal(self.first);
+    }
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    [self finish];
+}
+
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample
+        ofType:(SCStreamOutputType)type {
+    if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sample)) return;
+    NSArray *all = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false);
+    NSDictionary *info = all.firstObject;
+    NSNumber *status = info[SCStreamFrameInfoStatus];
+    if (!status) return;
+    switch (status.integerValue) {
+        case SCFrameStatusComplete: break;
+        case SCFrameStatusIdle:
+        case SCFrameStatusStarted: return;
+        default: [self finish]; return;
+    }
+    CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
+    if (!pixels || CVPixelBufferGetPixelFormatType(pixels) != kCVPixelFormatType_32BGRA ||
+        CVPixelBufferGetWidth(pixels) != self.width ||
+        CVPixelBufferGetHeight(pixels) != self.height ||
+        CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+        [self finish];
+        return;
+    }
+    @synchronized (self) {
+        if (!self.ended) {
+            BOOL first = !self.rgb;
+            if (first) self.rgb = [NSMutableData dataWithLength:self.width * self.height * 3];
+            vImage_Buffer src = { CVPixelBufferGetBaseAddress(pixels), self.height,
+                                  self.width, CVPixelBufferGetBytesPerRow(pixels) };
+            vImage_Buffer dst = { self.rgb.mutableBytes, self.height, self.width, self.width * 3 };
+            if (!src.data || !dst.data || src.rowBytes < self.width * 4 ||
+                vImageConvert_BGRA8888toRGB888(&src, &dst, kvImageNoFlags) != kvImageNoError) {
+                [self finish];
+            } else if (first) {
+                dispatch_semaphore_signal(self.first);
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+}
+
+- (void)close {
+    [self finish];
+    [self.stream stopCaptureWithCompletionHandler:nil];
+    self.stream = nil;
+}
+@end
+
+// Called on the host worker after consent. OS permission prompts never auto-
+// resume the request. The user can retry after making a choice on the Mac.
+int lp_mac_permissions(bool watch) {
+    if (@available(macOS 12.3, *)) {
+        if (!CGPreflightScreenCaptureAccess()) {
+            dispatch_async(dispatch_get_main_queue(), ^{ CGRequestScreenCaptureAccess(); });
+            return 1;
+        }
+        if (!watch && !CGPreflightPostEventAccess()) {
+            dispatch_async(dispatch_get_main_queue(), ^{ CGRequestPostEventAccess(); });
+            return 2;
+        }
+        return 0;
+    }
+    return 3;
+}
+
+static bool waitFor(dispatch_semaphore_t semaphore) {
+    return dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0;
+}
+
+void *lp_mac_open(uint32_t displayID, uint32_t width, uint32_t height) {
+    @autoreleasepool {
+        if (@available(macOS 12.3, *)) {
+            // A late callback after a timeout can only return the display.
+            // It cannot start a stream after the caller has left.
+            dispatch_semaphore_t found = dispatch_semaphore_create(0);
+            __block SCDisplay *display = nil;
+            [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *content, NSError *error) {
+                for (SCDisplay *candidate in content.displays) {
+                    if (candidate.displayID == displayID) {
+                        display = candidate;
+                        break;
+                    }
+                }
+                dispatch_semaphore_signal(found);
+            }];
+            if (!waitFor(found) || !display || displayID != CGMainDisplayID()) return NULL;
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+            SCStreamConfiguration *config = [SCStreamConfiguration new];
+            config.width = width;
+            config.height = height;
+            config.pixelFormat = kCVPixelFormatType_32BGRA;
+            config.minimumFrameInterval = CMTimeMake(1, 15);
+            config.queueDepth = 3;
+            config.showsCursor = YES;
+
+            LPDesktopFrames *output = [LPDesktopFrames new];
+            output.first = dispatch_semaphore_create(0);
+            output.width = width;
+            output.height = height;
+            output.display = displayID;
+            output.bounds = CGDisplayBounds(displayID);
+            output.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:output];
+            dispatch_queue_t queue = dispatch_queue_create("cn.xjfyt.lumapier.frames", DISPATCH_QUEUE_SERIAL);
+            if (![output.stream addStreamOutput:output type:SCStreamOutputTypeScreen
+                             sampleHandlerQueue:queue error:NULL]) {
+                output.stream = nil;
+                return NULL;
+            }
+            [output.stream startCaptureWithCompletionHandler:^(NSError *error) {
+                if (error) [output finish];
+            }];
+            if (!waitFor(output.first)) {
+                [output close];
+                return NULL;
+            }
+            @synchronized (output) {
+                if (!output.ended && output.rgb) return (__bridge_retained void *)output;
+            }
+            [output close];
+        }
+    }
+    return NULL;
+}
+
+void lp_mac_close(void *handle) {
+    @autoreleasepool {
+        if (@available(macOS 12.3, *)) {
+            LPDesktopFrames *output = (__bridge_transfer LPDesktopFrames *)handle;
+            [output close];
+        }
+    }
+}
+
+bool lp_mac_read(void *handle, uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        if (@available(macOS 12.3, *)) {
+            LPDesktopFrames *output = (__bridge LPDesktopFrames *)handle;
+            if (output.display != CGMainDisplayID() ||
+                !CGRectEqualToRect(output.bounds, CGDisplayBounds(output.display)) ||
+                !CGPreflightScreenCaptureAccess()) return false;
+            @synchronized (output) {
+                if (output.ended || !output.rgb || output.rgb.length != length) return false;
+                [output.rgb getBytes:bytes length:length];
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool lp_mac_can_control(void *handle) {
+    if (@available(macOS 12.3, *)) {
+        LPDesktopFrames *output = (__bridge LPDesktopFrames *)handle;
+        if (output.display != CGMainDisplayID() ||
+            !CGRectEqualToRect(output.bounds, CGDisplayBounds(output.display)) ||
+            !CGPreflightScreenCaptureAccess() || !CGPreflightPostEventAccess()) return false;
+        @synchronized (output) {
+            return !output.ended;
+        }
+    }
+    return false;
+}
+
+static bool postEvent(CGEventRef event, uint64_t flags) {
+    if (!event) return false;
+    CGEventSetFlags(event, flags);
+    CGEventPost(kCGHIDEventTap, event);
+    CFRelease(event);
+    return true;
+}
+
+bool lp_mac_key(uint16_t key, bool down, uint64_t flags) {
+    return postEvent(CGEventCreateKeyboardEvent(NULL, key, down), flags);
+}
+
+bool lp_mac_pointer(double x, double y, uint8_t button, uint8_t action,
+                    int32_t delta, int32_t clicks, uint64_t flags) {
+    CGPoint point = CGPointMake(x, y);
+    CGEventRef event;
+    if (delta) {
+        event = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, delta);
+        if (event) CGEventSetLocation(event, point);
+    } else {
+        static const CGEventType types[3][3] = {
+            { kCGEventLeftMouseUp, kCGEventLeftMouseDown, kCGEventLeftMouseDragged },
+            { kCGEventRightMouseUp, kCGEventRightMouseDown, kCGEventRightMouseDragged },
+            { kCGEventOtherMouseUp, kCGEventOtherMouseDown, kCGEventOtherMouseDragged }
+        };
+        if (button > 2 || action > 3) return false;
+        CGEventType type = action == 3 ? kCGEventMouseMoved : types[button][action];
+        event = CGEventCreateMouseEvent(NULL, type, point, button);
+        if (event && action < 2) CGEventSetIntegerValueField(event, kCGMouseEventClickState, clicks);
+    }
+    return postEvent(event, flags);
+}
