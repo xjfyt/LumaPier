@@ -1,0 +1,83 @@
+name: LumaPier GPUI preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/lumapier-gpui.yml
+      - desktop-gpui/**
+      - libs/lumapier-media/**
+      - res/icon.ico
+      - flutter/assets/lumapier-landscape.webp
+  pull_request:
+    paths:
+      - .github/workflows/lumapier-gpui.yml
+      - desktop-gpui/**
+      - libs/lumapier-media/**
+      - res/icon.ico
+      - flutter/assets/lumapier-landscape.webp
+
+permissions:
+  contents: read
+
+env:
+  LUMAPIER_PUBLIC_PROFILE: ${{ vars.LUMAPIER_PUBLIC_PROFILE }}
+
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop-gpui
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang pkg-config libssl-dev libasound2-dev libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev libxi-dev libvulkan-dev libzstd-dev
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - name: Media contract tests
+        run: cargo test --locked --manifest-path ../libs/lumapier-media/Cargo.toml
+      - name: Desktop tests
+        run: cargo test --locked
+      - name: Build preview
+        run: cargo build --locked
+      - name: Verify Windows branding
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $info = (Get-Item target/debug/lumapier-desktop.exe).VersionInfo
+          if ($info.ProductName -ne 'LumaPier 桌面预览' -or $info.FileDescription -ne $info.ProductName -or
+              $info.ProductVersion -ne $version -or $info.FileVersion -ne $version) {
+            throw "Windows preview name or version mismatch"
+          }
+          @'
+          import pathlib, struct
+          ico = pathlib.Path("../res/icon.ico").read_bytes()
+          exe = pathlib.Path("target/debug/lumapier-desktop.exe").read_bytes()
+          count, = struct.unpack_from("<H", ico, 4)
+          assert count > 0
+          for index in range(count):
+              size, offset = struct.unpack_from("<II", ico, 6 + index * 16 + 8)
+              assert size and offset + size <= len(ico) and ico[offset:offset + size] in exe, index
+          '@ | python -
+      - name: Upload standalone debug binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: lumapier-gpui-preview-${{ matrix.runner }}
+          path: |
+            desktop-gpui/target/debug/lumapier-desktop
+            desktop-gpui/target/debug/lumapier-desktop.exe
+          if-no-files-found: error
+          retention-days: 7

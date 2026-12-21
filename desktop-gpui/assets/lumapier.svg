@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#0AE3EB"/>
+      <stop offset="1" stop-color="#0283FF"/>
+    </linearGradient>
+    <linearGradient id="ocean" x1="1" y1="0" x2="0.2" y2="1">
+      <stop stop-color="#02C7FF"/>
+      <stop offset="1" stop-color="#1743F4"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop stop-color="#1821BD"/>
+      <stop offset="1" stop-color="#2555FB"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#fold)" d="M128 133 80 152 57 220Q55 227 62 223L128 173 194 223Q201 227 199 220L176 152Z"/>
+  <path fill="url(#ocean)" d="M128 133 106 78 36 29Q29 24 31 34L52 120 80 152Z"/>
+  <path fill="url(#ocean)" d="M128 133 150 78 220 29Q227 24 225 34L204 120 176 152Z"/>
+  <path fill="url(#sky)" d="M128 133 36 29Q29 24 31 34L52 120Z"/>
+  <path fill="#058BFF" d="M128 133 220 29Q227 24 225 34L204 120Z"/>
+  <path fill="url(#sky)" d="M128 133 52 120 12 112Q4 111 10 117L65 175Z"/>
+  <path fill="url(#ocean)" d="M128 133 204 120 244 112Q252 111 246 117L191 175Z"/>
+</svg>
