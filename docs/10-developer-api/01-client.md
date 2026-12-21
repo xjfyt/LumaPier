@@ -1,13 +1,13 @@
 # 客户端接入约定
 
 > **状态** — CURRENT · 原生客户端、Windows 工具与 RustDesk 1.5.5 接入约定<br>
-> **对应代码** — [原生首次接入](../../src/public_profile.rs)、[构建校验](../../src/public_profile/format.rs)、[Profile.cs](../../tools/lumapier-windows/Profile.cs)、[Client.cs](../../tools/lumapier-windows/Client.cs)、[ApiHealth.cs](../../tools/lumapier-windows/ApiHealth.cs)<br>
+> **对应代码** — [桌面账号](../../desktop-gpui/src/account.rs)、[桌面通道](../../desktop-gpui/src/account/socket.rs)、[原生首次接入](../../src/public_profile.rs)、[构建校验](../../src/public_profile/format.rs)、[Profile.cs](../../tools/lumapier-windows/Profile.cs)、[Client.cs](../../tools/lumapier-windows/Client.cs)、[ApiHealth.cs](../../tools/lumapier-windows/ApiHealth.cs)<br>
 > **维护提示** — 配置字段、路径、权限、健康响应或原版客户端版本变化时复测。<br>
 > **最后验证** — 2026-12-21（本轮相关改动，历史验收按原日期）
 
 ## 一、配置输入与输出
 
-下表适用于 Windows 接入工具。原生客户端的构建预设见第五节。
+下表适用于 Windows 接入工具。移动端和历史桌面的构建预设见第五节，独立桌面工作区见第六节。
 
 | 字段 | 约束与用途 |
 |---|---|
@@ -57,18 +57,33 @@ LumaPierServer 的新接口只返回服务与数据库状态，反向代理可�
 
 分组查询只传 `current` 和 `pageSize`，不依赖 `accessible` 查询字段。普通账户的可见范围由服务端授权决定。上述记录只证明本次隔离联调的行为。
 
-## 四、自编端的心跳和连接审计
+## 四、历史桌面与移动端的心跳和连接审计
 
 非 iOS 自编端约每 3 秒检查一次活跃连接，最后一个连接消失后在下一轮省略 `conns`，通知服务端清空。清空请求失败下一轮重试，持续失败时空闲重试间隔回到 15 秒。空闲设置支持 15 至 300 秒。成功响应的 `max_idle_seconds` 在此区间内时取两者较小值，切换心跳地址会重新协商。旧服务端缺字段时沿用本地设置。
 
 被控端为每次连接生成独立 UUID，建立、补报对端和关闭发到 `/api/audit/conn` 时共用 `audit_instance`。重试仍使用当前事件的 nonce。旧端不带该字段时，同号且同会话标识的重连可能无法与迟到上报区分。详见[服务端接口说明](https://github.com/xjfyt/LumaPierServer/blob/main/docs/10-developer-api/01-contract.md)。
 
-## 五、原生客户端首次接入
+## 五、移动端和历史桌面的首次接入
 
 [多平台源码构建](../../.github/workflows/lumapier-source.yml)读取同名仓库变量 `LUMAPIER_PUBLIC_PROFILE`。本地编译时可在启动 Cargo 前设置这个环境变量。省略或留空时保留通用构建。变量内容会进入安装包，也可能显示在构建日志中，只能使用允许公开的接入信息。
 
 变量为 JSON 对象，四个字段都必须提供且仅能出现一次。`host` 和 `relay` 是带端口的主机名、IPv4 或方括号包围的 IPv6 地址，`api` 是 HTTPS 根地址，`key` 是标准 Base64 编码的 32 字节服务器公钥。禁止填写私钥、账号、密码、访问令牌或完整的服务端配置。字段缺失、多余或格式错误会使构建失败。
 
 桌面端和移动端在新配置目录首次启动时一次写入四项网络设置。用户可在网络设置中更换服务器或清空配置。保留配置目录升级、重新安装或重启时，已有身份文件、网络配置或本地账户设置都会阻止再次预填。定制文件、Windows 文件名携带的配置和手动导入优先。预设仅指定服务地址和公钥，登录和远程授权仍需单独完成。
+
+## 六、桌面版 v0.1.1 的设备注册与会话
+
+[桌面工作区](../../desktop-gpui/src/main.rs)从构建变量 `LUMAPIER_PUBLIC_PROFILE` 的 JSON 对象中仅读取 `api`，值为可信的 HTTPS 根地址。未提供预设时，在「设置 → 网络」保存站点。此工作区使用 LumaPierServer 分配的设备编号，无需填写原版 ID 服务器、密钥或中继设置。
+
+| 客户端操作 | 路由 | 用途 |
+| --- | --- | --- |
+| 登录后注册 | `POST /api/desktop/register` | 请求体为 `{}`。服务端根据原生登录的账号与本站安装标识分配 10 位数字字符串 `id`。保留原配置可重复注册 |
+| 同步设备 | `GET /api/desktop/devices` | `data` 只含本人设备，包含本机。客户端核对 `local_id` 与注册结果，排除本机和重复编号 |
+| 保存备注或收藏 | `POST /api/desktop/preference` | 提交设备 `id`、`expected_version` 和 `alias` 或 `favorite`。版本冲突后先刷新 |
+| 保持在线与远程协助 | `GET /api/desktop/live` | 同站点 WSS 升级，承载请求与确认、主屏画面及受限键鼠输入。观看模式只收画面 |
+
+[安装标识](../../desktop-gpui/src/account/identity.rs)按站点在当前系统用户目录保存随机 UUID。它与设备 ID、电脑名和登录凭据分别使用。不要跨电脑复制该配置。注册、目录、偏好和 WSS 握手都使用同一原生登录的授权请求头，禁止把凭据放进 URL 或记录完整请求头。
+
+反向代理需向上游转发授权请求头，允许 `/api/desktop/live` 的 WebSocket 升级和长连接。登录服务检测成功只能说明 HTTP 接口可达。在线状态和会话路由在服务端进程内维护，应将所有桌面请求送至同一实例。服务端重启会断开活动会话，恢复在线后需重新发起。画面与输入经服务器中转，TLS 仅覆盖各端与服务器间的连接。部署与数据库变更见 [LumaPierServer](https://github.com/xjfyt/LumaPierServer)。
 
 [返回文档中心](../README.md)

@@ -5,7 +5,7 @@
 > **维护提示** — 升级原版、调整启动选项或服务器配置格式后，重新核对本页步骤。<br>
 > **最后验证** — 2026-12-21
 
-**使用新版 Windows 原生客户端**　按[下载和安装说明](02-getting-started/01-download.md)选择带提交号的安装 EXE。安装后在「设置」核对站点，再从「账户」登录。从「我的设备」选择设备，或在「远程协助」中输入对方 ID。详见[新版功能和适用范围](08-progress/04-current.md)。
+**使用桌面版 v0.1.1**　按[下载和安装说明](02-getting-started/01-download.md)选择系统和架构。在「设置 → 网络」核对站点，再登录账号。若只看到本机，请逐台确认版本、站点和账号。在「开始协助」应能看到本机 ID，也可输入对方 ID 发起连接。操作步骤及同账号免确认见[桌面使用说明](../desktop-gpui/README.md)。
 
 **使用独立 Windows 启动器**　下文对应 `LumaPier-Windows-x64.zip`。选择服务器后，登录、地址簿和远程桌面仍在官方 RustDesk 1.5.5 窗口中使用。服务端和管理台由 [LumaPierServer](https://github.com/xjfyt/LumaPierServer) 提供。
 

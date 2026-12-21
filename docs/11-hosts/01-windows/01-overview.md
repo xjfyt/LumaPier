@@ -7,7 +7,9 @@
 
 ## 一、运行边界
 
-**新版原生程序**　x64 与 ARM64 各自提供安装 EXE、MSI 和便携 ZIP。前两者使用同一份中文 MSI，默认安装到 `%ProgramFiles%\LumaPier`，服务名为 `LumaPier`。便携 ZIP 解压后从 `LumaPier\LumaPier.exe` 启动。首次试用请保存旧站点设置，核实旧服务的运行状态，确认无活动会话。新版不会代为卸载原版或迁移其登录凭据。遇到系统权限提示时，确认发布来源和操作影响后再继续。
+**桌面版 v0.1.1**　Windows x64 用户运行 `LumaPierSetup.exe` 或同包的 MSI，安装目录为 `%LOCALAPPDATA%\Programs\LumaPier`。便携 ZIP 解压后直接运行 `LumaPier.exe`。新版桌面仅在客户端登录期间接入桌面通道，退出程序后无法接受连接。安装不会移除旧版服务。请按[桌面使用说明](../../../desktop-gpui/README.md)核对版本、站点、本机 ID 及授权。
+
+**历史 beta.11 安装包**　x64 与 ARM64 各自提供安装 EXE、MSI 和便携 ZIP。前两者使用同一份中文 MSI，默认安装到 `%ProgramFiles%\LumaPier`，服务名为 `LumaPier`。便携 ZIP 解压后从 `LumaPier\LumaPier.exe` 启动。首次试用请保存旧站点设置，核实旧服务的运行状态，确认无活动会话。新版不会代为卸载原版或迁移其登录凭据。遇到系统权限提示时，确认发布来源和操作影响后再继续。
 
 **独立接入工具**　下文仅适用于带官方运行时的 ZIP。使用预构建包需要 Windows x64 与 .NET Framework 4.8。普通用户解压后运行 `LumaPier.exe`。只有从源码构建时才需要 PowerShell 7.2 或更高版本及编译器。随包的原版程序保留 RustDesk 界面和品牌，LumaPier 窗口采用独立的 WPF 界面。
 

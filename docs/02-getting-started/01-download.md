@@ -9,7 +9,9 @@
 
 ### 1、当前桌面客户端
 
-从 [LumaPier 桌面构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-gpui.yml)选择可信的 `master` 提交，确认对应平台作业通过。在「制品」中下载对应条目，解开外层 ZIP，先对照 `SHA256SUMS` 核对准备使用的文件。
+在[发行页](https://github.com/xjfyt/LumaPier/releases)核对版本、平台附件和校验文件。使用新版设备目录和协助功能需桌面版 v0.1.1 及配套服务端。
+
+如需测试构建，从 [LumaPier 桌面构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-gpui.yml)选择可信的 `master` 提交，确认对应平台作业通过。在「制品」中下载对应条目，解开外层 ZIP，先对照 `SHA256SUMS` 核对准备使用的文件。
 
 | 平台 | 制品 | 选择方式 |
 |---|---|---|
@@ -17,7 +19,9 @@
 | macOS | `LumaPier-macOS` | 选适合本机架构的应用 ZIP |
 | Linux | `LumaPier-Linux` | 选适合本机架构的 `.tar.gz` |
 
-可用架构以实际构建为准。安装前先保存已有设置，核对安装目录和正在运行的服务。首次启动后核对服务地址，登录账号并选择设备。网页远程请在浏览器中核对登录状态和目标。依赖与会话支持范围见[桌面使用说明](../../desktop-gpui/README.md)。
+可用架构以实际构建为准。校验时将下载文件的 SHA-256 与对应版本和平台的摘要逐项核对。Windows 可用 `Get-FileHash .\LumaPierSetup.exe -Algorithm SHA256`。macOS 应用使用本地临时签名，未做发行公证。
+
+安装前先退出旧版程序，包括 Windows 托盘中的进程。启动后在「设置 → 常规」核对版本，在「设置 → 网络」核对站点。各台电脑用同一个账号登录，在「开始协助」查看本机 ID，在「我的设备」选择另一台在线电脑。Windows 和 macOS 支持接收协助。Linux 目前仅可发起连接。授权、断开及故障排查见[桌面使用说明](../../desktop-gpui/README.md)。
 
 ### 2、移动端与历史桌面包
 
