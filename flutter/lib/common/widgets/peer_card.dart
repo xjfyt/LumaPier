@@ -1573,7 +1573,8 @@ class TagPainter extends CustomPainter {
 }
 
 void connectInPeerTab(BuildContext context, Peer peer, PeerTabIndex tab,
-    {bool isFileTransfer = false,
+    {bool isViewOnly = false,
+    bool isFileTransfer = false,
     bool isViewCamera = false,
     bool isTcpTunneling = false,
     bool isRDP = false,
@@ -1606,6 +1607,7 @@ void connectInPeerTab(BuildContext context, Peer peer, PeerTabIndex tab,
     }
   }
   connect(context, peer.id,
+      isViewOnly: isViewOnly,
       loginMethod: loginMethod,
       password: password,
       isSharedPassword: isSharedPassword,

@@ -450,6 +450,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   final perms = ffiModel.permissions;
   final sessionId = ffi.sessionId;
   final isDefaultConn = ffi.connType == ConnType.defaultConn;
+  final canControl = isDefaultConn && !ffiModel.viewOnlySession;
   final isWaylandPeer = pi.platform == kPeerPlatformLinux && pi.isWayland;
 
   // Wipe stale registrations from previous menu builds before re-registering
@@ -465,7 +466,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
 
   List<TTextMenu> v = [];
   // elevation
-  if (isDefaultConn &&
+  if (canControl &&
       perms['keyboard'] != false &&
       ffi.elevationModel.showRequestMenu) {
     v.add(
@@ -476,7 +477,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     );
   }
   // osPassword
-  if (isDefaultConn &&
+  if (canControl &&
       perms['keyboard'] != false &&
       bind.mainGetBuildinOption(key: kOptionHideToolbarOsPassword) != 'Y') {
     v.add(
@@ -501,7 +502,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     );
   }
   // paste
-  if (isDefaultConn &&
+  if (canControl &&
       pi.platform != kPeerPlatformAndroid &&
       perms['keyboard'] != false &&
       bind.mainGetBuildinOption(key: kOptionHideToolbarSendClipboardKeystrokes) !=
@@ -593,7 +594,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
         connToken: connToken);
   }
 
-  if (isDefaultConn && isDesktop) {
+  if (canControl && isDesktop) {
     v.add(
       TTextMenu(
           child: Text(translate('Transfer file')),
@@ -664,7 +665,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     );
   }
   // restart
-  if (isDefaultConn &&
+  if (canControl &&
       perms['restart'] != false &&
       (pi.platform == kPeerPlatformLinux ||
           pi.platform == kPeerPlatformWindows ||
@@ -687,7 +688,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     );
   }
   // blockUserInput
-  if (isDefaultConn &&
+  if (canControl &&
       ffi.ffiModel.keyboard &&
       ffi.ffiModel.permissions['block_input'] != false &&
       pi.platform == kPeerPlatformWindows) // privacy-mode != true ??
@@ -705,7 +706,7 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
         actionId: kShortcutActionToggleBlockInput));
   }
   // switchSides
-  if (isDefaultConn &&
+  if (canControl &&
       isDesktop &&
       ffiModel.keyboard &&
       pi.platform != kPeerPlatformAndroid &&
@@ -1482,6 +1483,7 @@ void registerToolbarShortcuts(BuildContext context, String id, FFI ffi) {
 }
 
 bool showVirtualDisplayMenu(FFI ffi) {
+  if (ffi.ffiModel.viewOnlySession) return false;
   if (ffi.ffiModel.pi.platform != kPeerPlatformWindows) {
     return false;
   }

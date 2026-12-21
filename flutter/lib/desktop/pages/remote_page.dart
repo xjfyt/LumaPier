@@ -42,6 +42,7 @@ class RemotePage extends StatefulWidget {
     this.tabWindowId,
     this.password,
     this.loginMethod = '',
+    this.isViewOnly = false,
     this.display,
     this.displays,
     this.tabController,
@@ -59,6 +60,7 @@ class RemotePage extends StatefulWidget {
   final List<int>? displays;
   final String? password;
   final String loginMethod;
+  final bool isViewOnly;
   final ToolbarState toolbarState;
   final String? switchUuid;
   final bool? forceRelay;
@@ -180,8 +182,9 @@ class _RemotePageState extends State<RemotePage>
       }
     });
     _ffi.canvasModel.initializeEdgeScrollFallback(this);
-    _ffi.start(
+    final started = _ffi.start(
       widget.id,
+      isViewOnly: widget.isViewOnly,
       password: widget.password,
       loginMethod: widget.loginMethod,
       isSharedPassword: widget.isSharedPassword,
@@ -193,6 +196,20 @@ class _RemotePageState extends State<RemotePage>
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      if (!started) {
+        msgBox(
+            sessionId,
+            'error',
+            'Connection Error',
+            widget.tabWindowId == null
+                ? 'Close the current session before switching modes.'
+                : 'Failed',
+            '',
+            _ffi.dialogManager,
+            hasCancel: false,
+            onSubmit: () => closeConnection(id: widget.id));
+        return;
+      }
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       _ffi.dialogManager
           .showLoading(translate('Connecting...'), onCancel: closeConnection);

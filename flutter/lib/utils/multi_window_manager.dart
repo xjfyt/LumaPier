@@ -224,6 +224,7 @@ class RustDeskMultiWindowManager {
     String methodName,
     String remoteId,
     List<int> windows, {
+    bool isViewOnly = false,
     String? password,
     String loginMethod = '',
     bool? forceRelay,
@@ -238,6 +239,7 @@ class RustDeskMultiWindowManager {
       "password": password,
       "forceRelay": forceRelay
     };
+    if (isViewOnly) params['isViewOnly'] = true;
     if (switchUuid != null) {
       params['switch_uuid'] = switchUuid;
     }
@@ -259,10 +261,19 @@ class RustDeskMultiWindowManager {
     bool openInTabs = type != WindowType.RemoteDesktop ||
         mainGetLocalBoolOptionSync(kOptionOpenNewConnInTabs);
 
-    if (windows.length > 1 || !openInTabs) {
+    if (type == WindowType.RemoteDesktop || windows.length > 1 || !openInTabs) {
       for (final windowId in windows) {
-        if (await DesktopMultiWindow.invokeMethod(
-            windowId, kWindowEventActiveSession, remoteId)) {
+        final result = await DesktopMultiWindow.invokeMethod(
+            windowId,
+            kWindowEventActiveSession,
+            type == WindowType.RemoteDesktop
+                ? {'id': remoteId, 'isViewOnly': isViewOnly}
+                : remoteId);
+        if (result == 'mode-conflict') {
+          showToast(translate('Close the current session before switching modes.'));
+          return MultiWindowCallResult(windowId, result);
+        }
+        if (result == true) {
           return MultiWindowCallResult(windowId, null);
         }
       }
@@ -273,6 +284,7 @@ class RustDeskMultiWindowManager {
 
   Future<MultiWindowCallResult> newRemoteDesktop(
     String remoteId, {
+    bool isViewOnly = false,
     String? password,
     String loginMethod = '',
     bool? isSharedPassword,
@@ -284,6 +296,7 @@ class RustDeskMultiWindowManager {
       kWindowEventNewRemoteDesktop,
       remoteId,
       _remoteDesktopWindows,
+      isViewOnly: isViewOnly,
       password: password,
       loginMethod: loginMethod,
       forceRelay: forceRelay,

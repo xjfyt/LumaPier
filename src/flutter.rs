@@ -1317,6 +1317,7 @@ pub fn session_add(
     is_shared_password: bool,
     conn_token: Option<String>,
     login_method: &str,
+    is_view_only: bool,
 ) -> ResultType<FlutterSession> {
     let conn_type = if is_file_transfer {
         ConnType::FILE_TRANSFER
@@ -1333,6 +1334,10 @@ pub fn session_add(
     } else {
         ConnType::DEFAULT_CONN
     };
+
+    if is_view_only && conn_type != ConnType::DEFAULT_CONN {
+        bail!("viewer mode requires a desktop session");
+    }
 
     // to-do: check the same id session.
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
@@ -1369,7 +1374,9 @@ pub fn session_add(
         Some(switch_uuid.to_string())
     };
 
-    session.lc.write().unwrap().initialize(
+    let mut lc = session.lc.write().map_err(|_| anyhow!("session unavailable"))?;
+    lc.view_only_session = is_view_only;
+    lc.initialize(
         id.to_owned(),
         conn_type,
         switch_uuid,
@@ -1380,8 +1387,9 @@ pub fn session_add(
         login_method,
     );
 
+    drop(lc);
     let session = Arc::new(session.clone());
-    sessions::insert_session(session_id.to_owned(), conn_type, session.clone());
+    sessions::insert_session(session_id.to_owned(), conn_type, session.clone())?;
 
     Ok(session)
 }
@@ -1991,7 +1999,7 @@ pub fn try_sync_peer_option(
     if key == "view-only" {
         event = vec![
             ("k", json!(key.to_string())),
-            ("v", json!(session.lc.read().unwrap().view_only.v)),
+            ("v", json!(session.lc.read().unwrap().is_view_only())),
         ];
     }
     if ["keyboard_mode", "input_source"].contains(&key) {
@@ -2306,19 +2314,30 @@ pub mod sessions {
     }
 
     #[inline]
-    pub fn insert_session(session_id: SessionID, conn_type: ConnType, session: FlutterSession) {
-        SESSIONS
-            .write()
-            .unwrap()
-            .entry((session.get_id(), conn_type))
-            .or_insert(session)
-            .ui_handler
-            .session_handlers
-            .write()
-            .unwrap()
-            .insert(session_id, Default::default());
+    pub fn insert_session(
+        session_id: SessionID,
+        conn_type: ConnType,
+        session: FlutterSession,
+    ) -> ResultType<()> {
+        let key = (session.get_id(), conn_type);
+        let viewer = session.lc.read().map_err(|_| anyhow!("session unavailable"))?.view_only_session;
+        {
+            // Concurrent window creation must not merge a viewer into a controller.
+            let mut sessions = SESSIONS.write().map_err(|_| anyhow!("sessions unavailable"))?;
+            let active = sessions.entry(key).or_insert(session);
+            if active.lc.read().map_err(|_| anyhow!("session unavailable"))?.view_only_session != viewer {
+                bail!("desktop session mode conflict");
+            }
+            active
+                .ui_handler
+                .session_handlers
+                .write()
+                .map_err(|_| anyhow!("session unavailable"))?
+                .insert(session_id, Default::default());
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         update_session_count_to_server();
+        Ok(())
     }
 
     #[inline]
@@ -2388,6 +2407,32 @@ pub mod sessions {
     mod tests {
         use super::*;
         use hbb_common::{config::OVERWRITE_LOCAL_SETTINGS, tokio::sync::mpsc};
+
+        #[test]
+        fn view_only_session_cannot_share_an_active_controller() {
+            let peer = format!("viewer-test-{}", SessionID::new_v4());
+            let kind = ConnType::DEFAULT_CONN;
+            let create = |viewer| {
+                let session = FlutterSession::default();
+                let mut lc = session.lc.write().unwrap();
+                lc.initialize(peer.clone(), kind, None, false, None, None, None, "");
+                lc.view_only_session = viewer;
+                drop(lc);
+                session
+            };
+            for viewer in [false, true] {
+                let current = SessionID::new_v4();
+                let conflict = SessionID::new_v4();
+                insert_session(current, kind, create(viewer)).unwrap();
+                assert!(insert_session(conflict, kind, create(!viewer)).is_err());
+                assert!(get_session_by_session_id(&conflict).is_none());
+                assert_eq!(
+                    get_session_by_session_id(&current).unwrap().lc.read().unwrap().view_only_session,
+                    viewer
+                );
+                remove_session_by_session_id(&current);
+            }
+        }
 
         #[test]
         fn closing_last_desktop_window_stops_same_peer_connections_before_ui_cleanup() {

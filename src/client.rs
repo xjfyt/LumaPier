@@ -2873,6 +2873,8 @@ pub struct LoginConfigHandler {
     password: Vec<u8>, // remember password for reconnect
     pub remember: bool,
     login_method: login_method::LoginMethod,
+    // Immutable for this connection and its displays. Never store this in PeerConfig.
+    pub(crate) view_only_session: bool,
     config: PeerConfig,
     pub port_forward: (String, i32),
     /// This login's `multiplex`, filled with `port_forward` under the turn
@@ -3073,7 +3075,7 @@ impl LoginConfigHandler {
     /// Check if the client should auto login.
     /// Return password if the client should auto login, otherwise return empty string.
     pub fn should_auto_login(&self) -> String {
-        if get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y" {
+        if self.view_only_session || get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y" {
             return String::new();
         }
         let l = self.lock_after_session_end.v;
@@ -3242,6 +3244,23 @@ impl LoginConfigHandler {
     // `toggle_option()` is only called in a session.
     // Custom client advanced settings will not effect this function.
     pub fn toggle_option(&mut self, name: String) -> Option<Message> {
+        if self.view_only_session
+            && matches!(
+                name.as_str(),
+                "view-only"
+                    | "view-only-session"
+                    | "show-remote-cursor"
+                    | "show-my-cursor"
+                    | "disable-clipboard"
+                    | "enable-file-copy-paste"
+                    | "lock-after-session-end"
+                    | "privacy-mode"
+                    | "block-input"
+                    | "unblock-input"
+            )
+        {
+            return None;
+        }
         let mut option = OptionMessage::default();
         let mut config = self.load_config();
         if name == "show-remote-cursor" {
@@ -3507,6 +3526,10 @@ impl LoginConfigHandler {
         }
     }
 
+    pub(crate) fn is_view_only(&self) -> bool {
+        self.view_only_session || self.config.view_only.v
+    }
+
     /// Get the status of a toggle option.
     ///
     /// # Arguments
@@ -3518,7 +3541,7 @@ impl LoginConfigHandler {
     // Custom client advanced settings will not effect this function.
     pub fn get_toggle_option(&self, name: &str) -> bool {
         if name == "show-remote-cursor" {
-            self.config.show_remote_cursor.v
+            self.view_only_session || self.config.show_remote_cursor.v
         } else if name == "lock-after-session-end" {
             self.config.lock_after_session_end.v
         } else if name == keys::OPTION_TERMINAL_PERSISTENT {
@@ -3536,9 +3559,11 @@ impl LoginConfigHandler {
         } else if name == "allow_swap_key" {
             self.config.allow_swap_key.v
         } else if name == "view-only" {
-            self.config.view_only.v
+            self.is_view_only()
+        } else if name == "view-only-session" {
+            self.view_only_session
         } else if name == "show-my-cursor" {
-            self.config.show_my_cursor.v
+            !self.view_only_session && self.config.show_my_cursor.v
         } else if name == "follow-remote-cursor" {
             self.config.follow_remote_cursor.v
         } else if name == "follow-remote-window" {
@@ -5794,6 +5819,32 @@ mod trusted_devices_tests;
 #[cfg(test)]
 mod auto_login_tests {
     use super::*;
+
+    #[test]
+    fn view_only_session_does_not_change_peer_preferences() {
+        let mut viewer = LoginConfigHandler::default();
+        viewer.config.view_only.v = false;
+        viewer.config.show_my_cursor.v = true;
+        viewer.config.lock_after_session_end.v = true;
+        viewer.config.enable_file_copy_paste.v = true;
+        viewer.config.options.insert("auto-login".into(), "Y".into());
+        viewer.config.options.insert("os-password".into(), "saved".into());
+        viewer.view_only_session = true;
+
+        assert!(viewer.is_view_only());
+        assert!(viewer.get_toggle_option("view-only"));
+        assert!(!viewer.get_toggle_option("show-my-cursor"));
+        assert!(viewer.should_auto_login().is_empty());
+        assert!(viewer.toggle_option("view-only".into()).is_none());
+        assert!(viewer.toggle_option("disable-clipboard".into()).is_none());
+
+        let mut next = LoginConfigHandler::default();
+        next.config = viewer.config;
+        assert!(!next.is_view_only());
+        assert!(next.config.show_my_cursor.v);
+        assert!(next.config.enable_file_copy_paste.v);
+        assert!(next.config.lock_after_session_end.v);
+    }
 
     #[test]
     fn hidden_os_password_skips_auto_login_with_a_saved_password() {

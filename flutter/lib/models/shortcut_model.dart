@@ -469,6 +469,7 @@ void registerSessionShortcutActions(
   // helper that returns a TToggleMenu list — so its handler is wired
   // here rather than picked up by helper auto-register.
   ffi.shortcutModel.register(kShortcutActionToggleChat, () {
+    if (ffi.ffiModel.viewOnlySession) return;
     ffi.chatModel.changeCurrentKey(MessageKey(ffi.id, ChatModel.clientModeID));
     ffi.chatModel.toggleChatOverlay();
   });
@@ -479,6 +480,7 @@ void registerSessionShortcutActions(
   // sessionCloseVoiceCall; iOS has no audio capture implementation.
   if (!isWeb && !isIOS) {
     ffi.shortcutModel.register(kShortcutActionToggleVoiceCall, () {
+      if (ffi.ffiModel.viewOnlySession) return;
       final status = ffi.chatModel.voiceCallStatus.value;
       if (status == VoiceCallStatus.connected ||
           status == VoiceCallStatus.waitingForResponse) {
@@ -653,6 +655,7 @@ void registerSessionShortcutActions(
   // Mirrors the desktop callback: toggle + sync FfiModel.viewOnly +
   // FfiModel.showMyCursor (the toolbar keeps these in step).
   ffi.shortcutModel.register(kShortcutActionToggleViewOnly, () async {
+    if (ffi.ffiModel.viewOnlySession) return;
     await bind.sessionToggleOption(
         sessionId: sessionId, value: kOptionToggleViewOnly);
     final viewOnly = await bind.sessionGetToggleOption(

@@ -77,11 +77,12 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
             .setTitle(getWindowNameWithId(id));
         UnreadChatCountState.find(id).value = 0;
       };
+      final isViewOnly = params['isViewOnly'] == true;
       tabController.add(TabInfo(
         key: peerId!,
         label: peerId!,
-        selectedIcon: selectedIcon,
-        unselectedIcon: unselectedIcon,
+        selectedIcon: isViewOnly ? Icons.visibility : selectedIcon,
+        unselectedIcon: isViewOnly ? Icons.visibility_outlined : unselectedIcon,
         onTabCloseButton: () async {
           if (await desktopTryShowTabAuditDialogCloseCancelled(
             id: peerId!,
@@ -98,6 +99,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           tabWindowId: tabWindowId,
           display: display,
           displays: displays?.cast<int>(),
+          isViewOnly: isViewOnly,
           password: params['password'],
           loginMethod: params['loginMethod'] ?? '',
           toolbarState: ToolbarState(),
@@ -425,9 +427,18 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   _update_remote_count() =>
       RemoteCountState.find().value = tabController.length;
 
+  bool _modeConflict(String id, bool requestedViewer) {
+    final page = tabController.widget(id);
+    if (page is! RemotePage) return false;
+    // During a tab transfer the destination does not know its native mode yet.
+    if (!page.isMounted && page.tabWindowId != null) return true;
+    final viewing =
+        page.isMounted ? page.ffi.ffiModel.viewOnlySession : page.isViewOnly;
+    return viewing != requestedViewer;
+  }
+
   Future<dynamic> _remoteMethodHandler(call, fromWindowId) async {
-    debugPrint(
-        "[Remote Page] call ${call.method} with args ${call.arguments} from window $fromWindowId");
+    debugPrint("[Remote Page] call ${call.method} from window $fromWindowId");
 
     dynamic returnValue;
     // for simplify, just replace connectionId
@@ -437,6 +448,11 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       final switchUuid = args['switch_uuid'];
       final sessionId = args['session_id'];
       final tabWindowId = args['tab_window_id'];
+      final isViewOnly = args['isViewOnly'] == true;
+      if (tabWindowId == null && _modeConflict(id, isViewOnly)) {
+        showToast(translate('Close the current session before switching modes.'));
+        return 'mode-conflict';
+      }
       final display = args['display'];
       final displays = args['displays'];
       final screenRect = parseParamScreenRect(args);
@@ -456,8 +472,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       tabController.add(TabInfo(
         key: id,
         label: id,
-        selectedIcon: selectedIcon,
-        unselectedIcon: unselectedIcon,
+        selectedIcon: isViewOnly ? Icons.visibility : selectedIcon,
+        unselectedIcon: isViewOnly ? Icons.visibility_outlined : unselectedIcon,
         onTabCloseButton: () async {
           if (await desktopTryShowTabAuditDialogCloseCancelled(
             id: id,
@@ -474,6 +490,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           tabWindowId: tabWindowId,
           display: display,
           displays: displays?.cast<int>(),
+          isViewOnly: isViewOnly,
           password: args['password'],
           loginMethod: args['loginMethod'] ?? '',
           toolbarState: ToolbarState(),
@@ -490,7 +507,12 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     } else if (call.method == kWindowActionRebuild) {
       reloadCurrentWindow();
     } else if (call.method == kWindowEventActiveSession) {
-      final jumpOk = tabController.jumpToByKey(call.arguments);
+      final args = call.arguments;
+      final id = args is Map ? args['id'] : args;
+      if (args is Map && _modeConflict(id, args['isViewOnly'] == true)) {
+        return 'mode-conflict';
+      }
+      final jumpOk = tabController.jumpToByKey(id);
       if (jumpOk) {
         windowOnTop(windowId());
       }

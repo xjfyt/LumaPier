@@ -138,6 +138,7 @@ class RustdeskImpl {
 
   String sessionAddSync(
       {required UuidValue sessionId,
+      required bool isViewOnly,
       required String id,
       required bool isFileTransfer,
       required bool isViewCamera,
@@ -151,6 +152,7 @@ class RustdeskImpl {
       String? connToken,
       required String loginMethod,
       dynamic hint}) {
+    if (isViewOnly) throw UnsupportedError('Desktop viewer session');
     return js.context.callMethod('setByName', [
       'session_add_sync',
       jsonEncode({

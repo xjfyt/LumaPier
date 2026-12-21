@@ -71,8 +71,51 @@ use std::{
     },
 };
 
+// A locked viewer still needs authentication and video controls. Check the
+// outgoing queue as well as the UI, since hooks and clipboard broadcasts can
+// enqueue messages without going through the remote page.
+fn viewer_allows(data: &Data) -> bool {
+    use option_message::BoolOption::NotSet;
+    match data {
+        Data::Close | Data::Login(_) | Data::ResetDecoder(_) | Data::RecordScreen(_)
+        | Data::TakeScreenshot(_) => true,
+        Data::Message(msg) => match &msg.union {
+            Some(message::Union::Auth2fa(_) | message::Union::LoginRequest(_)) => true,
+            Some(message::Union::Misc(m)) => match &m.union {
+                Some(misc::Union::Option(o)) => [
+                    o.disable_keyboard,
+                    o.disable_clipboard,
+                    o.enable_file_transfer,
+                    o.lock_after_session_end,
+                    o.block_input,
+                    o.privacy_mode,
+                    o.show_my_cursor,
+                ].iter().all(|v| v.enum_value() == Ok(NotSet)),
+                Some(
+                    misc::Union::SwitchDisplay(_)
+                    | misc::Union::CaptureDisplays(_)
+                    | misc::Union::RefreshVideo(_)
+                    | misc::Union::RefreshVideoDisplay(_)
+                    | misc::Union::VideoReceived(_)
+                    | misc::Union::AutoAdjustFps(_)
+                    | misc::Union::ClientRecordStatus(_)
+                    | misc::Union::SelectedSid(_)
+                    | misc::Union::MessageQuery(_)
+                    | misc::Union::FollowCurrentDisplay(_)
+                    | misc::Union::RequestCursorData(_)
+                    | misc::Union::CloseReason(_)
+                ) => true,
+                _ => false,
+            },
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub struct Remote<T: InvokeUiSession> {
     handler: Session<T>,
+    view_only_session: bool,
     audio_sender: MediaSender,
     receiver: mpsc::UnboundedReceiver<Data>,
     sender: mpsc::UnboundedSender<Data>,
@@ -129,8 +172,10 @@ impl<T: InvokeUiSession> Remote<T> {
         receiver: mpsc::UnboundedReceiver<Data>,
         sender: mpsc::UnboundedSender<Data>,
     ) -> Self {
+        let view_only_session = handler.lc.read().map(|lc| lc.view_only_session).unwrap_or(true);
         Self {
             handler,
+            view_only_session,
             audio_sender: crate::client::start_audio_thread(),
             receiver,
             sender,
@@ -494,6 +539,9 @@ impl<T: InvokeUiSession> Remote<T> {
         peer: &mut Stream,
         msg: Option<clipboard::ClipboardFile>,
     ) {
+        if self.view_only_session {
+            return;
+        }
         match msg {
             Some(clip) => match clip {
                 clipboard::ClipboardFile::NotifyCallback {
@@ -513,7 +561,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         *self.handler.server_file_transfer_enabled.read().unwrap();
                     let file_transfer_enabled =
                         self.handler.lc.read().unwrap().enable_file_copy_paste.v;
-                    let view_only = self.handler.lc.read().unwrap().view_only.v;
+                    let view_only = self.handler.lc.read().unwrap().is_view_only();
                     let stop = is_stopping_allowed
                         && (view_only || !(server_file_transfer_enabled && file_transfer_enabled));
                     log::debug!(
@@ -753,6 +801,9 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
+        if self.view_only_session && !viewer_allows(&data) {
+            return true;
+        }
         match data {
             Data::Close => {
                 self.send_close_reason(peer, "").await;
@@ -1719,8 +1770,10 @@ impl<T: InvokeUiSession> Remote<T> {
                         log::info!("Received first video frame");
                         self.handler.close_success();
                         self.handler.adapt_size();
-                        self.send_toggle_virtual_display_msg(peer).await;
-                        self.send_toggle_privacy_mode_msg(peer).await;
+                        if !self.view_only_session {
+                            self.send_toggle_virtual_display_msg(peer).await;
+                            self.send_toggle_privacy_mode_msg(peer).await;
+                        }
                     }
                     self.video_format = CodecFormat::from(&vf);
 
@@ -1884,7 +1937,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::Clipboard(cb)) => {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
-                        !lc.disable_clipboard.v && !lc.view_only.v
+                        !lc.disable_clipboard.v && !lc.is_view_only()
                     };
                     if clipboard_allowed {
                         #[cfg(all(
@@ -1922,7 +1975,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::MultiClipboards(_mcb)) => {
                     let clipboard_allowed = {
                         let lc = self.handler.lc.read().unwrap();
-                        !lc.disable_clipboard.v && !lc.view_only.v
+                        !lc.disable_clipboard.v && !lc.is_view_only()
                     };
                     if clipboard_allowed {
                         #[cfg(all(
@@ -2828,6 +2881,9 @@ impl<T: InvokeUiSession> Remote<T> {
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     async fn handle_cliprdr_msg(&mut self, clip: base::message_proto::Cliprdr, _peer: &mut Stream) {
+        if self.view_only_session {
+            return;
+        }
         if !self.is_connected {
             log::debug!("Discarding incoming file clipboard message before login");
             return;
@@ -3225,6 +3281,38 @@ mod tests {
             ..Default::default()
         });
         Data::Message(msg)
+    }
+
+    #[test]
+    fn view_only_session_filters_controls_before_transport() {
+        let mut msg = Message::new();
+        msg.set_key_event(KeyEvent::new());
+        assert!(!viewer_allows(&Data::Message(msg.clone())));
+        msg.set_mouse_event(MouseEvent::new());
+        assert!(!viewer_allows(&Data::Message(msg.clone())));
+        msg.set_pointer_device_event(PointerDeviceEvent::new());
+        assert!(!viewer_allows(&Data::Message(msg.clone())));
+        msg.set_os_login(OSLogin::new());
+        assert!(!viewer_allows(&Data::Message(msg.clone())));
+        assert!(!viewer_allows(&clipboard()));
+        assert!(!viewer_allows(&Data::ElevateDirect));
+
+        let mut misc = Misc::new();
+        misc.set_restart_remote_device(true);
+        msg.set_misc(misc.clone());
+        assert!(!viewer_allows(&Data::Message(msg.clone())));
+        misc.set_option(OptionMessage {
+            disable_keyboard: option_message::BoolOption::No.into(),
+            ..Default::default()
+        });
+        msg.set_misc(misc.clone());
+        assert!(!viewer_allows(&Data::Message(msg.clone())));
+
+        misc.set_refresh_video(true);
+        msg.set_misc(misc);
+        assert!(viewer_allows(&Data::Message(msg)));
+        assert!(viewer_allows(&auth_2fa()));
+        assert!(viewer_allows(&Data::Close));
     }
 
     // A clipboard queued before this round's login stays here; what the login itself sends

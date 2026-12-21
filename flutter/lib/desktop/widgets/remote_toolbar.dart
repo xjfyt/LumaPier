@@ -803,7 +803,17 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   Widget _buildToolbar(
       BuildContext context, _ToolbarEdge edge, bool isHorizontal) {
     final List<Widget> toolbarItems = [];
+    final viewer = widget.ffi.ffiModel.viewOnlySession;
     toolbarItems.add(_PinMenu(state: widget.state));
+    if (viewer) {
+      toolbarItems.add(Tooltip(
+          message: translate('View Mode'),
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Icon(Icons.visibility_outlined,
+                size: 18, color: Theme.of(context).colorScheme.primary),
+          )));
+    }
     toolbarItems.add(Obx(() {
       final privacyModeState = PrivacyModeState.find(widget.id);
       if ((privacyModeState.isEmpty ||
@@ -815,7 +825,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
         return const Offstage();
       }
     }));
-    if (!isWebDesktop) {
+    if (!viewer && !isWebDesktop) {
       toolbarItems.add(_MobileActionMenu(ffi: widget.ffi));
     }
 
@@ -846,14 +856,17 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       ));
     }
     // Do not show keyboard for camera connection type.
-    if (widget.ffi.connType == ConnType.defaultConn &&
+    if (!viewer &&
+        widget.ffi.connType == ConnType.defaultConn &&
         bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) !=
             'Y') {
       toolbarItems.add(_KeyboardMenu(id: widget.id, ffi: widget.ffi));
     }
-    toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
-    if (!isWeb) {
-      toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
+    if (!viewer) {
+      toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
+      if (!isWeb) {
+        toolbarItems.add(_VoiceCallMenu(id: widget.id, ffi: widget.ffi));
+      }
     }
     if (!isWeb) toolbarItems.add(_RecordMenu());
     toolbarItems.add(_CloseMenu(id: widget.id, ffi: widget.ffi));

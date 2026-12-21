@@ -2556,7 +2556,8 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
 }
 
 connectMainDesktop(String id,
-    {required bool isFileTransfer,
+    {bool isViewOnly = false,
+    required bool isFileTransfer,
     required bool isViewCamera,
     required bool isTerminal,
     required bool isTcpTunneling,
@@ -2596,6 +2597,7 @@ connectMainDesktop(String id,
         forceRelay: forceRelay);
   } else {
     await rustDeskWinManager.newRemoteDesktop(id,
+        isViewOnly: isViewOnly,
         loginMethod: loginMethod,
         password: password,
         isSharedPassword: isSharedPassword,
@@ -2609,7 +2611,8 @@ connectMainDesktop(String id,
 /// If [isTcpTunneling], starts a session only for tcp tunneling.
 /// If [isRDP], starts a session only for rdp.
 connect(BuildContext context, String id,
-    {bool isFileTransfer = false,
+    {bool isViewOnly = false,
+    bool isFileTransfer = false,
     bool isViewCamera = false,
     bool isTerminal = false,
     bool isTcpTunneling = false,
@@ -2620,6 +2623,19 @@ connect(BuildContext context, String id,
     bool? isSharedPassword,
     String loginMethod = ''}) async {
   if (id == '') return;
+  // Only the native desktop device page supports starting a locked viewer.
+  // Never fall through to an ordinary controlling session on another route.
+  if (isViewOnly &&
+      (!isDesktop ||
+          desktopType != DesktopType.main ||
+          isFileTransfer ||
+          isViewCamera ||
+          isTerminal ||
+          isTcpTunneling ||
+          isRDP)) {
+    showToast(translate('Unsupported'));
+    return;
+  }
   if (!isDesktop || desktopType == DesktopType.main) {
     try {
       if (Get.isRegistered<IDTextEditingController>()) {
@@ -2643,6 +2659,7 @@ connect(BuildContext context, String id,
     if (desktopType == DesktopType.main) {
       await connectMainDesktop(
         id,
+        isViewOnly: isViewOnly,
         loginMethod: loginMethod,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,

@@ -19,7 +19,7 @@ pub(crate) fn handle_unicode_packet(event: &Event, decoder: &mut UnicodePacket) 
         return false;
     };
     #[cfg(feature = "flutter")]
-    if !*session.server_keyboard_enabled.read().unwrap() || session.lc.read().unwrap().view_only.v {
+    if !*session.server_keyboard_enabled.read().unwrap() || session.lc.read().unwrap().is_view_only() {
         *decoder = Default::default();
         return false;
     }

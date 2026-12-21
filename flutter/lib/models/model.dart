@@ -125,6 +125,7 @@ class FfiModel with ChangeNotifier {
   bool _androidDocumentPickerActive = false;
   bool _androidDocumentPickerInterruptedConnection = false;
   bool _viewOnly = false;
+  bool _viewOnlySession = false;
   bool _showMyCursor = false;
   WeakReference<FFI> parent;
   late final SessionID sessionId;
@@ -166,7 +167,8 @@ class FfiModel with ChangeNotifier {
   bool get isPeerLinux => _pi.platform == kPeerPlatformLinux;
   bool get isPeerWindows => _pi.platform == kPeerPlatformWindows;
 
-  bool get viewOnly => _viewOnly;
+  bool get viewOnlySession => _viewOnlySession;
+  bool get viewOnly => _viewOnlySession || _viewOnly;
   bool get showMyCursor => _showMyCursor;
 
   set inputBlocked(v) {
@@ -245,7 +247,7 @@ class FfiModel with ChangeNotifier {
     notifyListeners();
   }
 
-  bool get keyboard => _permissions['keyboard'] != false;
+  bool get keyboard => !viewOnlySession && _permissions['keyboard'] != false;
 
   clear() {
     _pi = PeerInfo();
@@ -1833,7 +1835,11 @@ class FfiModel with ChangeNotifier {
   }
 
   void setViewOnly(String id, bool value) {
-    if (versionCmp(_pi.version, '1.2.0') < 0) return;
+    if (_viewOnlySession) {
+      value = true;
+    } else if (versionCmp(_pi.version, '1.2.0') < 0) {
+      return;
+    }
     // tmp fix for https://github.com/rustdesk/rustdesk/pull/3706#issuecomment-1481242389
     // because below rx not used in mobile version, so not initialized, below code will cause crash
     // current our flutter code quality is fucking shit now. !!!!!!!!!!!!!!!!
@@ -4121,8 +4127,9 @@ class FFI {
   }
 
   /// Start with the given [id]. Only transfer file if [isFileTransfer], only view camera if [isViewCamera], only port forward if [isPortForward].
-  void start(
+  bool start(
     String id, {
+    bool isViewOnly = false,
     bool isFileTransfer = false,
     bool isViewCamera = false,
     bool isPortForward = false,
@@ -4168,9 +4175,9 @@ class FFI {
     // If tabWindowId != null, this session is a "tab -> window" one.
     // Else this session is a new one.
     if (isNewPeer) {
-      // ignore: unused_local_variable
       final addRes = bind.sessionAddSync(
         sessionId: sessionId,
+        isViewOnly: isViewOnly,
         id: id,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
@@ -4184,11 +4191,14 @@ class FFI {
         connToken: connToken,
         loginMethod: loginMethod,
       );
+      if (isDesktop && connType == ConnType.defaultConn && addRes.isNotEmpty) {
+        return false;
+      }
     } else if (display != null) {
       if (displays == null) {
         debugPrint(
             'Unreachable, failed to add existed session to $id, the displays is null while display is $display');
-        return;
+        return false;
       }
       final addRes = bind.sessionAddExistedSync(
           id: id,
@@ -4198,11 +4208,16 @@ class FFI {
       if (addRes != '') {
         debugPrint(
             'Unreachable, failed to add existed session to $id, $addRes');
-        return;
+        return false;
       }
       ffiModel.pi.currentDisplay = display;
     }
     if (isDesktop && connType == ConnType.defaultConn) {
+      // Tab moves and additional monitors share the original native session.
+      ffiModel._viewOnlySession = isNewPeer
+          ? isViewOnly
+          : bind.sessionGetToggleOptionSync(
+              sessionId: sessionId, arg: 'view-only-session');
       textureModel.updateCurrentDisplay(display ?? 0);
     }
     // FIXME: separate cameras displays or shift all indices.
@@ -4244,7 +4259,7 @@ class FFI {
         await imageModel.onImage(display, image, isCurrentSession);
       });
       this.id = id;
-      return;
+      return true;
     }
 
     final cb = ffiModel.startEventListener(sessionId, id);
@@ -4331,6 +4346,7 @@ class FFI {
     });
     // every instance will bind a stream
     this.id = id;
+    return true;
   }
 
   Future<void> onEvent2UIRgba() async {
