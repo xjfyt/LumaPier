@@ -8,12 +8,12 @@ use component::{
 };
 use gpui_kit::prelude::*;
 
-const INK: u32 = 0x172943;
-const MUTED: u32 = 0x526983;
-const BLUE: u32 = 0x2365d5;
-const PAPER: u32 = 0xf7fafd;
-const RAIL: u32 = 0xeff5fa;
-const LINE: u32 = 0xdce6ee;
+pub(super) const INK: u32 = 0x172943;
+pub(super) const MUTED: u32 = 0x526983;
+pub(super) const BLUE: u32 = 0x2368e3;
+pub(super) const PAPER: u32 = 0xf7fafd;
+pub(super) const RAIL: u32 = 0xeff4f8;
+pub(super) const LINE: u32 = 0xdce6ee;
 
 pub(super) fn apply_theme(cx: &mut App) {
     component::Theme::change(component::ThemeMode::Light, None, cx);
@@ -26,19 +26,19 @@ pub(super) fn apply_theme(cx: &mut App) {
     });
 }
 
-fn title(text: impl Into<SharedString>) -> Div {
+pub(super) fn title(text: impl Into<SharedString>) -> Div {
     v_flex()
         .text_size(px(22.))
         .font_weight(FontWeight::BOLD)
         .child(text.into())
 }
-fn hint(text: impl Into<SharedString>) -> Div {
+pub(super) fn hint(text: impl Into<SharedString>) -> Div {
     div()
         .text_color(rgb(MUTED))
         .text_size(px(13.))
         .child(text.into())
 }
-fn panel() -> Div {
+pub(super) fn panel() -> Div {
     v_flex()
         .gap_4()
         .bg(white())
@@ -47,11 +47,14 @@ fn panel() -> Div {
         .rounded_xl()
         .p_6()
 }
-fn glyph(name: Glyph, color: u32) -> Icon {
+pub(super) fn glyph(name: Glyph, color: u32) -> Icon {
     Icon::new(name).size(px(17.)).text_color(rgb(color))
 }
-fn platform(d: &Device) -> Div {
-    let os = d.platform.to_ascii_lowercase();
+pub(super) fn platform(d: &Device) -> Div {
+    platform_icon(&d.platform, d.online == Some(false))
+}
+pub(super) fn platform_icon(os: &str, offline: bool) -> Div {
+    let os = os.to_ascii_lowercase();
     let mark = if os.starts_with("win") {
         v_flex().gap(px(1.)).children((0..2).map(|_| {
             h_flex()
@@ -95,38 +98,34 @@ fn platform(d: &Device) -> Div {
         .w(px(24.))
         .h(px(24.))
         .rounded(px(6.))
-        .bg(rgb(if d.online == Some(false) {
-            0x788a9c
-        } else {
-            BLUE
-        }))
+        .bg(rgb(if offline { 0x788a9c } else { BLUE }))
         .text_color(white())
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(mark)
 }
-fn status(d: &Device) -> (&'static str, u32) {
+pub(super) fn status(d: &Device) -> (&'static str, u32) {
     match d.online {
         Some(true) => ("在线", 0x0a976b),
         Some(false) => ("离线", 0x8899a9),
         None => ("状态未知", 0x747e91),
     }
 }
-fn dot(d: &Device) -> Div {
+pub(super) fn dot(d: &Device) -> Div {
     div()
         .size(px(7.))
         .flex_none()
         .rounded_full()
         .bg(rgb(status(d).1))
 }
-fn availability(d: &Device) -> Div {
+pub(super) fn availability(d: &Device) -> Div {
     h_flex()
         .gap_2()
         .flex_none()
         .child(dot(d))
         .child(hint(status(d).0))
 }
-fn device_name(d: &Device) -> String {
+pub(super) fn device_name(d: &Device) -> String {
     if d.name.trim().is_empty() {
         d.id.clone()
     } else {
@@ -136,12 +135,72 @@ fn device_name(d: &Device) -> String {
 
 impl Desktop {
     pub(super) fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.session.is_none() && !matches!(page, Page::Login | Page::Settings) {
+            return;
+        }
         if self.page != page {
             self.notice.clear();
+            self.revoking = None;
+            if page != Page::Confirm {
+                self.confirmation = None;
+            }
+            if self.page == Page::Device && page != Page::Confirm {
+                self.details.reset();
+            }
         }
         self.page = page;
+        if page == Page::Sessions && !self.busy() {
+            self.load_sessions(cx)
+        }
         cx.notify();
     }
+    fn section(&self, devices: bool, cx: &Context<Self>) -> impl IntoElement {
+        let (label, expanded) = if devices {
+            ("我的设备", self.devices_expanded)
+        } else {
+            ("远程协助", self.assist_expanded)
+        };
+        h_flex()
+            .id(if devices {
+                "devices-section"
+            } else {
+                "assist-section"
+            })
+            .h(px(38.))
+            .gap_2()
+            .px_3()
+            .flex_none()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(0xe4ebf3)))
+            .child(glyph(
+                if devices {
+                    Glyph::LayoutDashboard
+                } else {
+                    Glyph::Network
+                },
+                INK,
+            ))
+            .child(label)
+            .child(div().flex_1())
+            .child(glyph(
+                if expanded {
+                    Glyph::ChevronUp
+                } else {
+                    Glyph::ChevronDown
+                },
+                MUTED,
+            ))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                if devices {
+                    v.devices_expanded = !v.devices_expanded;
+                } else {
+                    v.assist_expanded = !v.assist_expanded;
+                }
+                cx.notify()
+            }))
+    }
+
     fn nav(
         &self,
         id: &'static str,
@@ -154,8 +213,12 @@ impl Desktop {
         h_flex()
             .id(id)
             .rounded_md()
-            .px_3()
-            .h(px(40.))
+            .pl(px(if page == Page::Settings || page == Page::Login {
+                12.
+            } else {
+                36.
+            }))
+            .h(px(38.))
             .flex_none()
             .gap_3()
             .cursor_pointer()
@@ -174,7 +237,7 @@ impl Desktop {
         let mut tree = v_flex()
             .h_full()
             .flex_none()
-            .w(px(if compact { 197. } else { 233. }))
+            .w(px(if compact { 204. } else { 240. }))
             .bg(rgb(RAIL))
             .border_r_1()
             .border_color(rgb(LINE));
@@ -200,56 +263,87 @@ impl Desktop {
             .id("device-tree")
             .overflow_y_scroll();
         if self.session.is_some() {
-            menu = menu
-                .child(
+            menu = menu.child(self.section(true, cx));
+            if self.devices_expanded {
+                menu = menu.child(
                     h_flex()
-                        .px_3()
-                        .py_2()
+                        .id("local-device")
+                        .h(px(38.))
+                        .flex_none()
+                        .cursor_pointer()
+                        .rounded_md()
+                        .px_2()
                         .gap_2()
-                        .child("我的设备")
-                        .child(hint(self.directory.devices.len().to_string())),
-                )
-                .children(
-                    self.directory
-                        .devices
-                        .iter()
-                        .take(8)
-                        .enumerate()
-                        .map(|(ix, d)| {
-                            let selected = self.page == Page::Device
-                                && self.directory.selected.as_ref() == Some(&d.id);
-                            let id = d.id.clone();
-                            h_flex()
-                                .id(("tree", ix))
-                                .rounded_md()
-                                .gap_2()
-                                .px_2()
-                                .h(px(38.))
-                                .flex_none()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(0xe3edf7)))
-                                .when(selected, |s| {
-                                    s.bg(rgb(0xdfecfa)).border_l_2().border_color(rgb(BLUE))
-                                })
-                                .child(dot(d))
-                                .child(platform(d))
-                                .child(div().flex_1().min_w_0().truncate().child(device_name(d)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.directory.selected = Some(id.clone());
-                                    this.go(Page::Device, cx)
-                                }))
-                        }),
-                )
-                .child(self.nav(
+                        .hover(|s| s.bg(rgb(0xe3edf7)))
+                        .when(self.page == Page::Local, |s| {
+                            s.bg(rgb(0xdfeaf8)).border_l_2().border_color(rgb(BLUE))
+                        })
+                        .child(div().size(px(7.)).rounded_full().bg(rgb(0x1eae75)))
+                        .child(platform_icon(account::local_platform(), false))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(self.local_name.clone()),
+                        )
+                        .child(
+                            hint("本机")
+                                .text_size(px(11.))
+                                .text_color(rgb(BLUE))
+                                .flex_none(),
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| v.go(Page::Local, cx))),
+                );
+                let pin = self.directory.selected.as_ref();
+                let shortlist = self
+                    .directory
+                    .devices
+                    .iter()
+                    .filter(|d| self.settings.show_offline || d.online != Some(false))
+                    .enumerate()
+                    .filter(|(ix, d)| *ix < 8 || (self.page == Page::Device && pin == Some(&d.id)));
+                for (ix, d) in shortlist {
+                    let id = d.id.clone();
+                    let selected = self.page == Page::Device && pin == Some(&d.id);
+                    menu = menu.child(
+                        h_flex()
+                            .id(("tree", ix))
+                            .h(px(38.))
+                            .flex_none()
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_2()
+                            .gap_2()
+                            .hover(|s| s.bg(rgb(0xe3edf7)))
+                            .when(selected, |s| {
+                                s.bg(rgb(0xdfeaf8)).border_l_2().border_color(rgb(BLUE))
+                            })
+                            .child(dot(d))
+                            .child(platform(d))
+                            .child(div().flex_1().min_w_0().truncate().child(device_name(d)))
+                            .when(self.directory.star(d), |s| {
+                                s.child(glyph(Glyph::StarFill, 0xe7a52c))
+                            })
+                            .on_click(
+                                cx.listener(move |v, _, _, cx| v.select_device(id.clone(), cx)),
+                            ),
+                    );
+                }
+                menu = menu.child(self.nav(
                     "all",
                     "全部设备",
                     Glyph::LayoutDashboard,
                     Page::Directory,
                     cx,
-                ))
-                .child(self.nav("stars", "收藏设备", Glyph::Star, Page::Favorites, cx))
-                .child(div().my_2().h(px(1.)).bg(rgb(LINE)))
-                .child(self.nav("assist", "开始协助", Glyph::Network, Page::Assist, cx));
+                ));
+            }
+            menu = menu.child(self.section(false, cx));
+            if self.assist_expanded {
+                menu = menu
+                    .child(self.nav("assist", "开始协助", Glyph::Network, Page::Assist, cx))
+                    .child(self.nav("stars", "收藏设备", Glyph::Star, Page::Favorites, cx));
+            }
         } else {
             menu = menu
                 .child(self.nav("login-nav", "登录账户", Glyph::CircleUser, Page::Login, cx))
@@ -351,7 +445,16 @@ impl Desktop {
     fn directory(&self, cx: &Context<Self>) -> Div {
         let starred = self.page == Page::Favorites;
         let query = self.search.read(cx).value();
-        let matching = self.directory.matching(&query, starred);
+        let mut matching = self.directory.matching(&query, starred);
+        matching.retain(|&i| {
+            let d = &self.directory.devices[i];
+            (!self.online_only || d.online == Some(true))
+                && (self.settings.show_offline || d.online != Some(false))
+        });
+        let show_local = !starred
+            && [self.local_name.as_str(), account::local_platform(), "本机"]
+                .iter()
+                .any(|v| v.to_lowercase().contains(&query.trim().to_lowercase()));
         let count = matching.len();
         let mut body = v_flex().flex_1().min_h_0().gap_4().child(
             h_flex()
@@ -361,7 +464,7 @@ impl Desktop {
                 } else {
                     "全部设备"
                 }))
-                .child(hint(format!("{count} 台")))
+                .child(hint(format!("{} 台", count + usize::from(show_local))))
                 .child(div().flex_1())
                 .child(
                     div().w(px(226.)).child(
@@ -371,17 +474,55 @@ impl Desktop {
                     ),
                 ),
         );
+        body = body.child(
+            h_flex()
+                .gap_1()
+                .flex_wrap()
+                .child(
+                    Button::new("show-all")
+                        .ghost()
+                        .label("全部状态")
+                        .when(!self.online_only, |b| b.primary())
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.online_only = false;
+                            cx.notify()
+                        })),
+                )
+                .child(
+                    Button::new("online-filter")
+                        .ghost()
+                        .label("仅在线")
+                        .when(self.online_only, |b| b.primary())
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.online_only = true;
+                            cx.notify()
+                        })),
+                )
+                .child(div().flex_1())
+                .child(
+                    Button::new("other-devices")
+                        .ghost()
+                        .label("登录设备管理")
+                        .icon(Glyph::CircleUser)
+                        .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
+                ),
+        );
+        if show_local {
+            body = body.child(self.local_card(cx));
+        }
         if count == 0 {
             let text = if self.busy() {
                 "正在同步设备…"
             } else if !query.is_empty() {
                 "未找到匹配的设备"
+            } else if self.online_only {
+                "没有在线的远程设备"
             } else if starred {
                 "在设备详情页点击星标即可收藏"
             } else if !self.notice.is_empty() {
                 "暂时无法读取设备，点击刷新重试"
             } else {
-                "还没有设备，请先在目标设备上完成账户绑定"
+                "暂无其他远程设备。可通过「开始协助」连接对方，或在管理平台分配设备。"
             };
             return body.child(
                 panel()
@@ -440,8 +581,7 @@ impl Desktop {
                                     .child(availability(d))
                                     .child(glyph(Glyph::ChevronRight, MUTED))
                                     .on_click(cx.listener(move |v, _, _, cx| {
-                                        v.directory.selected = Some(id.clone());
-                                        v.go(Page::Device, cx)
+                                        v.select_device(id.clone(), cx)
                                     })),
                             ),
                         )
@@ -454,200 +594,6 @@ impl Desktop {
         body = body.child(list);
         body
     }
-
-    fn detail(&self, cx: &Context<Self>) -> Div {
-        let Some(d) = self.directory.selected() else {
-            return panel().child(hint("请重新选择设备"));
-        };
-        let favorite = self.directory.star(d);
-        let native = d.row_id.is_some() && launch::supported(Target::Native);
-        let enabled = !self.busy() && d.online != Some(false);
-        let mut buttons = h_flex()
-            .w_full()
-            .justify_around()
-            .px_2()
-            .py_2()
-            .bg(white())
-            .child(
-                Button::new("web")
-                    .ghost()
-                    .icon(Glyph::Globe)
-                    .label("网页远程")
-                    .disabled(!enabled)
-                    .on_click(cx.listener(|this, _, _, cx| this.launch(Target::Web, cx))),
-            );
-        if native {
-            for (id, label, icon, target) in [
-                ("files", "文件传输", Glyph::FolderOpen, Target::FileTransfer),
-                ("view", "观看模式", Glyph::Eye, Target::ViewOnly),
-            ] {
-                if launch::supported(target) {
-                    buttons = buttons.child(
-                        Button::new(id)
-                            .ghost()
-                            .icon(icon)
-                            .label(label)
-                            .disabled(!enabled)
-                            .on_click(cx.listener(move |this, _, _, cx| this.launch(target, cx))),
-                    );
-                }
-            }
-        }
-        let primary = if native { Target::Native } else { Target::Web };
-        v_flex()
-            .gap_4()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(availability(d))
-                    .child(title(device_name(d)).truncate().min_w_0())
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("favorite")
-                            .ghost()
-                            .disabled(self.busy())
-                            .icon(if favorite {
-                                Glyph::StarFill
-                            } else {
-                                Glyph::Star
-                            })
-                            .label(if favorite { "已收藏" } else { "收藏" })
-                            .on_click(cx.listener(|this, _, _, cx| this.favorite(cx))),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .rounded_lg()
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(238.))
-                            .child(
-                                img(self.landscape.clone())
-                                    .size_full()
-                                    .object_fit(ObjectFit::Cover),
-                            )
-                            .child(
-                                h_flex()
-                                    .absolute()
-                                    .inset_0()
-                                    .bg(rgba(0x00173627))
-                                    .items_end()
-                                    .justify_center()
-                                    .pb_8()
-                                    .child(
-                                        Button::new("enter")
-                                            .primary()
-                                            .disabled(!enabled)
-                                            .icon(Glyph::ArrowRight)
-                                            .label(if d.online == Some(false) {
-                                                "设备离线"
-                                            } else if native {
-                                                "进入桌面"
-                                            } else {
-                                                "在浏览器中打开"
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.launch(primary, cx)
-                                            })),
-                                    ),
-                            ),
-                    )
-                    .when(native, |panel| panel.child(buttons)),
-            )
-            .child(
-                panel()
-                    .gap_2()
-                    .p_4()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(glyph(Glyph::Info, BLUE))
-                            .child(format!("{}    {}", d.platform, d.id)),
-                    )
-                    .child(hint(if d.online == Some(false) {
-                        "请确认被控端已联网并启动服务，然后刷新设备列表。"
-                    } else if native {
-                        "进入桌面将在已安装的 LumaPier 客户端中继续。也可选择网页远程。"
-                    } else {
-                        "请在网页端核对账户、设备和连接权限后继续。"
-                    })),
-            )
-    }
-
-    fn settings(&self, cx: &Context<Self>) -> Div {
-        let mut page = v_flex().gap_4().child(title("设置"));
-        if let Some(session) = &self.session {
-            page = page.child(
-                panel()
-                    .child(hint("当前账户"))
-                    .child(session.username.clone())
-                    .child(hint(session.site.clone()))
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(
-                                Button::new("logout")
-                                    .label("退出并切换账户")
-                                    .on_click(cx.listener(|this, _, _, cx| this.logout(cx))),
-                            )
-                            .child(hint("仅在本次运行中保留登录状态")),
-                    ),
-            );
-        } else {
-            page = page.child(
-                panel()
-                    .child(hint("登录站点"))
-                    .child(Input::new(&self.site).disabled(self.busy() || self.challenge.is_some()))
-                    .child(hint(
-                        "输入可信的 HTTPS 服务器根地址，登录后可查看我的设备。",
-                    )),
-            );
-        }
-        page.child(
-            panel()
-                .child("显示与视频")
-                .child(hint(
-                    "使用本地测试画面检查缩放、双屏切换及断屏恢复。此操作不会连接设备。",
-                ))
-                .child(
-                    h_flex().child(
-                        Button::new("video-check")
-                            .icon(Glyph::Play)
-                            .label("本地视频自检")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Err(reason) = media::open(cx) {
-                                    this.notice = reason;
-                                    cx.notify()
-                                }
-                            })),
-                    ),
-                ),
-        )
-    }
-
-    fn assist(&self, cx: &Context<Self>) -> Div {
-        v_flex().gap_4().child(title("开始协助")).child(
-            panel()
-                .child("远程设备 ID")
-                .child(Input::new(&self.remote).disabled(self.busy()))
-                .child(hint("通过当前站点的网页远程发起请求。请先获得对方授权。"))
-                .child(
-                    h_flex().child(
-                        Button::new("request")
-                            .primary()
-                            .label("打开网页远程")
-                            .disabled(self.busy())
-                            .on_click(cx.listener(|this, _, _, cx| this.launch(Target::Web, cx))),
-                    ),
-                ),
-        )
-    }
 }
 
 impl Render for Desktop {
@@ -657,6 +603,13 @@ impl Render for Desktop {
         let mut header = h_flex().gap_3().justify_end().px_5().h(px(56.)).flex_none();
         if let Some(session) = &self.session {
             header = header
+                .child(
+                    Button::new("login-devices")
+                        .ghost()
+                        .label("登录设备")
+                        .icon(Glyph::LayoutDashboard)
+                        .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
+                )
                 .child(
                     Button::new("refresh")
                         .ghost()
@@ -670,7 +623,7 @@ impl Render for Desktop {
                         .ghost()
                         .icon(Glyph::CircleUser)
                         .label(session.username.clone())
-                        .on_click(cx.listener(|this, _, _, cx| this.go(Page::Settings, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.go(Page::Local, cx))),
                 );
         }
         content = content.child(header);
@@ -691,21 +644,33 @@ impl Render for Desktop {
         let current = match self.page {
             Page::Login => self.login(cx),
             Page::Directory | Page::Favorites => self.directory(cx),
-            Page::Device => self.detail(cx),
-            Page::Assist => self.assist(cx),
-            Page::Settings => self.settings(cx),
+            Page::Device => self.device_detail(cx),
+            Page::Local => self.local_page(cx),
+            Page::Sessions => self.sessions_page(cx),
+            Page::Confirm => self.confirmation_page(cx),
+            Page::Assist => self.assist_page(cx),
+            Page::Settings => self.settings_page(cx),
         };
-        let current = current.with_animation(
-            ("page", self.page as usize),
-            Animation::new(Duration::from_millis(140)),
-            |panel, progress| panel.opacity(0.65 + 0.35 * progress),
-        );
+        let current = if self.settings.reduce_motion {
+            current.into_any_element()
+        } else {
+            current
+                .with_animation(
+                    ("page", self.page as usize),
+                    Animation::new(Duration::from_millis(140)),
+                    |panel, progress| panel.opacity(0.65 + 0.35 * progress),
+                )
+                .into_any_element()
+        };
         let viewport = v_flex()
             .flex_1()
             .min_h_0()
             .px(px(if compact { 22. } else { 38. }))
             .pb_6();
-        let panel = if matches!(self.page, Page::Directory | Page::Favorites) {
+        let panel = if matches!(
+            self.page,
+            Page::Directory | Page::Favorites | Page::Settings
+        ) {
             viewport.child(current).into_any_element()
         } else {
             viewport
@@ -718,6 +683,15 @@ impl Render for Desktop {
             .size_full()
             .text_size(px(14.))
             .text_color(rgb(INK))
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|v, event: &KeyDownEvent, _, cx| {
+                if let Some(page) = v.settings.handle_key(event)
+                    && (v.session.is_some() || page == Page::Settings)
+                {
+                    v.go(page, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(self.sidebar(compact, cx))
             .child(content.child(panel))
     }

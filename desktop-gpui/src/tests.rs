@@ -21,7 +21,8 @@ fn late_completion_cannot_cancel_a_new_request() {
 #[test]
 fn filter_and_favorites_are_scoped_to_current_directory() {
     let mut directory = Directory::default();
-    let first = fixture("123", "Notebook", "Windows", Some(true));
+    let mut first = fixture("123", "Notebook", "Windows", Some(true));
+    first.alias = "轻薄本".into();
     let second = fixture("456", "家用", "Linux", None);
     directory.replace(vec![
         fixture("789", "备用", "Android", Some(false)),
@@ -31,6 +32,7 @@ fn filter_and_favorites_are_scoped_to_current_directory() {
     directory.selected = Some(first.id.clone());
     directory.local_stars.insert(first.id.clone());
     assert_eq!(directory.matching(" NOTE ", false), [0]);
+    assert_eq!(directory.matching("轻薄", false), [0]);
     assert_eq!(directory.matching("5", false), [1]);
     assert_eq!(directory.matching("andro", false), [2]);
     assert_eq!(directory.matching("家", false), [1]);
@@ -76,9 +78,16 @@ fn offline_screens() {
         ("login", Page::Login),
         ("devices", Page::Directory),
         ("detail", Page::Device),
+        ("watch", Page::Confirm),
         ("favorites", Page::Favorites),
         ("assist", Page::Assist),
+        ("local", Page::Local),
+        ("sessions", Page::Sessions),
         ("settings", Page::Settings),
+        ("security", Page::Settings),
+        ("keyboard", Page::Settings),
+        ("network", Page::Settings),
+        ("empty", Page::Directory),
     ] {
         window
             .update(&mut cx, |v, w, cx| {
@@ -87,6 +96,7 @@ fn offline_screens() {
                         input.set_value("https://example.org", w, cx)
                     });
                 } else if v.session.is_none() {
+                    v.local_name = "本机工作站".into();
                     v.session = Some(account::fixture_session());
                     v.directory.replace(vec![
                         fixture("100100", "设计工作站", "Windows", Some(true)),
@@ -96,12 +106,36 @@ fn offline_screens() {
                     ]);
                     v.directory.selected = Some("100100".into());
                     v.favorite(cx);
+                    v.directory.devices[0].favorite = Some(true);
                     assert_eq!(v.directory.matching("", true).len(), 1);
                 }
-                v.go(page, cx);
+                if name == "empty" {
+                    v.directory = Directory::default();
+                }
+                if page == Page::Confirm {
+                    v.launch(super::Target::Watch, cx);
+                    assert!(v.page == Page::Confirm);
+                } else if page == Page::Sessions {
+                    let account = v.session.as_ref().unwrap();
+                    v.sessions = vec![
+                        account.fixture_login(1, "本机工作站", "Windows", true),
+                        account.fixture_login(2, "客厅电脑", "macOS", false),
+                    ];
+                    v.page = page;
+                } else {
+                    v.go(page, cx);
+                }
+                if page == Page::Settings {
+                    v.settings.show_tab_for_test(match name {
+                        "security" => 1,
+                        "keyboard" => 2,
+                        "network" => 3,
+                        _ => 0,
+                    });
+                }
             })
             .unwrap();
-        for _ in 0..3 {
+        for _ in 0..5 {
             cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
                 .unwrap();
             cx.run_until_parked();

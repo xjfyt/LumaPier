@@ -1,12 +1,15 @@
-//! Independent preview shell. No startup IPC, inbound service or credential store.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! LumaPier desktop client. No startup IPC, inbound service or credential store.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod account;
+mod detail;
 mod launch;
 mod media;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod workspace;
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
@@ -19,42 +22,73 @@ use account::{Challenge, Device, LoginStep, Session};
 use launch::Target;
 
 fn main() {
-    application()
-        .with_assets(gpui_kit_assets::Assets)
-        .run(|cx| {
-            init(cx);
-            ui::apply_theme(cx);
-            let options = WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("LumaPier · GPUI".into()),
-                    ..Default::default()
-                }),
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1000.), px(680.)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(740.), px(560.))),
-                ..WindowOptions::default()
-            };
-            match open_window(options, cx, |window, cx| {
-                cx.new(|cx| Desktop::new(window, cx))
-            }) {
-                Ok((handle, _)) => {
-                    cx.on_window_closed(move |cx, id| {
-                        if id == handle.window_id() {
-                            cx.quit();
+    let app = application().with_assets(gpui_kit_assets::Assets);
+    // LaunchServices also delivers URLs after application startup on macOS.
+    let (send, receive) = async_channel::bounded(1);
+    app.on_open_urls(move |urls| {
+        if let [one] = urls.as_slice()
+            && let Some(link) = launch::Handoff::parse(one)
+        {
+            let _ = send.try_send(link);
+        }
+    });
+    app.run(move |cx| {
+        init(cx);
+        ui::apply_theme(cx);
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("LumaPier".into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1000.), px(680.)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(740.), px(560.))),
+            ..WindowOptions::default()
+        };
+        match open_window(options, cx, |window, cx| {
+            cx.new(|cx| Desktop::new(window, cx))
+        }) {
+            Ok((handle, desktop)) => {
+                let weak = desktop.downgrade();
+                cx.spawn(async move |cx| {
+                    while let Ok(link) = receive.recv().await {
+                        if weak
+                            .update(cx, |v, cx| {
+                                if v.session.is_none() {
+                                    v.incoming = Some(link);
+                                    v.notice = "请登录后核对设备".into();
+                                } else if v.busy() || v.page == Page::Confirm {
+                                    v.notice = "当前操作尚未完成，请稍后重新选择设备".into();
+                                } else {
+                                    v.incoming = Some(link);
+                                    v.refresh(cx);
+                                }
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
                         }
-                    })
-                    .detach();
-                    cx.activate(true);
-                }
-                Err(error) => {
-                    eprintln!("LumaPier 窗口创建失败：{error}");
-                    cx.quit();
-                }
+                    }
+                })
+                .detach();
+                cx.on_window_closed(move |cx, id| {
+                    if id == handle.window_id() {
+                        cx.quit();
+                    }
+                })
+                .detach();
+                cx.activate(true);
             }
-        });
+            Err(error) => {
+                eprintln!("LumaPier 窗口创建失败：{error}");
+                cx.quit();
+            }
+        }
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,6 +99,9 @@ enum Page {
     Device,
     Settings,
     Assist,
+    Local,
+    Sessions,
+    Confirm,
 }
 
 // Requests are serialized. A late poll result cannot restore a signed-out account.
@@ -139,7 +176,7 @@ impl Directory {
             .filter(|(_, d)| {
                 (!favorites || self.star(d))
                     && (q.is_empty()
-                        || [&d.name, &d.platform, &d.id]
+                        || [&d.name, &d.alias, &d.platform, &d.id]
                             .iter()
                             .any(|v| v.to_lowercase().contains(&q)))
             })
@@ -150,6 +187,20 @@ impl Directory {
 
 struct Desktop {
     page: Page,
+    settings: settings::Settings,
+    details: detail::DetailState,
+    local_name: String,
+    devices_expanded: bool,
+    assist_expanded: bool,
+    focus: FocusHandle,
+    active: bool,
+    incoming: Option<launch::Handoff>,
+    confirmation: Option<workspace::Confirmation>,
+    sessions: Vec<account::LoginDevice>,
+    revoking: Option<i32>,
+    session_note: String,
+    refreshing: bool,
+    online_only: bool,
     session: Option<Session>,
     directory: Directory,
     requests: Requests,
@@ -172,10 +223,45 @@ impl EventEmitter<ResetInputs> for Desktop {}
 
 impl Desktop {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = settings::Settings::load();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        cx.observe_window_activation(window, |this, window, _| {
+            this.active = window.is_window_active();
+        })
+        .detach();
+        #[cfg(not(test))]
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(45))
+                    .await;
+                if this
+                    .update(cx, |v, cx| {
+                        if v.active
+                            && v.settings.auto_refresh
+                            && v.session.is_some()
+                            && !v.busy()
+                            && matches!(
+                                v.page,
+                                Page::Directory | Page::Favorites | Page::Device | Page::Local
+                            )
+                        {
+                            v.background_refresh(cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let incoming = launch::incoming();
         let site = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("https://…")
-                .default_value(default_site())
+                .default_value(settings.site_or_default())
         });
         let username = cx.new(|cx| InputState::new(window, cx).placeholder("用户名"));
         let password = cx.new(|cx| InputState::new(window, cx).placeholder("密码").masked(true));
@@ -221,6 +307,20 @@ impl Desktop {
         }
         Self {
             page: Page::Login,
+            settings,
+            details: detail::DetailState::new(window, cx),
+            focus,
+            active: window.is_window_active(),
+            local_name: account::local_name(),
+            devices_expanded: true,
+            assist_expanded: true,
+            incoming,
+            confirmation: None,
+            sessions: Vec::new(),
+            revoking: None,
+            session_note: String::new(),
+            refreshing: false,
+            online_only: false,
             session: None,
             directory: Directory::default(),
             requests: Requests::default(),
@@ -239,7 +339,7 @@ impl Desktop {
             )),
             landscape: Arc::new(Image::from_bytes(
                 ImageFormat::Webp,
-                include_bytes!("../../flutter/assets/lumapier-landscape.webp").to_vec(),
+                include_bytes!("../assets/lumapier-landscape.webp").to_vec(),
             )),
             waiting_browser: false,
         }
@@ -396,7 +496,7 @@ impl Desktop {
                 cx.emit(ResetInputs);
                 self.providers.clear();
                 self.session = Some(session);
-                self.page = Page::Directory;
+                self.page = self.settings.home();
                 self.refresh(cx);
             }
         }
@@ -407,6 +507,14 @@ impl Desktop {
         self.waiting_browser = false;
         self.session = None;
         self.directory = Directory::default();
+        self.details.reset();
+        self.confirmation = None;
+        self.sessions.clear();
+        self.revoking = None;
+        self.refreshing = false;
+        self.online_only = false;
+        self.session_note.clear();
+        self.incoming = None;
         self.challenge = None;
         self.providers.clear();
         self.page = Page::Login;
@@ -429,6 +537,10 @@ impl Desktop {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Sessions {
+            self.load_sessions(cx);
+            return;
+        }
         let Some(session) = self.session.clone() else {
             return;
         };
@@ -436,14 +548,83 @@ impl Desktop {
             "正在同步设备",
             cx,
             move || session.directory(),
-            |v, devices, _| {
-                v.directory.replace(devices);
-                if v.page == Page::Device && v.directory.selected().is_none() {
-                    v.page = Page::Directory;
-                    v.notice = "设备已不在当前账户下".into();
+            |v, devices, cx| {
+                v.apply_directory(devices, cx);
+                if let Some(link) = v.incoming.take()
+                    && let Some(session) = v.session.as_ref()
+                {
+                    if let Some(d) = v
+                        .directory
+                        .devices
+                        .iter()
+                        .find(|d| link.matches(&session.site, &session.guid, &d.id, d.row_id))
+                    {
+                        let id = d.id.clone();
+                        v.select_device(id, cx);
+                        v.notice = "已核对设备，请确认目标后点击进入桌面".into();
+                    } else {
+                        v.notice = "请确认登录站点、账号和设备归属与发起请求的控制台一致".into();
+                    }
+                }
+                if v.page == Page::Sessions {
+                    v.load_sessions(cx);
                 }
             },
         );
+    }
+
+    fn apply_directory(&mut self, devices: Vec<Device>, cx: &mut Context<Self>) {
+        let previous = self.directory.selected().map(|d| (d.id.clone(), d.row_id));
+        self.directory.replace(devices);
+        if previous.is_some()
+            && previous != self.directory.selected().map(|d| (d.id.clone(), d.row_id))
+        {
+            self.directory.selected = None;
+            self.details.reset();
+            if self.page == Page::Device {
+                self.go(Page::Directory, cx);
+                self.notice = "设备记录已变化，请重新选择".into();
+            }
+        }
+    }
+
+    #[cfg(not(test))]
+    fn background_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let generation = self.requests.generation;
+        self.refreshing = true;
+        let task = cx
+            .background_executor()
+            .spawn(async move { session.directory() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |v, cx| {
+                v.refreshing = false;
+                if generation != v.requests.generation || v.session.is_none() {
+                    return;
+                }
+                match result {
+                    Ok(devices) => v.apply_directory(devices, cx),
+                    Err(msg) if msg == account::EXPIRED => {
+                        v.clear_session(cx);
+                        v.notice = msg;
+                    }
+                    Err(_) => {
+                        for d in &mut v.directory.devices {
+                            d.online = None;
+                        }
+                        v.notice = "自动刷新失败，设备状态待确认".into();
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach();
     }
 
     fn favorite(&mut self, cx: &mut Context<Self>) {
@@ -467,33 +648,6 @@ impl Desktop {
             cx,
             move || session.set_favorite(&d, enable),
             |v, _, cx| v.refresh(cx),
-        );
-    }
-
-    fn launch(&mut self, target: Target, cx: &mut Context<Self>) {
-        let Some(session) = self.session.clone() else {
-            return;
-        };
-        let (id, row_id) = match self.page {
-            Page::Device => match self.directory.selected() {
-                Some(d) if d.online != Some(false) => (d.id.clone(), d.row_id),
-                _ => return,
-            },
-            Page::Assist => (self.remote.read(cx).value().trim().to_owned(), None),
-            _ => return,
-        };
-        self.action(
-            "正在打开远程入口",
-            cx,
-            move || launch::launch(&session.site, &session.guid, &id, row_id, target),
-            move |v, _, _| {
-                v.notice = if target == Target::Web {
-                    "请在浏览器中核对账户和设备后继续"
-                } else {
-                    "请在原生客户端确认连接。若未弹出请求，请更新 Windows 安装版。"
-                }
-                .into();
-            },
         );
     }
 }

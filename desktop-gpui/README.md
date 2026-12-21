@@ -1,38 +1,43 @@
-# LumaPier 桌面预览
+# LumaPier 桌面客户端
 
-独立的 Rust 工作区，使用 GPUI Kit、Base、Component、Assets 0.7.3 及 gpui-pre 0.3.9。工具链固定为 1.98.1，不需要 Flutter SDK、旧端的桥接生成器或后台服务。编译时从仓库内嵌同一张风景图与光翼标志。
+> **状态** — CURRENT · 原生桌面工作区<br>
+> **对应代码** — [应用入口](src/main.rs)、[Windows 安装器](packaging/windows.ps1)、[macOS 和 Linux 打包](packaging/unix.sh)、[三平台构建](../.github/workflows/lumapier-gpui.yml)<br>
+> **维护提示** — 更改协议、安装范围、依赖或构建方式时同步复验。<br>
+> **最后验证** — 2026-12-21（Windows x64 调试版实包、中文安装入口、协议、内嵌 MSI 与便携包校验）
 
-## 运行
+## 一、运行与登录
 
-请从本目录运行。Windows 需要 MSVC 与 Windows SDK，macOS 使用 Xcode，Linux 系统包列表见[独立构建任务](../.github/workflows/lumapier-gpui.yml)。
+在本目录执行 `cargo run --locked`。工具链由 [rust-toolchain.toml](rust-toolchain.toml) 固定，桌面工程有独立的锁文件、图标和横幅。需要仓库内的共享媒体库和 `res` 原生资源，无需 Flutter SDK、移动端工程或桥代码。Windows 需要 MSVC 与 Windows SDK，macOS 需要 Xcode，Linux 系统包见[三平台构建](../.github/workflows/lumapier-gpui.yml)。
 
-Windows 构建通过 SDK 资源编译器嵌入[光翼图标](../res/icon.ico)，文件说明和产品名称为「LumaPier 桌面预览」，版本来自本目录的 [Cargo.toml](Cargo.toml)。CI 会在上传前校验名称、版本及全部尺寸的图标。
+首次使用填写可信的 HTTPS 站点根地址，支持密码登录、浏览器授权及站点提供的额外验证。预填站点时按[公开接入配置](../docs/10-developer-api/01-client.md)设置构建变量 `LUMAPIER_PUBLIC_PROFILE`，桌面入口只读取 `api`。仅允许公开信息。不要在构建变量内填写账号、令牌或身份源密钥。
 
-```shell
-cargo run --locked
-```
+## 二、设备与连接
 
-通用构建首次打开时填写可信的 HTTPS 服务器根地址。若需预填站点，构建前按[公开接入配置](../docs/10-developer-api/01-client.md)设置 `LUMAPIER_PUBLIC_PROFILE`，本应用只读取其中的 `api`。无效或空的站点回到手工输入。该配置会编入程序，只允许公开信息。
+- 设备栏中的「本机」代表当前登录的主控电脑。登录不会自动开启被控服务。其他登录记录和本人可连接的设备分开管理。
+- 选择本人设备后可编辑别名、设置收藏、复制设备 ID 或在网页中核对并请求连接。部分能力需要服务端支持。网页独立验证登录状态，设备端授权策略仍然生效。选择「观看模式」时会先确认站点支持该入口，网页查看器禁止发送键鼠、粘贴和输入法文字。旧站点不能发起观看。
+- 控制台通过 `lumapier-desktop://` 选择目标。客户端重新核对站点、账号、设备 ID 和记录号，仍需手工发起连接。链接不提供连接授权。
+- 「设置」按常规、安全、键盘和网络分组。切换账户前请退出登录。设备目录、登录记录、控制状态分别核对。
 
-可用用户名和密码登录，或点击浏览器登录按钮读取站点的授权方式。按照提示完成邮箱或验证器二次验证。当前账户和目录仅保留在本次运行中，切换账户请在设置内退出登录。退出会清空当前视图并请求服务端注销。关闭窗口直接结束进程，不保证撤销服务器会话。
+## 三、构建和打包
 
-## 设备与连接
+运行 `cargo build --locked --release`。输出为 `target/release/LumaPier.exe` 或 `target/release/LumaPier`。按目标系统选择打包命令，制品及 `SHA256SUMS` 在 `target/packages/release/`。使用默认 Cargo 目标目录。
 
-- 「全部设备」按在线、状态未知、离线排序。左侧提供前八台快捷入口，其余可在主列表中按名称、系统或编号查找。点刷新重新查询。目录仅展示本人设备。
-- 详情页可设置收藏。支持偏好同步的站点使用服务端版本号保存，发生冲突请先刷新。旧站点只在本次登录内保存收藏。
-- 网页远程通过浏览器打开当前站点并预填设备 ID。浏览器使用独立登录状态，需要核对账户、目标和权限。「开始协助」同样走网页入口。
-- Windows 新版安装客户端与新版服务端目录同时可用时，可以在客户端确认进入桌面、观看或文件传输。交接只包含站点、账户编号、设备编号、绑定行号和操作类型。GPUI 不传密码或令牌。旧版安装客户端可能无法处理此请求，可改用网页远程。
-- 「设置 → 本地视频自检」使用离线测试图验证 BGRA 帧显示、双屏切换、断屏恢复与缩放。该窗口尚未接入真实远控解码器。当前预览不安装被控服务、不接管旧端配置，也不改变传输或授权策略。
+| 系统 | 打包命令 | 制品与安装方式 |
+| --- | --- | --- |
+| Windows x64 | `pwsh -NoProfile -File packaging/windows.ps1` | 双击 `LumaPierSetup.exe` 进入中文安装向导。也可使用同包的 `LumaPier.msi` 或解压便携版 ZIP |
+| macOS | `bash packaging/unix.sh` | ZIP 内含 `LumaPier.app` 与专用协议声明。使用本地临时签名，未做发行公证 |
+| Linux | `bash packaging/unix.sh` | tar.gz 内含 `bin/LumaPier`、图标与桌面文件。解压后可直接启动。桌面环境接管链接还需按当前系统安装桌面文件并确保程序在 PATH 内 |
 
-## 验证
+Windows 打包需要 PowerShell 7.2 以上版本、Python 3、CMake 和 Visual Studio C++ 工具。脚本使用 NuGet 本地缓存中的 WiX 4.0.5，缺包时从 NuGet 下载固定版本，先核对 SHA-256 再提取。打包前复核主程序版本和图标，打包后检查 MSI 文件清单、当前用户协议注册和安装器内嵌 MSI 的摘要。打包脚本不会执行安装。
+
+安装版位于当前用户的 `%LOCALAPPDATA%\Programs\LumaPier`，独立维护开始菜单、卸载项及 `lumapier-desktop://`。不替换原有系统服务，不改写原 `lumapier://` 协议。便携版不向系统注册协议。调试构建可用 `pwsh -NoProfile -File packaging/windows.ps1 -Profile debug` 在独立的 `target/packages/debug/` 目录检查制品，勿作正式分发。
+
+## 四、验证
 
 ```shell
 cargo test --locked --manifest-path ../libs/lumapier-media/Cargo.toml
 cargo test --locked
 cargo test --locked offline_screens -- --ignored --nocapture
-cargo build --locked
 ```
 
-普通测试覆盖本地模拟的认证接口、目录隔离、收藏、登录请求取消、连接交接参数和媒体帧处理。最后的截图测试需要可用的图形后端与中文字体，用测试专属账户和设备逐页渲染登录、设备、详情、收藏、协助及设置。图片保存到打印出的系统临时子目录，不写入用户配置。截图验证场景能渲染，不能代替真实设备、跨平台、输入法与长时带宽测试。
-
-独立 CI 运行普通测试并保留三平台调试二进制七天。正式签名、安装包及移动端发布保持各自流程。
+截图测试需要图形后端和中文字体，用模拟账户与设备离线渲染，结果写入单独的临时目录。主分支相关路径变动、拉取请求和手动触发会执行构建。CI 制品为 `LumaPier-Windows`、`LumaPier-macOS`、`LumaPier-Linux`，保存 14 天。实际安装卸载、原生会话、签名公证和跨机控制需分别验收。
