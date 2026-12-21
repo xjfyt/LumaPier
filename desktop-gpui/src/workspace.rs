@@ -1,10 +1,12 @@
 use super::*;
-use crate::ui::{BLUE, LINE, MUTED, device_name, glyph, hint, panel, platform_icon, title};
+use crate::detail::{device_badge, device_toolbar, hero_button};
+use crate::ui::{BLUE, LINE, device_name, glyph, hint, panel, platform_icon, status, title};
 use component::{
     Disableable, IconName as Glyph,
     button::{Button, ButtonVariants},
     h_flex,
     input::Input,
+    popover::Popover,
     v_flex,
 };
 use gpui_kit::prelude::*;
@@ -39,25 +41,11 @@ fn login_time(timestamp: i64) -> String {
         .unwrap_or_else(|| "时间未知".into())
 }
 
-fn local_summary(name: &str, platform: &str) -> Div {
-    h_flex()
-        .gap_3()
-        .min_w_0()
-        .flex_1()
-        .child(platform_icon(platform, false))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate()
-                        .child(name.to_owned()),
-                )
-                .child(hint(format!("{platform}  ·  当前登录"))),
-        )
+fn pinned(directory: &Directory, show_offline: bool) -> impl Iterator<Item = &Device> {
+    directory
+        .devices
+        .iter()
+        .filter(move |d| directory.star(d) && (show_offline || d.online != Some(false)))
 }
 
 fn property(label: &'static str, value: impl Into<SharedString>) -> Div {
@@ -127,106 +115,214 @@ impl Desktop {
         );
     }
 
-    pub(super) fn local_card(&self, cx: &Context<Self>) -> Div {
-        h_flex().h(px(76.)).flex_none().mb_2().child(
-            h_flex()
-                .id("this-computer")
-                .cursor_pointer()
-                .w_full()
-                .px_4()
-                .gap_3()
-                .h(px(68.))
-                .border_1()
-                .border_color(rgb(0xc8def7))
-                .bg(rgb(0xf1f7ff))
-                .rounded_lg()
-                .hover(|s| s.border_color(rgb(BLUE)))
-                .child(local_summary(&self.local_name, account::local_platform()))
-                .child(
-                    div()
-                        .bg(rgb(0xdcecff))
-                        .text_color(rgb(BLUE))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .text_size(px(12.))
-                        .child("本机"),
-                )
-                .child(glyph(Glyph::ChevronRight, MUTED))
-                .on_click(cx.listener(|v, _, _, cx| v.go(Page::Local, cx))),
-        )
-    }
-
     pub(super) fn local_page(&self, cx: &Context<Self>) -> Div {
         let Some(session) = self.session.as_ref() else {
             return panel().child(hint("请先登录"));
         };
-        v_flex()
-            .gap_4()
-            .child(title("本机设备"))
+        let menu = Popover::new("local-more")
+            .anchor(Anchor::TopRight)
+            .trigger(
+                Button::new("local-menu")
+                    .ghost()
+                    .icon(Glyph::EllipsisVertical)
+                    .accessibility_label("本机菜单")
+                    .tooltip("本机菜单"),
+            )
             .child(
-                panel()
+                v_flex()
+                    .gap_2()
+                    .p_1()
+                    .w(px(190.))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(platform_icon(account::local_platform(), false))
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(div().truncate().child(session.username.clone()))
+                                    .child(hint(format!("{} · 主控端", account::local_platform()))),
+                            ),
+                    )
+                    .child(
+                        div().border_t_1().border_color(rgb(LINE)).pt_2().child(
+                            Button::new("local-signout")
+                                .ghost()
+                                .w_full()
+                                .label("退出登录")
+                                .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
+                        ),
+                    ),
+            );
+        let title_row = h_flex()
+            .h(px(36.))
+            .gap_2()
+            .child(device_badge("本机", true))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(24.))
+                    .text_color(rgb(0x141b24))
+                    .font_weight(FontWeight::BOLD)
+                    .child(self.local_name.clone()),
+            )
+            .child(menu);
+        let enter = hero_button("local-assist", "发起远程协助", cx)
+            .tooltip("输入对方的设备 ID")
+            .on_click(cx.listener(|v, _, _, cx| v.go(Page::Assist, cx)));
+        let toolbar = device_toolbar([
+            Button::new("local-devices")
+                .ghost()
+                .icon(Glyph::LayoutDashboard)
+                .label("全部设备")
+                .on_click(cx.listener(|v, _, w, cx| v.show_all_devices(w, cx))),
+            Button::new("local-sessions")
+                .ghost()
+                .icon(Glyph::CircleUser)
+                .label("登录设备")
+                .disabled(self.busy())
+                .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
+            Button::new("copy-name")
+                .ghost()
+                .icon(Glyph::Copy)
+                .label("复制名称")
+                .on_click(cx.listener(|v, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(v.local_name.clone()));
+                    v.notice = "设备名称已复制".into();
+                    cx.notify();
+                })),
+            Button::new("local-settings")
+                .ghost()
+                .icon(Glyph::Settings)
+                .label("本机设置")
+                .on_click(cx.listener(|v, _, _, cx| v.go(Page::Settings, cx))),
+        ]);
+        v_flex()
+            .child(title_row.mb(px(20.)))
+            .child(self.device_hero(false, enter, toolbar))
+            .child(self.favorite_launchers(cx).mt_4())
+    }
+
+    // Keep shortcuts in sync with the current account's directory. Opening
+    // one leads to the device page, with the normal confirmation path intact.
+    fn favorite_launchers(&self, cx: &Context<Self>) -> Div {
+        let mut header = h_flex().h(px(22.)).child("快速启动").child(div().flex_1());
+        let mut body = h_flex()
+            .min_h(px(170.))
+            .p_3()
+            .gap_2()
+            .flex_wrap()
+            .border_1()
+            .border_dashed()
+            .border_color(rgb(LINE))
+            .rounded(px(5.));
+        let mut stars = pinned(&self.directory, self.settings.show_offline).peekable();
+        let empty = stars.peek().is_none();
+        if empty {
+            body = body.justify_center();
+        } else {
+            header = header.h(px(32.)).child(
+                Button::new("local-favorites")
+                    .ghost()
+                    .compact()
+                    .label("全部收藏")
+                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Favorites, cx))),
+            );
+        }
+        for (i, d) in stars.take(4).enumerate() {
+            let id = d.id.clone();
+            let row = d.row_id;
+            let name = device_name(d);
+            let (availability, color) = status(d);
+            let label = format!("{name} · {} · {availability}", d.id);
+            body = body.child(
+                Button::new(("open-shortcut", i))
+                    .ghost()
+                    .h(px(100.))
+                    .w(px(100.))
+                    .accessibility_label(label.clone())
+                    .tooltip(label)
+                    .child(
+                        v_flex()
+                            .w(px(84.))
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .size(px(48.))
+                                    .rounded_full()
+                                    .justify_center()
+                                    .relative()
+                                    .bg(rgb(if d.online == Some(false) {
+                                        0xe9edf0
+                                    } else {
+                                        0xe7efff
+                                    }))
+                                    .child(platform_icon(&d.platform, d.online == Some(false)))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .right(px(2.))
+                                            .bottom(px(2.))
+                                            .size(px(11.))
+                                            .rounded_full()
+                                            .border_2()
+                                            .border_color(white())
+                                            .bg(rgb(color)),
+                                    ),
+                            )
+                            .child(div().max_w_full().truncate().child(name)),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if v.directory
+                            .devices
+                            .iter()
+                            .any(|device| device.id == id && device.row_id == row)
+                        {
+                            v.select_device(id.clone(), cx);
+                        } else {
+                            v.notice = "设备记录已变更，请重新选择".into();
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        let add = Button::new("add-device")
+            .ghost()
+            .w(px(100.))
+            .h(px(100.))
+            .accessibility_label("添加设备")
+            .child(
+                v_flex()
+                    .items_center()
                     .gap_2()
                     .child(
                         h_flex()
-                            .gap_3()
-                            .child(local_summary(&self.local_name, account::local_platform()))
-                            .child(
-                                Button::new("copy-name")
-                                    .ghost()
-                                    .icon(Glyph::Copy)
-                                    .label("复制名称")
-                                    .on_click(cx.listener(|v, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            v.local_name.clone(),
-                                        ));
-                                        v.notice = "设备名称已复制".into();
-                                        cx.notify();
-                                    })),
-                            ),
+                            .justify_center()
+                            .size(px(48.))
+                            .rounded_full()
+                            .bg(rgb(0xe9edf0))
+                            .child(glyph(Glyph::Plus, 0x5c6570).size(px(22.))),
                     )
-                    .child(div().h(px(1.)).my_2().bg(rgb(LINE)))
-                    .child(property("登录账户", session.username.clone()))
-                    .child(property("服务器", session.site.clone()))
-                    .child(property("设备角色", "当前电脑 · 主控端"))
-                    .child(hint(
-                        "本机可发起远程协助。登录账户不会自动开启本机的被控服务。",
-                    ))
-                    .child(
-                        h_flex()
-                            .mt_3()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                Button::new("local-assist")
-                                    .primary()
-                                    .label("开始协助")
-                                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Assist, cx))),
-                            )
-                            .child(
-                                Button::new("local-sessions")
-                                    .label("管理登录设备")
-                                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
-                            )
-                            .child(
-                                Button::new("local-settings")
-                                    .label("本机设置")
-                                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Settings, cx))),
-                            ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_3()
-                    .child(hint("退出时会清除当前窗口的账户资料和设备列表。"))
-                    .child(
-                        Button::new("local-signout")
-                            .ghost()
-                            .label("退出登录")
-                            .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
-                    ),
-            )
+                    .child(div().text_color(rgb(BLUE)).child("添加")),
+            );
+        if self.directory.devices.is_empty() {
+            body = body.child(
+                add.tooltip("如何添加设备")
+                    .on_click(cx.listener(|v, _, window, cx| v.add_device_guide(window, cx))),
+            );
+        } else {
+            body = body.child(
+                add.tooltip("选择设备并收藏到快速启动")
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.show_all_devices(w, cx);
+                        v.notice = "打开设备详情并点击「收藏设备」，即可添加到快速启动".into();
+                    })),
+            );
+        }
+        v_flex().gap(px(6.)).child(header).child(body)
     }
 
     pub(super) fn sessions_page(&self, cx: &Context<Self>) -> Div {
@@ -235,13 +331,33 @@ impl Desktop {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(title("登录设备"))
+                    .child(title("登录设备").text_size(px(24.)))
                     .child(div().flex_1())
-                    .child(hint(self.session_note.clone())),
+                    .child(hint(self.session_note.clone()))
+                    .child(
+                        Button::new("session-refresh")
+                            .ghost()
+                            .icon(Glyph::RefreshCw)
+                            .accessibility_label("刷新登录设备")
+                            .tooltip("刷新登录设备")
+                            .disabled(self.busy())
+                            .on_click(cx.listener(|v, _, _, cx| v.load_sessions(cx))),
+                    ),
             )
-            .child(hint(
-                "一条记录对应一次有效的桌面登录。退出登录不会删除设备或中断已批准的远程会话。",
-            ));
+            .child(
+                h_flex()
+                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .bg(rgb(0xecf4ff))
+                    .rounded_md()
+                    .child(glyph(Glyph::Info, BLUE))
+                    .child(
+                        hint("每条记录代表一次登录。退出后，已建立的远程连接仍会保留。")
+                            .flex_1()
+                            .min_w_0(),
+                    ),
+            );
         if self.sessions.is_empty() && !self.busy() {
             view = view.child(
                 panel()
@@ -284,7 +400,14 @@ impl Desktop {
                         .child(hint(format!("有效期至 {}", login_time(d.expires_at))).truncate()),
                 );
             if d.current {
-                row = row.child(hint("当前登录").text_color(rgb(BLUE)));
+                row = row.child(
+                    hint("当前登录")
+                        .text_color(rgb(BLUE))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(0xe7f1ff)),
+                );
             } else if pending {
                 row = row
                     .child(
@@ -314,77 +437,81 @@ impl Desktop {
                         })),
                 );
             }
-            view = view.child(panel().p_4().gap_1().child(row).when(pending, |s| {
-                s.child(hint("确认后，该设备需重新登录才能访问账号。"))
-            }));
+            view = view.child(
+                panel()
+                    .p_4()
+                    .gap_2()
+                    .rounded_md()
+                    .flex_none()
+                    .child(row)
+                    .when(pending, |s| {
+                        s.child(
+                            hint("退出这次登录后，如需再次使用，请在该设备重新登录。")
+                                .text_color(rgb(0x994022)),
+                        )
+                    }),
+            );
         }
         view
     }
 
     pub(super) fn assist_page(&self, cx: &Context<Self>) -> Div {
-        v_flex()
-            .gap_4()
-            .child(title("开始协助"))
+        let input = Input::new(&self.remote)
+            .prefix(glyph(Glyph::Network, BLUE))
+            .disabled(self.busy())
+            .cleanable(true);
+        let actions = h_flex()
+            .gap_2()
+            .justify_end()
             .child(
-                panel()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(glyph(Glyph::Network, BLUE))
-                            .child("远程协助他人"),
-                    )
-                    .child(hint("填写对方的设备 ID，在网页中核对目标并请求连接。"))
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(
-                                div().flex_1().child(
-                                    Input::new(&self.remote)
-                                        .disabled(self.busy())
-                                        .cleanable(true),
-                                ),
-                            )
-                            .child(
-                                Button::new("assist-watch")
-                                    .label("观看模式")
-                                    .disabled(self.busy())
-                                    .on_click(
-                                        cx.listener(|v, _, _, cx| v.launch(Target::Watch, cx)),
-                                    ),
-                            )
-                            .child(
-                                Button::new("assist-start")
-                                    .primary()
-                                    .label("发起协助")
-                                    .disabled(self.busy())
-                                    .on_click(cx.listener(|v, _, _, cx| v.launch(Target::Web, cx))),
-                            ),
-                    ),
+                Button::new("assist-watch")
+                    .icon(Glyph::Eye)
+                    .label("观看模式")
+                    .tooltip("只查看对方的画面")
+                    .disabled(self.busy())
+                    .on_click(cx.listener(|v, _, _, cx| v.launch(Target::Watch, cx))),
             )
             .child(
+                Button::new("assist-start")
+                    .primary()
+                    .icon(Glyph::ArrowRight)
+                    .label("发起协助")
+                    .disabled(self.busy())
+                    .on_click(cx.listener(|v, _, _, cx| v.launch(Target::Web, cx))),
+            );
+        v_flex()
+            .gap_5()
+            .child(title("开始协助").text_size(px(24.)))
+            .child(
                 panel()
+                    .rounded_md()
                     .gap_3()
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(glyph(Glyph::CircleUser, BLUE))
-                            .child("从我的设备选择"),
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("连接其他设备"),
                     )
-                    .child(hint("可从账户目录打开设备，或查看已收藏的常用设备。"))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("assist-devices")
-                                    .label("全部设备")
-                                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Directory, cx))),
-                            )
-                            .child(
-                                Button::new("assist-stars")
-                                    .label("收藏设备")
-                                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Favorites, cx))),
-                            ),
-                    ),
+                    .child(input)
+                    .child(hint("连接将在浏览器中打开，需通过对方设备的授权。"))
+                    .child(actions),
+            )
+            .child(
+                v_flex().gap_2().child("从我的设备选择").child(
+                    device_toolbar([
+                        Button::new("assist-devices")
+                            .ghost()
+                            .icon(Glyph::LayoutDashboard)
+                            .label("全部设备")
+                            .on_click(cx.listener(|v, _, w, cx| v.show_all_devices(w, cx))),
+                        Button::new("assist-stars")
+                            .ghost()
+                            .icon(Glyph::Star)
+                            .label("收藏设备")
+                            .on_click(cx.listener(|v, _, _, cx| v.go(Page::Favorites, cx))),
+                    ])
+                    .border_t_1()
+                    .rounded_md(),
+                ),
             )
     }
 
@@ -496,6 +623,26 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{Confirmation, Directory, Page, Target, account::fixture};
+
+    #[test]
+    fn shortcuts_follow_current_favorites_and_visibility_without_caching_devices() {
+        let mut directory = Directory::default();
+        let mut offline = fixture("offline", "同名电脑", "Windows", Some(false));
+        offline.favorite = Some(true);
+        let other = fixture("not-favorite", "同名电脑", "Windows", Some(true));
+        let online = fixture("online", "同名电脑", "Windows", Some(true));
+        directory.replace(vec![other, offline, online]);
+        directory.local_stars.insert("online".into());
+        let ids = |dir: &Directory, show_offline| {
+            super::pinned(dir, show_offline)
+                .map(|d| d.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&directory, true), ["online", "offline"]);
+        assert_eq!(ids(&directory, false), ["online"]);
+        directory.replace(vec![]);
+        assert!(ids(&directory, true).is_empty());
+    }
 
     #[test]
     fn confirmation_tracks_owned_row_even_if_the_display_name_stays_the_same() {

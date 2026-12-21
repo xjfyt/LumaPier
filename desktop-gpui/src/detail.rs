@@ -3,7 +3,7 @@ use super::*;
 use crate::ui::{BLUE, LINE, device_name, glyph, hint, status};
 use component::{
     Disableable, IconName as Glyph,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     h_flex,
     input::Input,
     popover::Popover,
@@ -11,6 +11,68 @@ use component::{
 };
 use gpui_kit::prelude::*;
 use std::{fs, path::Path};
+
+// Keep the two device pages aligned without sharing any remote actions with the host.
+pub(super) fn device_badge(text: &'static str, online: bool) -> Div {
+    h_flex()
+        .gap(px(5.))
+        .px_2()
+        .h(px(24.))
+        .flex_none()
+        .rounded_full()
+        .bg(rgb(0x191b1e))
+        .text_color(white())
+        .text_size(px(12.))
+        .child(
+            div()
+                .size(px(8.))
+                .rounded_full()
+                .bg(rgb(if online { 0x00ecad } else { 0xaabac8 })),
+        )
+        .child(text)
+}
+
+pub(super) fn hero_button(id: &'static str, label: &'static str, cx: &App) -> Button {
+    banner_action(id, label, Glyph::ArrowRight, cx)
+}
+
+fn banner_action(id: &'static str, label: &'static str, icon: Glyph, cx: &App) -> Button {
+    Button::new(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(white())
+                .hover(rgba(0xffffff22).into())
+                .active(rgba(0x00000042).into()),
+        )
+        .h(px(44.))
+        .px_5()
+        .accessibility_label(label)
+        .child(div().text_size(px(16.)).text_color(white()).child(label))
+        .child(glyph(icon, 0xffffff).size(px(20.)))
+}
+
+fn separator() -> Div {
+    div().flex_none().w(px(1.)).h(px(22.)).bg(rgb(0xe1e6ea))
+}
+
+pub(super) fn device_toolbar(buttons: impl IntoIterator<Item = Button>) -> Div {
+    let mut bar = h_flex()
+        .h(px(52.))
+        .flex_none()
+        .border_1()
+        .border_t_0()
+        .border_color(rgb(0xdfe5ea))
+        .rounded_b(px(4.))
+        .px(px(3.))
+        .bg(white());
+    for (i, button) in buttons.into_iter().enumerate() {
+        if i > 0 {
+            bar = bar.child(separator());
+        }
+        bar = bar.child(button.flex_1().min_w_0().px(px(3.)).h(px(42.)));
+    }
+    bar
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
@@ -50,6 +112,14 @@ impl Tool {
             Self::Assist => ("assist", "开始协助", Glyph::Network),
             Self::Sessions => ("sessions", "登录设备", Glyph::CircleUser),
             Self::Settings => ("settings", "设置", Glyph::Settings),
+        }
+    }
+
+    fn banner_target(online: Option<bool>) -> Self {
+        if online == Some(false) {
+            Self::Refresh
+        } else {
+            Self::Desktop
         }
     }
 
@@ -118,6 +188,7 @@ enum Change {
 }
 
 pub(super) struct DetailState {
+    banner_height: Pixels,
     menu: bool,
     edit: Option<Device>,
     alias: Entity<InputState>,
@@ -144,12 +215,19 @@ impl DetailState {
             .and_then(|p| Shortcuts::read(&p.join("shortcuts.json")))
             .unwrap_or_default();
         Self {
+            banner_height: px(240.),
             menu: false,
             edit: None,
             alias,
             shortcuts,
             draft: None,
         }
+    }
+
+    // Keep the first quick-launch row visible in small windows. Longer
+    // shortcut lists and editors still use the shared page scroll container.
+    pub(super) fn fit_height(&mut self, height: Pixels) {
+        self.banner_height = (height - px(440.)).clamp(px(136.), px(240.));
     }
 
     pub(super) fn reset(&mut self) {
@@ -160,6 +238,41 @@ impl DetailState {
 }
 
 impl Desktop {
+    pub(super) fn device_hero(&self, offline: bool, enter: Button, bar: Div) -> Div {
+        let banner = div()
+            .relative()
+            .w_full()
+            .h(self.details.banner_height)
+            .flex_none()
+            .rounded_t(px(4.))
+            .overflow_hidden()
+            .bg(rgb(0x1a3146))
+            .child(
+                img(self.landscape.clone())
+                    .size_full()
+                    .rounded_t(px(4.))
+                    .object_fit(ObjectFit::Cover),
+            )
+            .child(
+                h_flex()
+                    .absolute()
+                    .inset_0()
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(
+                            rgba(if offline { 0x18243291 } else { 0x06141e00 }),
+                            0.25,
+                        ),
+                        linear_color_stop(rgba(if offline { 0x111c2ce5 } else { 0x071522af }), 1.),
+                    ))
+                    .items_end()
+                    .justify_center()
+                    .pb(px(28.))
+                    .child(enter),
+            );
+        v_flex().flex_none().child(banner).child(bar)
+    }
+
     fn tool_enabled(&self, tool: Tool, d: &Device) -> bool {
         // 收藏与备注共享服务端的偏好版本，编辑时先保留当前草稿。
         if self.details.edit.is_some() && matches!(tool, Tool::Rename | Tool::Favorite) {
@@ -267,7 +380,7 @@ impl Desktop {
         if self.details.edit.is_some() {
             return h_flex()
                 .gap_2()
-                .h(px(38.))
+                .h(px(36.))
                 .child("设备备注")
                 .child(
                     div().flex_1().min_w_0().child(
@@ -297,7 +410,7 @@ impl Desktop {
         }
         let (text, _) = status(d);
         let mut actions = v_flex().gap_1().min_w(px(135.)).child(
-            hint(format!("ID  {}", d.id))
+            hint(format!("{}  ·  ID {}", d.platform, d.id))
                 .max_w(px(235.))
                 .truncate()
                 .p_2(),
@@ -319,7 +432,8 @@ impl Desktop {
                 Button::new("device-menu")
                     .ghost()
                     .icon(Glyph::EllipsisVertical)
-                    .tooltip("设备菜单"),
+                    .tooltip("设备菜单")
+                    .accessibility_label("设备菜单"),
             )
             .open(self.details.menu)
             .on_open_change(cx.listener(|v, open: &bool, _, cx| {
@@ -329,46 +443,30 @@ impl Desktop {
             .child(actions);
 
         h_flex()
+            .h(px(36.))
             .gap_2()
-            .h(px(38.))
-            .child(
-                h_flex()
-                    .gap_1()
-                    .px_2()
-                    .h(px(24.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(rgb(0x1b222c))
-                    .text_color(white())
-                    .text_size(px(12.))
-                    .child(
-                        div()
-                            .size(px(7.))
-                            .rounded_full()
-                            .bg(rgb(if d.online == Some(true) {
-                                0x00e8a2
-                            } else {
-                                0xaabac8
-                            })),
-                    )
-                    .child(text),
-            )
+            .child(device_badge(text, d.online == Some(true)))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
+                    .text_color(rgb(0x141b24))
                     .text_size(px(24.))
                     .font_weight(FontWeight::BOLD)
                     .child(device_name(d)),
             )
             .child(menu)
-            .child(div().flex_1())
-            .child(hint(d.platform.clone()).max_w(px(105.)).truncate())
     }
 
     fn shortcut_area(&self, d: &Device, cx: &Context<Self>) -> Div {
         let mut heading = h_flex()
-            .h(px(32.))
+            .h(px(
+                if self.details.draft.is_some() || !self.details.shortcuts.0.is_empty() {
+                    32.
+                } else {
+                    22.
+                },
+            ))
             .gap_2()
             .child("快速启动")
             .child(div().flex_1());
@@ -449,6 +547,10 @@ impl Desktop {
                             .disabled(disabled)
                             .icon(icon)
                             .tooltip(label)
+                            .accessibility_label(format!(
+                                "{label}{}",
+                                tool.info(self.directory.star(d)).1
+                            ))
                             .on_click(
                                 cx.listener(move |v, _, _, cx| v.edit_tool(tool, change, cx)),
                             ),
@@ -460,9 +562,9 @@ impl Desktop {
         }
         let shortcuts = &self.details.shortcuts;
         let mut body = h_flex()
-            .min_h(px(138.))
+            .min_h(px(170.))
             .flex_wrap()
-            .gap_3()
+            .gap_2()
             .p_3()
             .border_1()
             .border_dashed()
@@ -472,8 +574,8 @@ impl Desktop {
             body = body.justify_center().child(
                 Button::new("shortcut-add")
                     .ghost()
-                    .h(px(90.))
-                    .w(px(106.))
+                    .accessibility_label("添加快速启动操作")
+                    .size(px(100.))
                     .child(
                         v_flex()
                             .items_center()
@@ -481,10 +583,10 @@ impl Desktop {
                             .child(
                                 h_flex()
                                     .justify_center()
-                                    .size(px(46.))
+                                    .size(px(48.))
                                     .rounded_full()
-                                    .bg(rgb(0xe8eef4))
-                                    .child(glyph(Glyph::Plus, 0x506277)),
+                                    .bg(rgb(0xe9edf0))
+                                    .child(glyph(Glyph::Plus, 0x5c6570).size(px(22.))),
                             )
                             .child(div().text_color(rgb(BLUE)).child("添加")),
                     )
@@ -498,14 +600,42 @@ impl Desktop {
                     .on_click(cx.listener(|v, _, _, cx| v.configure_tools(cx))),
             );
             for &tool in &shortcuts.0 {
-                body = body.child(self.tool_button(d, tool, "shortcut", cx));
+                let (_, label, icon) = tool.info(self.directory.star(d));
+                let enabled = self.tool_enabled(tool, d);
+                body = body.child(
+                    Button::new(("shortcut", tool as usize))
+                        .ghost()
+                        .size(px(100.))
+                        .disabled(!enabled)
+                        .accessibility_label(label)
+                        .child(
+                            v_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    h_flex()
+                                        .size(px(44.))
+                                        .rounded(px(12.))
+                                        .justify_center()
+                                        .bg(rgb(if enabled { 0xe6f0ff } else { 0xe9edf0 }))
+                                        .child(
+                                            glyph(icon, if enabled { BLUE } else { 0x788899 })
+                                                .size(px(22.)),
+                                        ),
+                                )
+                                .child(label),
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| v.perform_tool(tool, w, cx))),
+                );
             }
         }
-        v_flex().gap_1().child(heading).child(body)
+        v_flex().gap(px(6.)).child(heading).child(body)
     }
 
     fn configure_tools(&mut self, cx: &mut Context<Self>) {
-        self.details.draft = Some(self.details.shortcuts.clone());
+        if self.details.draft.is_none() {
+            self.details.draft = Some(self.details.shortcuts.clone());
+        }
         cx.notify();
     }
 
@@ -520,84 +650,47 @@ impl Desktop {
         let Some(d) = self.directory.selected() else {
             return hint("请重新选择设备");
         };
-        let (label, info) = match d.online {
-            Some(true) => ("进入桌面", None),
-            Some(false) => (
-                "设备离线",
-                Some("请检查设备是否开机并联网，恢复后可刷新状态。"),
-            ),
-            None => (
-                "在网页中核对设备",
-                Some("暂未收到在线状态，请在网页中核对目标并按提示连接。"),
-            ),
-        };
-        let banner = div()
-            .relative()
-            .w_full()
-            .h(px(240.))
-            .child(
-                img(self.landscape.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
-            )
-            .child(
-                h_flex()
-                    .absolute()
-                    .inset_0()
-                    .bg(rgba(if d.online == Some(false) {
-                        0x16233089
-                    } else {
-                        0x09224423
-                    }))
-                    .items_end()
-                    .justify_center()
-                    .pb_8()
-                    .child(
-                        Button::new("detail-enter")
-                            .primary()
-                            .h(px(38.))
-                            .px_5()
-                            .label(label)
-                            .icon(Glyph::ArrowRight)
-                            .tooltip("使用网页远程")
-                            .disabled(!Tool::Desktop.available(d, self.busy()))
-                            .on_click(
-                                cx.listener(|v, _, w, cx| v.perform_tool(Tool::Desktop, w, cx)),
-                            ),
-                    ),
-            );
-        let mut bar = h_flex()
-            .flex_wrap()
-            .justify_around()
-            .gap_1()
-            .px_1()
-            .py_2()
-            .bg(white());
-        for tool in [
-            Tool::Watch,
-            Tool::Copy,
-            Tool::Favorite,
-            Tool::Rename,
-            Tool::Refresh,
-        ] {
-            if tool != Tool::Rename || d.favorite.is_some() {
-                bar = bar.child(self.tool_button(d, tool, "toolbar", cx).px(px(6.)));
-            }
+        let action = Tool::banner_target(d.online);
+        let offline = d.online == Some(false);
+        let enter = match d.online {
+            Some(true) => hero_button("detail-enter", "进入桌面", cx).tooltip("使用网页远程"),
+            Some(false) => banner_action("detail-refresh", "刷新状态", Glyph::RefreshCw, cx)
+                .tooltip("设备离线，请确认已开机并联网"),
+            None => hero_button("detail-enter", "在网页中核对设备", cx).tooltip("暂未收到在线状态"),
         }
+        .disabled(!action.available(d, self.busy()))
+        .on_click(cx.listener(move |v, _, w, cx| v.perform_tool(action, w, cx)));
+        let tools = [
+            Tool::Copy,
+            Tool::Watch,
+            Tool::Favorite,
+            if Tool::Rename.available(d, false) {
+                Tool::Rename
+            } else {
+                Tool::Refresh
+            },
+        ];
+        let bar = device_toolbar(
+            tools
+                .into_iter()
+                .map(|tool| self.tool_button(d, tool, "toolbar", cx)),
+        )
+        .child(separator())
+        .child(
+            Button::new("shortcut-configure")
+                .ghost()
+                .icon(Glyph::LayoutDashboard)
+                .size(px(42.))
+                .mx(px(2.))
+                .tooltip("管理快速启动")
+                .accessibility_label("管理快速启动")
+                .disabled(self.details.draft.is_some())
+                .on_click(cx.listener(|v, _, _, cx| v.configure_tools(cx))),
+        );
         v_flex()
-            .gap_4()
-            .child(self.device_heading(d, cx))
-            .child(
-                v_flex()
-                    .rounded_md()
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .child(banner)
-                    .child(bar),
-            )
-            .when_some(info, |el, info| el.child(hint(info)))
-            .child(self.shortcut_area(d, cx))
+            .child(self.device_heading(d, cx).mb(px(20.)))
+            .child(self.device_hero(offline, enter, bar))
+            .child(self.shortcut_area(d, cx).mt_4())
     }
 }
 
@@ -644,6 +737,13 @@ mod tests {
         assert!(Shortcuts::read(&path).is_none());
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn offline_banner_refreshes_without_launching_a_session() {
+        assert_eq!(Tool::banner_target(Some(false)), Tool::Refresh);
+        assert_eq!(Tool::banner_target(Some(true)), Tool::Desktop);
+        assert_eq!(Tool::banner_target(None), Tool::Desktop);
     }
 
     #[test]

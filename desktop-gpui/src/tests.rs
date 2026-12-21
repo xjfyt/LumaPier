@@ -48,6 +48,11 @@ fn filter_and_favorites_are_scoped_to_current_directory() {
 #[test]
 #[ignore = "需要本机 GPU 和中文字体，不连接服务器"]
 fn offline_screens() {
+    render_gallery(920, 680);
+    render_gallery(740, 560);
+}
+
+fn render_gallery(width: u32, height: u32) {
     let mut cx = HeadlessAppContext::with_platform(
         Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
         Arc::new(gpui_kit_assets::Assets),
@@ -66,17 +71,19 @@ fn offline_screens() {
     cx.update(gpui_kit::init);
     cx.update(super::ui::apply_theme);
     let window = cx
-        .open_window(size(px(920.), px(680.)), |window, cx| {
+        .open_window(size(px(width as f32), px(height as f32)), |window, cx| {
             cx.new(|cx| Desktop::new(window, cx))
         })
         .unwrap();
     let handle: AnyWindowHandle = window.into();
     let out = std::env::temp_dir().join(format!("lumapier-screens-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&out).unwrap();
-    println!("离线预览 {}", out.display());
+    println!("离线预览 {width} {}", out.display());
     for (name, page) in [
         ("login", Page::Login),
+        ("login-network", Page::Settings),
         ("devices", Page::Directory),
+        ("guide", Page::Directory),
         ("detail", Page::Device),
         ("watch", Page::Confirm),
         ("favorites", Page::Favorites),
@@ -87,14 +94,20 @@ fn offline_screens() {
         ("security", Page::Settings),
         ("keyboard", Page::Settings),
         ("network", Page::Settings),
+        ("displays", Page::Displays),
         ("empty", Page::Directory),
+        ("local-empty", Page::Local),
     ] {
         window
             .update(&mut cx, |v, w, cx| {
                 if page == Page::Login {
+                    v.settings.reduce_motion = true;
                     v.site.update(cx, |input, cx| {
                         input.set_value("https://example.org", w, cx)
                     });
+                } else if name == "login-network" {
+                    v.open_network(cx);
+                    return;
                 } else if v.session.is_none() {
                     v.local_name = "本机工作站".into();
                     v.session = Some(account::fixture_session());
@@ -111,8 +124,11 @@ fn offline_screens() {
                 }
                 if name == "empty" {
                     v.directory = Directory::default();
+                    v.listing = Default::default();
                 }
-                if page == Page::Confirm {
+                if name == "guide" {
+                    v.add_device_guide(w, cx);
+                } else if page == Page::Confirm {
                     v.launch(super::Target::Watch, cx);
                     assert!(v.page == Page::Confirm);
                 } else if page == Page::Sessions {
@@ -143,13 +159,13 @@ fn offline_screens() {
             cx.run_until_parked();
         }
         let image = cx.capture_screenshot(handle).unwrap();
-        assert!(image.width() >= 920 && image.height() >= 680);
+        assert!(image.width() >= width && image.height() >= height);
         assert!(
             image
                 .pixels()
                 .any(|p| p[0] < 60 && p[1] < 120 && p[2] < 150)
         );
-        image::imageops::thumbnail(&image, 920, 680)
+        image::imageops::thumbnail(&image, width, height)
             .save(out.join(format!("{name}.png")))
             .unwrap();
     }

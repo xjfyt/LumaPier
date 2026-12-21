@@ -2,9 +2,13 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod account;
+mod chrome;
 mod detail;
+mod directory;
+mod displays;
 mod launch;
 mod media;
+mod rail;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -38,15 +42,15 @@ fn main() {
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("LumaPier".into()),
-                ..Default::default()
+                ..component::TitleBar::title_bar_options()
             }),
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(1000.), px(680.)),
+                size(px(920.), px(680.)),
                 cx,
             ))),
             window_min_size: Some(size(px(740.), px(560.))),
-            ..WindowOptions::default()
+            ..component::TitleBar::window_options()
         };
         match open_window(options, cx, |window, cx| {
             cx.new(|cx| Desktop::new(window, cx))
@@ -102,6 +106,7 @@ enum Page {
     Local,
     Sessions,
     Confirm,
+    Displays,
 }
 
 // Requests are serialized. A late poll result cannot restore a signed-out account.
@@ -203,6 +208,9 @@ struct Desktop {
     online_only: bool,
     session: Option<Session>,
     directory: Directory,
+    listing: directory::DirectoryView,
+    chrome: chrome::Chrome,
+    _display_events: Subscription,
     requests: Requests,
     notice: String,
     challenge: Option<Challenge>,
@@ -223,7 +231,7 @@ impl EventEmitter<ResetInputs> for Desktop {}
 
 impl Desktop {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings = settings::Settings::load();
+        let settings = Self::load_settings(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.observe_window_activation(window, |this, window, _| {
@@ -268,8 +276,13 @@ impl Desktop {
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("验证码"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、编号或系统"));
         let remote = cx.new(|cx| InputState::new(window, cx).placeholder("对方的设备 ID"));
-        cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())
-            .detach();
+        cx.subscribe(&search, |v, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                v.listing.reset_scroll();
+            }
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(
             &cx.entity(),
             window,
@@ -286,14 +299,17 @@ impl Desktop {
             },
         )
         .detach();
-        cx.subscribe_in(&site, window, |this, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.password
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                this.challenge = None;
-                this.providers.clear();
-                this.notice.clear();
-                cx.notify();
+        cx.subscribe(&remote, |v, _, event: &InputEvent, cx| {
+            if v.page == Page::Assist && !v.busy() && matches!(event, InputEvent::PressEnter { .. })
+            {
+                v.launch(Target::Web, cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&username, window, |v, _, event: &InputEvent, window, cx| {
+            if v.page == Page::Login && !v.busy() && matches!(event, InputEvent::PressEnter { .. })
+            {
+                v.password.update(cx, |s, cx| s.focus(window, cx));
             }
         })
         .detach();
@@ -323,6 +339,9 @@ impl Desktop {
             online_only: false,
             session: None,
             directory: Directory::default(),
+            listing: directory::DirectoryView::default(),
+            chrome: chrome::Chrome::default(),
+            _display_events: Self::observe_display_changes(cx),
             requests: Requests::default(),
             notice: String::new(),
             challenge: None,
@@ -389,6 +408,9 @@ impl Desktop {
         if self.busy() {
             return;
         }
+        if !self.site_ready(cx) {
+            return;
+        }
         if let Some(challenge) = self.challenge.clone() {
             let code = self.code.read(cx).value().trim().to_owned();
             self.code
@@ -419,7 +441,20 @@ impl Desktop {
         }
     }
 
+    fn site_ready(&mut self, cx: &mut Context<Self>) -> bool {
+        if account::normalize_site(&self.site.read(cx).value()).is_ok() {
+            return true;
+        }
+        self.open_network(cx);
+        self.notice = "请先在网络设置中保存登录站点".into();
+        cx.notify();
+        false
+    }
+
     fn providers(&mut self, cx: &mut Context<Self>) {
+        if !self.site_ready(cx) {
+            return;
+        }
         let site = self.site.read(cx).value().trim().to_owned();
         self.action(
             "正在查询登录方式",
@@ -507,6 +542,8 @@ impl Desktop {
         self.waiting_browser = false;
         self.session = None;
         self.directory = Directory::default();
+        self.listing = directory::DirectoryView::default();
+        self.chrome = chrome::Chrome::default();
         self.details.reset();
         self.confirmation = None;
         self.sessions.clear();
@@ -575,6 +612,7 @@ impl Desktop {
 
     fn apply_directory(&mut self, devices: Vec<Device>, cx: &mut Context<Self>) {
         let previous = self.directory.selected().map(|d| (d.id.clone(), d.row_id));
+        self.chrome.observe(&self.directory.devices, &devices);
         self.directory.replace(devices);
         if previous.is_some()
             && previous != self.directory.selected().map(|d| (d.id.clone(), d.row_id))

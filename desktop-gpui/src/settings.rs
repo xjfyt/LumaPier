@@ -58,6 +58,7 @@ pub(super) struct Settings {
     keys: [u8; 4],
     editing: Option<usize>,
     site: Option<String>,
+    site_draft: Option<Entity<InputState>>,
     storage: Option<PathBuf>,
     warning: Option<&'static str>,
 }
@@ -75,6 +76,7 @@ impl Default for Settings {
             keys: DEFAULT_KEYS,
             editing: None,
             site: None,
+            site_draft: None,
             storage: None,
             warning: None,
         }
@@ -138,6 +140,14 @@ fn write_config(path: &Path, data: &Value) -> io::Result<()> {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+fn site_preset() -> String {
+    if cfg!(test) {
+        "https://example.org".into()
+    } else {
+        default_site()
+    }
 }
 
 impl Settings {
@@ -214,7 +224,14 @@ impl Settings {
     }
 
     pub(super) fn site_or_default(&self) -> String {
-        self.site.clone().unwrap_or_else(default_site)
+        self.site.clone().unwrap_or_else(site_preset)
+    }
+
+    fn write_site(&mut self, input: Option<&str>, preset: &str) -> Result<String, String> {
+        let normalized = account::normalize_site(input.unwrap_or(preset))?;
+        self.site = (normalized != preset).then(|| normalized.clone());
+        self.save();
+        Ok(normalized)
     }
 
     pub(super) fn home(&self) -> Page {
@@ -488,7 +505,7 @@ impl Desktop {
                 Button::new("sign-in-security")
                     .primary()
                     .label("去登录")
-                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Login, cx))),
+                    .on_click(cx.listener(|v, _, w, cx| v.return_to_login(w, cx))),
             ));
         }
         page.child(item(
@@ -580,108 +597,236 @@ impl Desktop {
         )
     }
 
-    fn settings_network(&self, cx: &Context<Self>) -> Div {
-        let mut page = v_flex().flex_none().gap(px(6.));
-        if let Some(session) = &self.session {
-            page = page.child(item(
-                Glyph::Globe,
-                "已连接站点",
-                session.site.clone(),
-                Button::new("switch-site")
-                    .label("退出并换站")
-                    .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
-            ));
-        } else {
-            page = page.child(
-                v_flex()
-                    .p_4()
-                    .gap_2()
-                    .bg(white())
-                    .border_1()
-                    .border_color(rgb(0xdfe6ef))
-                    .rounded(px(5.))
-                    .child("登录站点")
-                    .child(Input::new(&self.site).disabled(self.busy() || self.challenge.is_some()))
-                    .child(caption(
-                        "只填写可信的 HTTPS 站点根地址。切换站点后需重新登录。",
-                    )),
-            );
-        }
-        let locked = self.busy() || self.challenge.is_some();
-        let configured = self.settings.site_or_default();
-        page = page.child(item(
-            Glyph::HardDrive,
-            "默认站点",
-            if configured.is_empty() {
-                "尚未指定".to_owned()
-            } else {
-                configured
-            },
-            h_flex()
-                .gap_2()
-                .flex_wrap()
-                .child(
-                    Button::new("save-site")
-                        .label("设为默认")
-                        .disabled(locked)
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            match account::normalize_site(&v.settings_site(cx)) {
-                                Ok(site) => {
-                                    v.change_preference(cx, |s| s.site = Some(site));
-                                    if v.settings.warning.is_none() {
-                                        v.notice = "已设为默认站点，下次启动生效".into();
-                                    }
-                                }
-                                Err(message) => v.notice = message,
-                            }
-                            cx.notify();
-                        })),
-                )
-                .when(self.settings.site.is_some(), |row| {
-                    row.child(
-                        Button::new("clear-site")
-                            .ghost()
-                            .label("恢复预设")
-                            .disabled(locked)
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.notice = "已恢复应用预设，下次启动生效".into();
-                                v.change_preference(cx, |s| s.site = None);
-                            })),
-                    )
-                }),
-        ));
-        page.child(item(
-            Glyph::Network,
-            "连接检测",
-            "检测站点登录服务响应时间，不会连接远程设备",
-            Button::new("test-connection")
-                .label("开始检测")
-                .disabled(locked)
-                .on_click(cx.listener(|v, _, _, cx| {
-                    let site = v.settings_site(cx);
-                    v.action(
-                        "正在检测登录服务",
-                        cx,
-                        move || {
-                            let start = std::time::Instant::now();
-                            let count = account::providers(&site)?.len();
-                            Ok((start.elapsed().as_millis(), count))
-                        },
-                        |v, (elapsed, count), _| {
-                            v.notice = format!(
-                                "登录服务可用，响应 {elapsed} 毫秒，提供 {count} 种单点登录方式"
-                            );
-                        },
-                    );
-                })),
-        ))
+    /// Only this editor is bound to the network page. Desktop.site is the
+    /// committed value used by password login and every stage of SSO.
+    pub(super) fn load_settings(window: &mut Window, cx: &mut Context<Self>) -> Settings {
+        let mut settings = Settings::load();
+        let draft = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://example.com")
+                .default_value(settings.site_or_default())
+        });
+        cx.subscribe_in(&draft, window, |v, _, event: &InputEvent, w, cx| {
+            if v.page != Page::Settings || v.settings.tab != Tab::Network || v.session.is_some() {
+                return;
+            }
+            match event {
+                InputEvent::Change => {
+                    v.notice.clear();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => v.apply_site(false, w, cx),
+                _ => {}
+            }
+        })
+        .detach();
+        settings.site_draft = Some(draft);
+        settings
     }
 
-    fn settings_site(&self, cx: &Context<Self>) -> String {
-        self.session
-            .as_ref()
-            .map(|s| s.site.clone())
-            .unwrap_or_else(|| self.site.read(cx).value().trim().to_owned())
+    pub(super) fn open_network(&mut self, cx: &mut Context<Self>) {
+        self.settings.select_tab(Tab::Network);
+        self.go(Page::Settings, cx);
+    }
+
+    pub(super) fn return_to_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.is_some() {
+            return;
+        }
+        if let Some(draft) = &self.settings.site_draft {
+            let active = self.settings.site_or_default();
+            draft.update(cx, |s, cx| s.set_value(active, window, cx));
+        }
+        self.go(Page::Login, cx);
+    }
+
+    fn can_edit_site(&self) -> bool {
+        self.session.is_none() && (!self.busy() || self.waiting_browser)
+    }
+
+    fn apply_site(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit_site() {
+            return;
+        }
+        let Some(draft) = self.settings.site_draft.clone() else {
+            return;
+        };
+        let input = draft.read(cx).value();
+        let value = if restore { None } else { Some(input.as_ref()) };
+        let site = match self.settings.write_site(value, &site_preset()) {
+            Ok(site) => site,
+            Err(message) => {
+                self.notice = message;
+                cx.notify();
+                return;
+            }
+        };
+        if self.site.read(cx).value().as_ref() != site.as_str() {
+            // Invalidate pending browser callbacks and clear all login fields
+            // before the next login can use the newly selected origin.
+            self.clear_session(cx);
+            self.site
+                .update(cx, |s, cx| s.set_value(site.clone(), window, cx));
+        }
+        draft.update(cx, |s, cx| s.set_value(site, window, cx));
+        self.go(Page::Login, cx);
+        self.notice = if self.settings.warning.is_some() {
+            "无法保存到本机，登录服务器仅在本次运行生效".into()
+        } else if restore {
+            "已恢复预设服务器".into()
+        } else {
+            "已保存登录服务器".into()
+        };
+        cx.notify();
+    }
+
+    fn check_site(&mut self, cx: &mut Context<Self>) {
+        let raw = match (&self.session, &self.settings.site_draft) {
+            (Some(session), _) => session.site.clone(),
+            (_, Some(input)) => input.read(cx).value().to_string(),
+            _ => return,
+        };
+        let site = match account::normalize_site(&raw) {
+            Ok(site) => site,
+            Err(reason) => {
+                self.notice = reason;
+                cx.notify();
+                return;
+            }
+        };
+        self.action(
+            "正在检测登录服务",
+            cx,
+            move || {
+                let start = std::time::Instant::now();
+                // A 401 on a public discovery endpoint says nothing about
+                // the lifetime of an authenticated desktop session.
+                let providers = account::providers(&site).map_err(|reason| {
+                    if reason == account::EXPIRED {
+                        "服务器拒绝了登录服务检测".to_owned()
+                    } else {
+                        reason
+                    }
+                })?;
+                Ok((start.elapsed().as_millis(), providers.len()))
+            },
+            |v, (elapsed, count), _| {
+                v.notice = format!("登录服务可用 · {elapsed} 毫秒 · {count} 种浏览器登录方式");
+            },
+        );
+    }
+
+    fn settings_network(&self, cx: &Context<Self>) -> Div {
+        let connected = self.session.is_some();
+        let mut card = v_flex()
+            .flex_none()
+            .p_4()
+            .gap_3()
+            .bg(white())
+            .border_1()
+            .border_color(rgb(0xdfe6ef))
+            .rounded(px(6.));
+        let mut header = h_flex()
+            .gap_3()
+            .child(ui::glyph(Glyph::Globe, BLUE).size(px(20.)))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("登录服务器"))
+            .child(div().flex_1());
+        if let Some(session) = &self.session {
+            header = header.child(caption("已连接").text_color(rgb(0x008b62)));
+            card = card
+                .child(header)
+                .child(div().truncate().child(session.site.clone()))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(caption("更换服务器前，请先退出当前账号。").flex_1())
+                        .child(
+                            Button::new("switch-site")
+                                .label("退出并更换")
+                                .disabled(self.busy())
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.logout(cx);
+                                    v.open_network(cx);
+                                })),
+                        ),
+                );
+        } else if let Some(draft) = &self.settings.site_draft {
+            let locked = !self.can_edit_site();
+            let active = self.settings.site_or_default();
+            let value = draft.read(cx).value();
+            let changed = value.as_ref() != active.as_str();
+            let preset = site_preset();
+            let status = if changed {
+                "未保存"
+            } else if active.is_empty() {
+                "待设置"
+            } else if self.settings.site.is_some() {
+                "自定义"
+            } else {
+                "应用预设"
+            };
+            header = header.child(
+                caption(status)
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(0xeff5ff))
+                    .text_color(rgb(BLUE)),
+            );
+            let mut buttons = h_flex().gap_2().flex_wrap();
+            if !preset.is_empty() && (self.settings.site.is_some() || changed) {
+                buttons = buttons.child(
+                    Button::new("restore-site")
+                        .ghost()
+                        .label("恢复预设")
+                        .disabled(locked)
+                        .on_click(cx.listener(|v, _, w, cx| v.apply_site(true, w, cx))),
+                );
+            }
+            card = card
+                .child(header)
+                .child(Input::new(draft).cleanable(true).disabled(locked))
+                .child(caption(
+                    "仅填写可信的 HTTPS 根地址。保存后用于账号和浏览器登录。",
+                ))
+                .when(changed && !active.is_empty(), |d| {
+                    d.child(caption(format!("当前使用  {active}")).truncate())
+                })
+                .when(self.challenge.is_some() || self.waiting_browser, |d| {
+                    d.child(caption("切换服务器将取消当前的登录验证。").text_color(rgb(0xaa6411)))
+                })
+                .child(
+                    buttons
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("cancel-site")
+                                .label("返回登录")
+                                .on_click(cx.listener(|v, _, w, cx| {
+                                    v.return_to_login(w, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("save-site")
+                                .primary()
+                                .label("保存并返回")
+                                .disabled(locked || !changed || value.trim().is_empty())
+                                .on_click(cx.listener(|v, _, w, cx| v.apply_site(false, w, cx))),
+                        ),
+                );
+        }
+        v_flex().flex_none().gap(px(8.)).child(card).child(item(
+            Glyph::Network,
+            "连接检测",
+            if connected {
+                "仅检测登录服务，不会连接远程设备"
+            } else {
+                "测试输入的地址，不会保存或发送账号信息"
+            },
+            Button::new("test-connection")
+                .label("开始检测")
+                .disabled(self.busy())
+                .on_click(cx.listener(|v, _, _, cx| v.check_site(cx))),
+        ))
     }
 }
 
@@ -764,6 +909,112 @@ mod tests {
             data
         );
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn invalid_edit_does_not_replace_the_active_server() {
+        let path = isolated_file();
+        let mut s = Settings::load_path(Some(path.clone()));
+        let preset = "https://example.org";
+        let custom = "https://work.example.org:8443";
+        assert_eq!(
+            s.write_site(Some(" HTTPS://Work.Example.org:8443/ "), preset)
+                .unwrap(),
+            custom
+        );
+        for raw in [
+            "",
+            "http://example.org",
+            "https://example.org/login",
+            "https://u:p@host",
+            "https://example.org?api=test",
+            "https://example.org#fragment",
+        ] {
+            assert!(s.write_site(Some(raw), preset).is_err());
+            assert_eq!(s.site_or_default(), custom);
+        }
+        assert!(s.write_site(None, "").is_err());
+        assert_eq!(
+            Settings::load_path(Some(path.clone())).site_or_default(),
+            custom
+        );
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn restoring_the_build_preset_removes_the_override_and_preserves_preferences() {
+        let path = isolated_file();
+        let mut s = Settings::load_path(Some(path.clone()));
+        let preset = "https://example.org";
+        s.show_offline = false;
+        s.write_site(Some("https://work.example.org"), preset)
+            .unwrap();
+        assert_eq!(s.write_site(None, preset).unwrap(), preset);
+        let restored = Settings::load_path(Some(path.clone()));
+        assert!(restored.site.is_none());
+        assert!(!restored.show_offline);
+        s.write_site(Some("https://EXAMPLE.ORG:443/"), preset)
+            .unwrap();
+        assert!(read_config(&path).unwrap()["site"].is_null());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn network_draft_is_inert_until_saved_and_resets_pending_browser_login() {
+        use super::{Desktop, account};
+        use gpui_kit::{AppContext, HeadlessAppContext, px, size};
+        use std::sync::Arc;
+        let mut cx = HeadlessAppContext::with_asset_source(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_kit_assets::Assets),
+        );
+        cx.allow_parking();
+        cx.update(gpui_kit::init);
+        let window = cx
+            .open_window(size(px(820.), px(600.)), |w, cx| {
+                cx.new(|cx| Desktop::new(w, cx))
+            })
+            .unwrap();
+        window
+            .update(&mut cx, |v, w, cx| {
+                v.open_network(cx);
+                let draft = v.settings.site_draft.clone().unwrap();
+                draft.update(cx, |editor, cx| {
+                    editor.set_value("https://Other.example.org/", w, cx)
+                });
+                assert_eq!(v.site.read(cx).value().as_ref(), "https://example.org");
+                v.session = Some(account::fixture_session());
+                v.apply_site(false, w, cx);
+                assert!(v.session.is_some() && v.settings.site.is_none());
+                v.session = None;
+                v.password
+                    .update(cx, |field, cx| field.set_value("fixture", w, cx));
+                v.code
+                    .update(cx, |field, cx| field.set_value("123456", w, cx));
+                v.waiting_browser = true;
+                v.providers = vec!["mock".into()];
+                let old = v.requests.start("浏览器授权").unwrap();
+                v.apply_site(false, w, cx);
+                assert!(!v.requests.finish(old));
+                assert!(!v.waiting_browser && v.providers.is_empty());
+                assert!(v.page == Page::Login);
+                assert_eq!(
+                    v.site.read(cx).value().as_ref(),
+                    "https://other.example.org"
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |v, w, cx| {
+                assert!(v.password.read(cx).value().is_empty());
+                assert!(v.code.read(cx).value().is_empty());
+                v.open_network(cx);
+                v.apply_site(true, w, cx);
+                assert_eq!(v.site.read(cx).value().as_ref(), "https://example.org");
+                assert!(v.settings.site.is_none());
+            })
+            .unwrap();
     }
 
     #[test]
