@@ -38,6 +38,8 @@ b. 3 seconds timeout => update ratio according to network delay
     one slow reply or one short stall does not, and one user's spike is never paired
     with another user's confirmation.
 c. confirmed congestion => decrease ratio at once, when the 3 seconds cooldown allows
+   Rapidly growing queues use the stronger cut on the second bad reply. Only
+   severe congestion lets Balanced temporarily dip below its usual quality floor.
 
 delay:
     TestDelay shares the video stream, so it measures the queue in front of it rather
@@ -221,6 +223,19 @@ impl UserDelay {
         self.consecutive_bad_samples >= 2 || self.stall_ticks >= 2
     }
 
+    // A stalled probe or two replies each carrying a full second of queue.
+    // Do not combine a single spike with the next viewer's delay or with the
+    // much smaller delay of a queue that has already started draining.
+    fn severe_congestion(&self) -> bool {
+        let baseline = self.rtt_calculator.get_rtt().unwrap_or_default();
+        self.stall_ticks >= 2
+            || (self.consecutive_bad_samples >= 2
+                && self
+                    .delay_history
+                    .iter()
+                    .all(|delay| delay.saturating_sub(baseline) >= 1000))
+    }
+
     // The bitrate step this viewer's own evidence calls for, None when it calls for
     // none.  Severity and confirmation come from the same viewer; the controller
     // never pairs one viewer's spike with another viewer's confirmation.
@@ -228,8 +243,17 @@ impl UserDelay {
         if !self.needs_bitrate_reduction() {
             return None;
         }
+        if self.severe_congestion() {
+            return Some(0.5);
+        }
         let excess = self.avg_delay();
-        let confirmed = self.consecutive_bad_samples >= 3;
+        // Each probe queues behind video. Another full threshold of growth
+        // between two bad replies is enough evidence to use the stronger step.
+        let growing = match (self.delay_history.front(), self.delay_history.back()) {
+            (Some(first), Some(last)) => last.saturating_sub(*first) >= DELAY_THRESHOLD_150MS,
+            _ => false,
+        };
+        let confirmed = self.consecutive_bad_samples >= 3 || growing;
         Some(if excess < 200 {
             0.95
         } else if excess < 300 {
@@ -710,7 +734,14 @@ impl VideoQoS {
                         min = ratio_1mbps;
                     }
                 }
-                min.max(BR_MIN_HIGH_RESOLUTION)
+                // A CBR stream can still outrun the link at the normal floor.
+                // After an emergency cut, regain quality via the ordinary
+                // growth steps instead of jumping straight back to the floor.
+                if self.users.values().any(|u| u.delay.severe_congestion()) {
+                    BR_MIN_HIGH_RESOLUTION
+                } else {
+                    min.min(self.ratio).max(BR_MIN_HIGH_RESOLUTION)
+                }
             }
             Quality::Low | Quality::Custom(_) => BR_MIN_HIGH_RESOLUTION,
         }
@@ -972,6 +1003,7 @@ mod tests {
     mod adaptation;
     mod baseline;
     mod jitter;
+    mod low_bandwidth;
     mod recovery;
     mod sim;
     mod smoke;
