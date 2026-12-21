@@ -1,11 +1,13 @@
 # LumaPier 中文使用指南
 
-> **状态** — CURRENT · 现行 Windows x64 接入工具<br>
+> **状态** — CURRENT · 原生客户端入口和 Windows x64 接入工具<br>
 > **对应代码** — [配置和导出](../tools/lumapier-windows/Profile.cs)、[启动流程](../tools/lumapier-windows/Client.cs)、[检测 API](../tools/lumapier-windows/ApiHealth.cs)<br>
 > **维护提示** — 升级原版、调整启动选项或服务器配置格式后，重新核对本页步骤。<br>
-> **最后验证** — 2026-12-20
+> **最后验证** — 2026-12-21
 
-LumaPier 在 Windows 上提供独立的中文接入工具。选择服务器后，登录、地址簿和远程桌面仍在官方 RustDesk 1.5.5 窗口中使用。服务端和管理台由 [LumaPierServer](https://github.com/xjfyt/LumaPierServer) 提供。
+**使用新版 Windows 原生客户端**　按[下载和安装说明](02-getting-started/01-download.md)选择带提交号的安装 EXE。安装后在「设置」核对站点，再从「账户」登录。从「我的设备」选择设备，或在「远程协助」中输入对方 ID。详见[新版功能和适用范围](08-progress/04-current.md)。
+
+**使用独立 Windows 启动器**　下文对应 `LumaPier-Windows-x64.zip`。选择服务器后，登录、地址簿和远程桌面仍在官方 RustDesk 1.5.5 窗口中使用。服务端和管理台由 [LumaPierServer](https://github.com/xjfyt/LumaPierServer) 提供。
 
 其他系统请先阅读[下载、首次启动和卸载指南](02-getting-started/01-download.md)。本页的「打开文件」「查看诊断」等按钮只在 LumaPier Windows 启动器内提供。
 

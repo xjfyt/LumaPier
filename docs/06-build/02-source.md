@@ -3,9 +3,11 @@
 > **状态** — CURRENT · 现行 GitHub Actions 测试构建<br>
 > **对应代码** — [源码构建](../../.github/workflows/lumapier-source.yml) · [构建目标与打包](../../.github/scripts/lumapier_source.py) · [独立验收](../../.github/workflows/lumapier-verify.yml) · [来源与摘要验证](../../.github/scripts/verify_source.py)<br>
 > **维护提示** — 调整平台、工具链、上游补丁、安装包格式、签名方式或发布条件时更新本页，按影响范围重跑验证。<br>
-> **最后验证** — 2026-12-20
+> **最后验证** — 2026-12-21
 
-[LumaPier 多平台源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)从选定提交编译 Rust 和 Flutter，默认界面显示 LumaPier，原生窗口、安装标识和协议继续兼容 RustDesk。自定义名称与标志保持原样。带 LumaPier 启动器、可导入服务器配置的官方原版 Windows 包请看 [Windows 分发](01-windows.md)。
+[LumaPier 多平台源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)从选定提交编译 Rust 和 Flutter，新版 Windows 原生程序、安装目录和服务使用 LumaPier 名称。自定义名称与标志保持原样。带 LumaPier 启动器、可导入服务器配置的官方原版 Windows 包请看 [Windows 分发](01-windows.md)。
+
+Windows 作业先构建 `LumaPier.exe` 和运行库，再用 [WiX 配置](../../res/msi/Package/Package.wxs)生成中文 MSI。最后由[安装程序](../../res/setup/setup.cpp)内嵌同一份 MSI，用户双击 EXE 时直接进入安装向导。便携 ZIP 的入口为 `LumaPier/LumaPier.exe`。原版 DLL 文件名保留，避免破坏运行时加载。管理员自动部署时可在已提权的进程中传入 `/quiet /norestart`。此模式不启动托盘界面，返回 Windows Installer 的结果码。EXE 与同版 MSI 共用一个卸载项。
 
 ## 一、选一次构建
 
@@ -15,7 +17,7 @@
 
 | 平台 | 目标 | 构建产物 |
 |---|---|---|
-| Windows | `windows`、`windows-x64`、`windows-arm64` | 含 Flutter 运行文件的 ZIP，另有自解压 EXE 和 MSI |
+| Windows | `windows`、`windows-x64`、`windows-arm64` | 含 Flutter 运行文件的 ZIP，另有中文安装 EXE 和 MSI |
 | macOS | `macos`、`macos-x64`、`macos-arm64` | 保留应用目录结构的 ZIP 和 DMG |
 | Linux | `linux`、`linux-x64`、`linux-arm64` | DEB、RPM、SUSE RPM。另用本次构建的 DEB 制作 AppImage |
 | Android | `android-arm64`、`android-armv7`、`android-x64` | 对应 ABI 的测试 APK |
@@ -81,13 +83,13 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 | 平台 | 在 GitHub 托管运行器上执行的检查 |
 |---|---|
-| [Windows](../../.github/scripts/verify_windows.ps1) | 检查 ZIP 中应用与核心 DLL 的 PE 架构，核对 EXE 和 MSI 摘要。阻断应用的进出站网络，执行 `--version` 和 `--no-server`，确认新进程的主窗口可见且有响应。 |
+| [Windows](../../.github/scripts/verify_windows.ps1) | 检查 ZIP 中程序与核心 DLL 的架构，核对 EXE 内嵌的 MSI、产品名和简体中文语言码 2052。隔离便携和安装路径的网络，静默安装后核对注册信息、文件和服务名。分别检查便携与已安装程序的版本及离线窗口。卸载后确认程序、产品注册和服务已移除。 |
 | [Linux](../../.github/scripts/verify_linux.sh) | 核对 DEB、两种 RPM 和 AppImage 架构。常规验收解开 DEB，在独立网络命名空间、临时用户目录和 Xvfb 显示器中检查版本及 `--no-server` 窗口。 |
 | [macOS](../../.github/scripts/verify_apple.sh) | 只读挂载 DMG，对照 ZIP 中的应用主程序和 Info.plist，核对版本与架构后卸载。 |
 | Android | 检查 APK 签名、包名、版本、各 ABI 下的 Rust 与 Flutter 原生库。 |
 | [iOS](../../.github/scripts/verify_apple.sh) | 解开未签名 IPA，检查应用目录、版本与 ARM64 可执行文件，并用 `xcrun vtool` 确认目标平台为 iOS 真机。 |
 
-窗口检查只在一次性托管环境中执行，隔离条件不满足就停止。Windows 的完整验收和 `-ui` 验收只对本次启动的进程操作，切换窗口状态前后均核对同一窗口的进程归属。恢复后要求窗口可见且有响应，不向桌面发送键鼠操作。流程不登录账号、不连接其他设备、不收集截图。安装包摘要与结构检查不覆盖安装升级、真机启动或远程会话。
+窗口检查只在一次性托管环境中执行，隔离条件不满足就停止。Windows 的完整验收和 `-ui` 验收只对本次启动的进程操作，切换窗口状态前后均核对同一窗口的进程归属。恢复后要求窗口可见且有响应，不向桌面发送键鼠操作。流程不登录账号、不连接其他设备、不收集截图。Windows 静默安装不能代替中文向导逐页操作、标准用户提权或旧版升级测试。安装包摘要与结构检查也不覆盖真机启动或远程会话。
 
 ### 3、试运行四种 Linux 包
 

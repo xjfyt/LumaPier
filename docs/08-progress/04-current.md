@@ -1,11 +1,13 @@
 # LumaPier 客户端本轮变更与回归范围
 
-> **状态** — CURRENT · beta.10 客户端回归范围及构建证据<br>
+> **状态** — CURRENT · 新版原生客户端回归范围与历次构建证据<br>
 > **对应代码** — [被控端权限](../../src/server/managed_permissions.rs)、[连接入口](../../flutter/lib/desktop/pages/connection_page.dart)、[Windows 启动器](../../tools/lumapier-windows/Window.xaml)、[制品验收](../../.github/scripts/verify_source.py)、[发布检查](../../tools/github-release.py)<br>
 > **维护提示** — 源码构建结束、独立验收完成或发布候选版本变化时，按提交和运行编号补记证据与未覆盖项。<br>
-> **最后验证** — 2026-12-20（本轮相关改动，历史验收按原日期）
+> **最后验证** — 2026-12-21（本轮相关改动，历史验收按原日期）
 
-## 一、本轮范围
+当前源码的 Windows 安装、设备首页与登录改动见第九节。前八节记录历次源码和已发行包的验证结果，请按日期和构建编号区分。
+
+## 一、早期回归范围
 
 以 `38db58196` 为起点，[截至 670aadf44 的差异](https://github.com/xjfyt/LumaPier/compare/38db58196a58b55a8001c40af205cf73a669088a...670aadf4441c2d8e35d042d98145941b33328e55)包括被控端权限、原生连接入口和多平台工作流。后续的 Windows 启动器和品牌调整对应 `c2951fcfd`，发布检查对应 `6b07feb0f`。二者分别验证，不计入先前的源码构建结果。
 
@@ -132,5 +134,23 @@
 本轮 Windows 启动器 ZIP 下载 36,059,845 字节，展开 84,043,407 字节。启动器压缩占 44,186 字节，运行库占 20,441,676 字节，Flutter 引擎占 7,935,937 字节。统计对象含原版主控、被控、图形界面和依赖。仅需发起网页连接时可直接使用站点的 `/webclient/`，详见[与 TailRemote 的分项对照](https://github.com/xjfyt/LumaPierServer/blob/main/docs/07-inspired/projects/tailremote.md)。
 
 [Linux x64 的 Flutter 测试](https://github.com/xjfyt/LumaPier/actions/runs/50506705898/job/155843932673)通过 215 项，另有 2 项平台相关测试跳过。新增移动输入、标签、默认名称和托管权限用例均已执行。上述本机隔离验证只覆盖对应逻辑。独立验收中，Android 的 x64 与通用 APK 均在仅回环联网的模拟器内完成安装、前台显示、后台恢复与卸载。四个 APK 的名称、签名、版本和标识均已核对。iOS 的检查限于应用清单、结构和设备架构。桌面检查覆盖离线窗口。未测量实际广域网双机延迟、移动真机持续会话、商店签名或全部硬件编码器。
+
+## 九、2026-12-21 Windows 安装、设备首页与登录
+
+本节记录源码行为和回归计划。旧版 beta.10 的验证记录仅适用于原来那批制品。独立启动器继续使用官方原版，以下原生界面改动均需选择带提交号的新版客户端。
+
+| 改动 | 复核要点 |
+|---|---|
+| [安装 EXE](../../res/setup/setup.cpp)、[中文 MSI](../../res/msi/Package/Language/Package.zh-cn.wxl) 和 [Windows 验收](../../.github/scripts/verify_windows.ps1) | x64 和 ARM64 分别核对中文向导、默认目录、开始菜单、服务及唯一的卸载项。便携 ZIP 和安装版的主程序应一致。保留并核对已有 RustDesk 数据和服务 |
+| [主窗口](../../flutter/lib/desktop/widgets/main_window.dart)、[设备首页](../../flutter/lib/desktop/widgets/lumapier_device_workspace.dart) 和[设置](../../flutter/lib/desktop/widgets/settings_surface.dart) | 复核无设备时能直接开始协助，已有设备时按权限展示最近、收藏、分组与地址簿中的设备。切换设置后返回，确认编辑内容、键盘焦点和选中项。覆盖窄窗、深色和减少动画设置 |
+| [设备详情](../../flutter/lib/desktop/widgets/lumapier_device_detail.dart) 与[快速启动](../../flutter/lib/desktop/widgets/quick_start_panel.dart) | 核对在线状态、复制 ID、进入桌面、文件传输、观看、终端和端口映射。按设备增删快捷操作后重启，核对保存结果。设备不支持或管理员禁用的功能应遵守原有约束 |
+| 观看模式 | 本次连接只观看，复核重连、切屏和工具栏操作后仍不能发送控制输入。切换模式前先断开同设备的当前桌面连接。后续普通连接应保留原来的偏好 |
+| [登录选项](../../flutter/lib/models/user_model.dart) 和[授权对话框](../../flutter/lib/common/widgets/login.dart) | 从 `/api/login-options` 读取 `common-oidc/` 与旧版 `oidc/`。核对单点登录、浏览器授权、手动复制链接、取消后更换身份源、拒绝和超时后重试。另查旧服务返回空管理员标志和错误码时的提示 |
+| [固定密码](../../flutter/lib/common/permanent_password.dart) | 核对去掉首尾空白后 6 个字符拒绝，7 个字符允许，不要求包含大写字母。覆盖中文与补充平面字符。账户密码、一次性密码和已有连接密码不随之重设 |
+| [接入配置](../10-developer-api/01-client.md) | 分别检查带预设的全新目录、已有配置、无预设构建以及手动更换站点后的再次启动。公用构建仅允许公开的站点参数 |
+
+网页远控由 [LumaPierServer](https://github.com/xjfyt/LumaPierServer) 提供。Windows 浏览器连接另一台 Windows 设备时，单独测试本机输入法选词、取消输入、快捷键与恢复透传。不要把远端输入法变化当成本地组字成功。
+
+新安装器的静默安装检查只覆盖指定运行器和构建。中文向导逐页交互、旧版共存或迁移、真实账号单点登录及跨设备会话均需单独记录。不要在公开日志、工单或截图中保留授权链接、设备 ID、口令和站点配置。
 
 [历史变更记录](01-changelog.md) · [beta.10](05-beta10.md) · [历史 beta.9](03-beta9.md) · [返回文档中心](../README.md)

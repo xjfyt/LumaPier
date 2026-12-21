@@ -2,18 +2,18 @@
 
 > **状态** — CURRENT · 现行 Windows 接入工具和多平台源码构建<br>
 > **维护提示** — 新增、迁移或停用编号文档时，同步更新本索引。<br>
-> **最后验证** — 2026-12-20
+> **最后验证** — 2026-12-21
 
-LumaPier 保留 RustDesk 原仓历史，提供独立的 Windows 接入工具。带启动器的 Windows 分发包使用官方 RustDesk 1.5.5 x64。多平台源码工作流从本仓提交编译 Rust 和 Flutter，保留原生应用标识。本轮连接入口和被控端权限调整的适用范围见[当前回归说明](08-progress/04-current.md)。
+LumaPier 保留 RustDesk 原仓历史。Windows 新版原生客户端使用中文安装向导和 LumaPier 服务名。独立接入工具继续随附官方 RustDesk 1.5.5 x64。两种程序的选包、登录和启动方式不同，详见[本轮变更与回归范围](08-progress/04-current.md)。
 
 ## 一、按需要阅读
 
-先查看 [`v0.1.0-beta.10` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)的中文说明和实际附件。Windows x64 用户如需中文接入工具，可选择 `LumaPier-Windows-x64.zip`，同时下载同名校验文件。其他平台按系统和架构选包，核对 `SHA256SUMS` 与 `BUILDINFO.json`。暂缺附件时，可使用下表中的构建入口。
+新版安装向导、设备首页和单点登录见[原生客户端使用步骤](02-getting-started/01-download.md)。核对旧版时请查看 [`v0.1.0-beta.10` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)的中文说明和实际附件。Windows x64 用户如需中文接入工具，可选择 `LumaPier-Windows-x64.zip`，同时下载同名校验文件。其他平台按系统和架构选包，核对 `SHA256SUMS` 与 `BUILDINFO.json`。暂缺附件时，可使用下表中的构建入口。
 
 | 需要 | 入口 |
 |---|---|
 | 第一次下载、选择系统版本、启动和卸载 | [从下载到第一次打开](02-getting-started/01-download.md) |
-| Windows 启动器、切换服务器或导入已有客户端 | [中文使用指南](README-ZH.md) |
+| 切换服务器、使用独立启动器或导入已有客户端 | [中文使用指南](README-ZH.md) |
 | 确认 Windows 要求与当前支持范围 | [Windows 运行说明](11-hosts/01-windows/01-overview.md) |
 | 准备 JSON、配置串或检查接口 | [客户端接入约定](10-developer-api/01-client.md) |
 | 编译 Windows 启动器、测试和核验原版分发包 | [Windows 构建和验证](06-build/01-windows.md) |

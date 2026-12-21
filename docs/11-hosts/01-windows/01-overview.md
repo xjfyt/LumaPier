@@ -1,13 +1,15 @@
 # Windows 运行说明
 
-> **状态** — CURRENT · 现行说明已在 Windows 11 x64 验证<br>
+> **状态** — CURRENT · 新版原生程序与独立接入工具的运行区别<br>
 > **对应代码** — [窗口](../../../tools/lumapier-windows/Window.cs)、[启动与校验](../../../tools/lumapier-windows/Client.cs)、[配置](../../../tools/lumapier-windows/Profile.cs)、[健康检查与诊断](../../../tools/lumapier-windows/ApiHealth.cs)<br>
 > **维护提示** — 调整 Windows 支持范围、运行时版本、启动参数或原版数据目录时复核。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-21
 
 ## 一、运行边界
 
-使用预构建包需要 Windows x64 与 .NET Framework 4.8。普通用户解压后运行 `LumaPier.exe`。只有从源码构建时才需要 PowerShell 7.2 或更高版本及编译器。随包的原版程序保留 RustDesk 界面和品牌，LumaPier 窗口采用独立的 WPF 界面。
+**新版原生程序**　x64 与 ARM64 各自提供安装 EXE、MSI 和便携 ZIP。前两者使用同一份中文 MSI，默认安装到 `%ProgramFiles%\LumaPier`，服务名为 `LumaPier`。便携 ZIP 解压后从 `LumaPier\LumaPier.exe` 启动。首次试用请保存旧站点设置，核实旧服务的运行状态，确认无活动会话。新版不会代为卸载原版或迁移其登录凭据。遇到系统权限提示时，确认发布来源和操作影响后再继续。
+
+**独立接入工具**　下文仅适用于带官方运行时的 ZIP。使用预构建包需要 Windows x64 与 .NET Framework 4.8。普通用户解压后运行 `LumaPier.exe`。只有从源码构建时才需要 PowerShell 7.2 或更高版本及编译器。随包的原版程序保留 RustDesk 界面和品牌，LumaPier 窗口采用独立的 WPF 界面。
 
 按[下载说明](../../02-getting-started/01-download.md)选取 `LumaPier-Windows-x64.zip` 并核对其同名校验文件。启动器版本为 `0.1.0`，原版程序为 `1.5.5`。原版发布者签名不覆盖重新打包的 ZIP 或启动器。文件名带 12 位提交号的 Windows 原生构建包不带该启动器。
 

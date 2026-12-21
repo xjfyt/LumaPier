@@ -3,9 +3,9 @@
 > **状态** — CURRENT · 现行客户端试用和选包指南<br>
 > **对应代码** — [Windows 接入工具](../../tools/lumapier-windows/README.md) · [源码构建](../../.github/workflows/lumapier-source.yml) · [制品验收](../../.github/workflows/lumapier-verify.yml)<br>
 > **维护提示** — 下载入口、包名、签名、安装行为或平台验证范围变化时更新本页。<br>
-> **最后验证** — 2026-12-20
+> **最后验证** — 2026-12-21
 
-**体验自编端的新功能，选择文件名中带提交号的原生包。** Windows x64 用户如需中文启动器和原版客户端，选择 `LumaPier-Windows-x64.zip`。 已安装 RustDesk 的用户可按[已有客户端接入步骤](../README-ZH.md)导入服务器配置，无需重复安装。自编包默认界面显示 LumaPier。原生窗口、服务和应用标识沿用 RustDesk 的兼容约定。
+**Windows 新版安装首选 EXE。** 请先确认版本。[beta.10](../08-progress/05-beta10.md) 的 EXE 是便携版，只有 MSI 才是安装程序。包含[新版安装向导](../08-progress/04-current.md)的源码构建将 EXE 和 MSI 统一为同一套中文安装流程。发行页没有新版时，按第二节选相应的测试制品。
 
 ## 一、选择适合设备的包
 
@@ -13,7 +13,7 @@
 
 | 设备 | 怎样看架构 | 在发行附件中选什么 |
 |---|---|---|
-| Windows | 「设置 > 系统 > 关于」中的系统类型，区分 x64 与 ARM64 | 中文启动器选 `LumaPier-Windows-x64.zip`。测试原生客户端选 `LumaPier-windows-x64` 或 `LumaPier-windows-arm64` 开头的 ZIP。单文件 EXE 和 MSI 的文件名含 `-installers` |
+| Windows | 「设置 > 系统 > 关于」中的系统类型，区分 x64 与 ARM64 | 原生包前缀为 `LumaPier-windows-x64` 或 `LumaPier-windows-arm64`。安装选含 `-installers` 的新版 EXE 或 MSI。便携试用选带提交号的 ZIP。仅需独立中文启动器和官方原版时选 `LumaPier-Windows-x64.zip` |
 | Mac | 「关于本机」显示 Apple 芯片选 ARM64，显示 Intel 选 x64 | `LumaPier-macos-arm64` 或 `LumaPier-macos-x64` 开头的 DMG 或 ZIP。初次安装可选 DMG |
 | Linux | 终端运行 `uname -m`，`x86_64` 对应 x64，`aarch64` 对应 ARM64 | `LumaPier-linux-x64` 或 `LumaPier-linux-arm64` 开头的文件。单文件试用选 AppImage，安装时根据发行版选 DEB、RPM 或 SUSE RPM |
 | Android | 按设备的系统架构选择 APK，专用包下载量更小 | `arm64-v8a` 选 `-arm64`，`armeabi-v7a` 选 `-armv7`，`x86_64` 选 `-x64`。不确定时选 `LumaPier-android-universal` 开头的通用包 |
@@ -38,11 +38,21 @@
 
 ## 三、第一次启动
 
-**操作前确认**　先退出正在使用的 RustDesk，保存原服务器设置，确认当前没有会话。试用源码包宜选单独的测试设备。原生程序可能读取现有配置，未指定服务器时会沿用上游网络设置。只想离线查看界面时，请在断网的测试环境打开。
+**操作前确认**　先退出正在使用的 RustDesk，保存原服务器设置，确认当前没有会话。试用源码包宜选单独的测试设备。原生程序可能自动使用已有或构建预设的站点，连接前先核对服务器地址和公钥。只想离线查看界面时，请在断网的测试环境打开。
 
-**影响范围**　安装 [Windows MSI](../../res/msi/Package/Components/RustDesk.wxs)、[Linux DEB](../../res/DEBIAN/postinst) 或 [RPM](../../res/rpm-flutter.spec) 可能创建并启动系统服务，影响整台设备。未经设备所有者同意不要安装，也不要接受不明连接请求。若系统提示无法验证发布者，请保留系统保护并向管理员核实来源和签名。
+**影响范围**　运行[新版 Windows 安装 EXE](../../res/setup/setup.cpp) 或安装 [Windows MSI](../../res/msi/Package/Components/RustDesk.wxs)、[Linux DEB](../../res/DEBIAN/postinst) 或 [RPM](../../res/rpm-flutter.spec) 可能创建并启动系统服务，影响整台设备。未经设备所有者同意不要安装，也不要接受不明连接请求。若系统提示无法验证发布者，请保留系统保护并向管理员核实来源和签名。
 
-### 1、带 LumaPier 启动器的 Windows 包
+### 1、新版 Windows 原生客户端
+
+1. 在「设置 > 系统 > 关于」确认系统类型。普通 x64 电脑选 `LumaPier-windows-x64-installers-<提交号>.exe`，ARM64 选 `LumaPier-windows-arm64-installers-<提交号>.exe`。双击打开中文向导，确认安装目录和快捷方式。管理员也可单独分发同版 MSI。只运行一种即可。
+2. 默认目录是 `%ProgramFiles%\LumaPier`，程序名为 `LumaPier.exe`。在「已安装的应用」核对 LumaPier。若选择创建开始菜单快捷方式，从该入口打开。只想试用时，完整解压带提交号的原生 ZIP，双击 `LumaPier\LumaPier.exe`，保留同目录的运行文件。
+3. 进入「设置 > 网络 > ID/中继服务器」。若构建含预设且首次启动时本机没有相关配置，核对站点即可。要使用其他站点，按下文核对四个字段。原版 RustDesk 的账号凭据不会自动迁移。
+4. 打开「设置 > 账户」。若站点启用了单点登录，选择对应的身份源。也可以选择「在浏览器中授权登录」，核对站点后完成网页确认，保持客户端登录框打开。若未自动打开浏览器，将授权链接复制到自己信任的浏览器，切勿转发。已有账号需要绑定身份时，先在站点的个人中心完成绑定。
+5. 在「我的设备」选择目标，点击「进入桌面」发起连接。只需查看时选「观看模式」。若要在观看和操控之间切换，请先断开同设备现有桌面连接，再选择另一种模式。点击「快速启动」中的加号，为当前设备添加常用操作。没有设备时，从「远程协助 > 开始协助」输入对方 ID。可用操作取决于平台、管理员策略和对方授权。
+
+被控端如需设置固定连接密码，去掉首尾空白后至少输入 7 个字符，无需强制包含大写字母。建议使用每台设备独有的长密码。此项不改变账户登录密码和一次性密码策略。
+
+### 2、带 LumaPier 启动器的 Windows 包
 
 1. 将核对过的 `LumaPier-Windows-x64.zip` 完整解压到新目录，保留 `LumaPier.exe` 和 `runtime` 的相对位置。
 2. 用普通用户双击 `LumaPier.exe`。看到下图窗口和右上角的「已校验」后，按[中文使用指南](../README-ZH.md)导入管理员提供的配置，检测 API 并确认启动。
@@ -52,17 +62,16 @@
 
 图中是演示配置。请勿将真实配置、设备编号、口令或完整窗口截图发到公开位置。
 
-### 2、原生客户端
+### 3、其他原生客户端
 
 | 平台 | 安装或试用 | 怎样确认打开成功 |
 |---|---|---|
-| Windows | 解开原生客户端 ZIP，双击 `rustdesk\rustdesk.exe`。单文件 EXE 会自行解包。确需系统安装时，核实权限后运行 MSI | 出现 RustDesk 主窗口。若使用 MSI，可从开始菜单打开 |
 | macOS | 双击 DMG，将 RustDesk 拖到「应用程序」，推出磁盘映像，再从「应用程序」打开。若系统拦截未公证版本，请联系管理员索取已签名版本 | 出现 RustDesk 主窗口。需要让对方控制这台 Mac 时，再查阅[权限说明](https://rustdesk.com/docs/en/client/mac/) |
 | Linux | 试用 [AppImage](https://docs.appimage.org/introduction/quickstart.html) 时允许该文件作为程序执行，再双击打开。要装到系统中，请用软件管理器打开对应包，Debian、Ubuntu 选 DEB，Fedora 选普通 RPM，openSUSE 选 `-suse.rpm` | 从应用菜单打开 LumaPier 或启动 AppImage，看到主窗口 |
 | Android | 在已获授权的测试设备上打开校验过的 APK，按系统提示安装。若设备策略禁止安装，请联系管理员 | 打开 LumaPier，看到主界面即可，首次查看无需启用被控服务 |
 | iOS | 只有未签名 IPA 时请停在此处。已收到有效测试邀请的用户可按 [TestFlight](https://developer.apple.com/testflight/) 提示安装 | 由测试人员在获授权的设备上确认。本项目未做真机验收 |
 
-### 3、自建服务器和网页接入
+### 4、自建服务器和网页接入
 
 桌面端打开「设置 > 网络 > ID/中继服务器」，移动端打开「设置 > ID/中继服务器」。从 LumaPierServer 管理台「运行总览 > 客户端接入」核对四个字段。
 
@@ -75,17 +84,17 @@
 
 手机使用服务器实际可达的域名，`127.0.0.1` 只会访问手机本身。移动端粘贴导入使用原始配置串，可能切换站点并退出旧账号。扫码时使用站点生成的接入二维码。用 Android 作为被控端前需要设备持有人确认服务、录屏与相应输入授权。iOS 包面向主控，当前提供开发用未签名 IPA。
 
-网页用户打开站点的 `/webclient/`，用客户端账号登录，核对目标后发起请求。桌面、手机和网页均需具备相应授权。看到主窗口仅说明应用已启动，登录、设备在线和被控方同意需分别确认。
+网页用户打开站点的 `/webclient/`，用客户端账号登录，核对目标后发起请求。若网页工具栏提供「本机输入法」，需要在主控电脑上选词时先打开它，再切换本机输入法并输入。关闭该选项可恢复按键透传。此功能随 LumaPierServer 的网页客户端部署。桌面、手机和网页均需具备相应授权。看到主窗口仅说明应用已启动，登录、设备在线和被控方同意需分别确认。
 
 ## 四、更新、退出与卸载
 
-- **换版本前**先退出账户并保存要保留的设置。源码包使用原应用标识，可能与已安装的 RustDesk 冲突。Android 各次构建的临时签名可能不同，出现无法覆盖安装时请换用独立测试设备，不要为安装测试包删除正在使用的版本。
+- **换版本前**先退出账户并保存要保留的设置。旧版 Windows 安装可能仍名为 RustDesk，卸载前核对应用路径、服务和版本。其他平台仍可能使用原应用标识。Android 各次构建的临时签名可能不同，出现无法覆盖安装时请换用独立测试设备，不要为安装测试包删除正在使用的版本。
 - **便携版**先从托盘或菜单完全退出程序，再移除本次解压目录或 AppImage。确认目录中没有需要保留的私有配置。移除这些文件不会一并清理原版的用户设置。
 - **已安装版本**请从 [Windows 已安装的应用](https://support.microsoft.com/en-us/windows/apps/uninstall-or-remove-apps-and-programs-in-windows)、[Mac 应用程序](https://support.apple.com/en-cn/guide/mac-help/mh35835/mac)、Linux 软件管理器、[Android 应用管理](https://support.google.com/android/answer/2521768?hl=zh-Hans)或 iOS 系统应用管理中卸载。卸载前确认对象和影响，避免中断他人的协助会话。
 
 ## 五、交给其他人使用之前
 
-Windows、Linux 和 macOS 的 x64 与 ARM64 主程序均已在托管运行器通过离线窗口检查。Android x64 已在 Android 14 模拟器中验证安装、启动和卸载。iOS 只检查未签名 IPA。以上测试不覆盖桌面安装或升级、手机真机和远程会话。各次构建与独立验收结果请看[验证记录](../06-build/02-source.md)。
+[beta.10](../08-progress/05-beta10.md) 的 Windows、Linux 和 macOS 双架构主程序均已在托管运行器通过离线窗口检查。Android x64 已在 Android 14 模拟器中验证安装、启动和卸载。iOS 只检查未签名 IPA。以上测试不覆盖桌面安装或升级、手机真机和远程会话。新版 Windows 安装、服务注册和卸载需另行验收。各次构建与独立验收结果请看[验证记录](../06-build/02-source.md)。
 
 计划正式分发时，管理员还要按渠道准备发布身份和签名，并安排安装、升级和卸载测试。
 

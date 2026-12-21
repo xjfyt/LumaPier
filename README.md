@@ -2,15 +2,17 @@
 
 [下载预发布版](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10) · [首次使用](docs/02-getting-started/01-download.md) · [文档中心](docs/README.md) · [服务端和管理台](https://github.com/xjfyt/LumaPierServer) · [开源许可](LICENCE)
 
-LumaPier 是基于 RustDesk 的开源远程桌面项目。Windows 用户可以用中文启动器切换自建服务器、检查管理服务、打开网页客户端或进入管理台。桌面端的登录、地址簿和远程会话沿用 RustDesk 界面。
+LumaPier 是基于 RustDesk 的开源远程桌面项目。Windows 新版原生客户端将常用设备、协助和设置放到左侧导航栏。选择设备后可进入桌面、传输文件或使用观看模式。
 
-[beta.10](docs/08-progress/05-beta10.md) 的自编客户端支持新版画面调度、桌面标签切换、移动输入法与旋屏。下图为独立的 Windows 中文启动器。
+**安装 Windows 新版**　从[源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)选取包含[本轮改动](docs/08-progress/04-current.md)的成功任务，在对应架构的 `-installers` 制品内找到 EXE。[核对摘要](docs/02-getting-started/01-download.md)后双击，按中文向导安装。EXE 和 MSI 只需选一个。
+
+[beta.10](docs/08-progress/05-beta10.md) 的 EXE 仍是便携程序。下图是配合官方 RustDesk 1.5.5 使用的独立 Windows 中文启动器。新版原生界面和安装方式仅适用于相应源码构建。
 
 ![LumaPier Windows 启动器，左侧选择服务器配置，右侧可打开桌面、网页或管理台](docs/assets/windows-launcher.png)
 
 ## 一、选择下载包
 
-**体验本轮原生远程会话改动，请选文件名含提交号的源码构建包。** Windows x64 如需中文接入工具和官方签名运行时，可选 `LumaPier-Windows-x64.zip`。已安装 RustDesk 的用户也可以[导入服务器配置](docs/README-ZH.md)，无需重复安装。
+以下为 beta.10 的附件。 Windows x64 如需中文接入工具和官方签名运行时，可选 `LumaPier-Windows-x64.zip`。已安装 RustDesk 的用户也可以[导入服务器配置](docs/README-ZH.md)，无需重复安装。
 
 | 需要 | 在 [`v0.1.0-beta.10` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)查找 |
 |---|---|
@@ -24,6 +26,12 @@ LumaPier 是基于 RustDesk 的开源远程桌面项目。Windows 用户可以�
 `v0.1.0-beta.10` 是这批发行文件的标签。启动器单独版本为 `0.1.0`，随附的官方 RustDesk 为 `1.5.5`。官方发布者签名只覆盖原始便携程序。LumaPier 启动器和重新打包的 ZIP 没有 LumaPier 发布者签名。校验摘要可以核对文件内容，仍需确认下载来源。
 
 ## 二、首次接入自建服务器
+
+### 1、新版原生客户端
+
+先在「设置 › 网络 › ID/中继服务器」核对站点。若构建已预设站点且首次启动时没有已有配置，可直接核对四项参数。否则按[接入步骤](docs/02-getting-started/01-download.md)填写。在「设置 › 账户」选择站点提供的登录方式。打开「开始协助」可以输入对方 ID，已有设备可从「我的设备」选择。
+
+### 2、独立 Windows 启动器
 
 1. 完整解压带启动器的 ZIP，保留 `LumaPier.exe` 与 `runtime/` 的相对位置。以普通用户双击 `LumaPier.exe`。
 2. 打开管理员提供的 JSON 或 TXT 文件，也可以点击「粘贴配置串」或手动填写。通过可信渠道核对 ID 服务器、API 根地址和公钥。
@@ -69,5 +77,5 @@ pwsh -NoProfile -STA -File ./tools/lumapier-windows/build.ps1 -Package
 
 > **状态** — CURRENT · 现行客户端说明<br>
 > **维护提示** — 发布版本、平台支持、启动方式或签名范围变化时同步更新首页和下载指南。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-21
 
