@@ -219,11 +219,11 @@ jobs:
         shell: bash
         run: |
           echo "SODIUM_LIB_DIR=$VCPKG_ROOT/installed/${{ matrix.job.vcpkg-triplet }}/lib" >> "$GITHUB_ENV"
-      - name: Build rustdesk
+      - name: Build LumaPier for Windows
         run: |
-          # Windows: build RustDesk
           # --hwcodec is shared by all Windows targets; per-target extras (e.g. --vram) come from the matrix
-          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }}
+          python3 .\build.py --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }}
+          if ($LASTEXITCODE) { throw 'Windows client build failed' }
           Move-Item ./flutter/build/windows/${{ matrix.job.flutter-arch }}/runner/Release ./rustdesk
 
           # Download usbmmidd_v2.zip and extract it to ./rustdesk
@@ -263,11 +263,6 @@ jobs:
           } catch {
               Write-Host "Ignore the printer driver error."
           }
-      - name: Reuse the Windows application resource if generated
-        shell: bash
-        run: |
-          resource=$(find flutter/build/windows -name Runner.res -print -quit)
-          if [[ -n "$resource" ]]; then cp "$resource" libs/portable/Runner.res; fi
       - name: Download RustDeskTempTopMostWindow artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
@@ -286,30 +281,27 @@ jobs:
           retention-days: 14
           compression-level: 0
           overwrite: true
-      - name: Build self-extracted executable
-        shell: bash
-        run: |
-          sed -i '/dpiAware/d' res/manifest.xml
-          pushd ./libs/portable
-          pip3 install -r requirements.txt
-          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
-          popd
-          mkdir -p ./SignOutput
-          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.exe
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
         with:
           msbuild-architecture: ${{ matrix.job.arch == 'aarch64' && 'arm64' || 'x86' }}
-      - name: Build msi
+      - name: Build Chinese LumaPier MSI and native setup EXE
+        shell: pwsh
         run: |
-          Push-Location ./res/msi
-          python preprocess.py --arp -d ../../rustdesk
-          nuget restore msi.sln
           $msiPlatform = if ('${{ matrix.job.arch }}' -eq 'aarch64') { 'ARM64' } else { 'x64' }
+          New-Item -ItemType Directory -Path ./SignOutput
+          Push-Location ./res/msi
+          python preprocess.py --arp --app-name LumaPier --manufacturer LumaPier --revision-version 0 -d ../../rustdesk
+          if ($LASTEXITCODE) { throw 'MSI preparation failed' }
+          nuget restore msi.sln
+          if ($LASTEXITCODE) { throw 'MSI dependencies could not be restored' }
           msbuild msi.sln -p:Configuration=Release -p:Platform=$msiPlatform /p:TargetVersion=Windows10
-          $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
-          Move-Item $msi.FullName ../../SignOutput/rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.msi
-          sha256sum ../../SignOutput/rustdesk-*.msi
+          if ($LASTEXITCODE) { throw 'MSI build failed' }
+          $msi = @(Get-ChildItem ./Package/bin/*/Release/zh-cn/Package.msi)
+          if ($msi.Count -ne 1) { throw 'Expected a single Simplified Chinese MSI' }
+          Copy-Item -LiteralPath $msi[0].FullName -Destination ../../SignOutput/LumaPier.msi
+          Pop-Location
+          ./res/setup/build.ps1 -Platform $msiPlatform -Msi ./SignOutput/LumaPier.msi
       - name: Check package and compute SHA-256
         shell: bash
         run: |

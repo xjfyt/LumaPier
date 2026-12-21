@@ -1,0 +1,31 @@
+#pragma code_page(65001)
+#include <windows.h>
+
+LANGUAGE LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED
+1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/../icon.ico"
+101 RCDATA "@SETUP_MSI@"
+
+1 VERSIONINFO
+ FILEVERSION @FILE_VERSION@
+ PRODUCTVERSION @FILE_VERSION@
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName", "LumaPier"
+            VALUE "FileDescription", "LumaPier 安装程序"
+            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "InternalName", "LumaPierSetup"
+            VALUE "OriginalFilename", "LumaPierSetup.exe"
+            VALUE "ProductName", "LumaPier"
+            VALUE "ProductVersion", "@PROJECT_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END
