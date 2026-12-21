@@ -7,6 +7,7 @@ import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
 import 'dart:convert';
+import 'account_directory.dart';
 import '../utils/http_service.dart' as http;
 
 class GroupModel {
@@ -20,8 +21,13 @@ class GroupModel {
   final RxString searchAccessibleItemNameText = ''.obs;
   WeakReference<FFI> parent;
   var initialized = false;
-  var _cacheLoadOnceFlag = false;
-  var _statusCode = 200;
+  int _generation = 0;
+  final ownedIds = <String>{}.obs;
+  final accountFavoriteIds = <String>{}.obs;
+  Future<void> _queue = Future.value();
+  Iterable<Peer> get ownedPeers => peers.where((p) => ownedIds.contains(p.id));
+  Iterable<Peer> get sharedPeers =>
+      peers.where((p) => !ownedIds.contains(p.id));
 
   final Map<String, VoidCallback> _peerIdUpdateListeners = {};
 
@@ -36,320 +42,209 @@ class GroupModel {
         loadEvent: LoadEvent.group);
   }
 
-  Future<void> pull({force = true, quiet = false}) async {
-    if (bind.isDisableGroupPanel()) return;
-    if (!gFFI.userModel.isLogin || groupLoading.value) return;
-    if (gFFI.userModel.networkError.isNotEmpty) return;
-    if (!force && initialized) return;
-    if (!quiet) {
-      groupLoading.value = true;
-      groupLoadError.value = "";
-    }
+  // Never restore the old token-only cache; it cannot identify the site or
+  // distinguish account ownership from administrator visibility.
+  Future<void> loadCache() async {
     try {
-      await _pull();
-      _tryHandlePullError();
-    } catch (e) {
-      print("pull accessibles error: $e");
-    }
-    groupLoading.value = false;
-    initialized = true;
-    platformFFI.tryHandle({'name': LoadEvent.group});
-    if (_statusCode == 401) {
-      gFFI.userModel.reset(resetOther: true);
-    } else {
-      _saveCache();
+      await bind.mainClearGroup();
+    } catch (error) {
+      // A read-only cache must not block startup or restore old records.
+      debugPrint('Unable to remove old group cache (${error.runtimeType})');
     }
   }
 
-  Future<void> _pull() async {
-    List<DeviceGroupPayload> tmpDeviceGroups = List.empty(growable: true);
-    if (!await _getDeviceGroups(tmpDeviceGroups)) {
-      // old hbbs doesn't support this api
-      // return;
-    }
-    tmpDeviceGroups.sort((a, b) => a.name.compareTo(b.name));
-    List<UserPayload> tmpUsers = List.empty(growable: true);
-    if (!await _getUsers(tmpUsers)) {
-      return;
-    }
-    List<Peer> tmpPeers = List.empty(growable: true);
-    if (!await _getPeers(tmpPeers)) {
-      return;
-    }
-    deviceGroups.value = tmpDeviceGroups;
-    // me first
-    var index = tmpUsers
-        .indexWhere((user) => user.name == gFFI.userModel.userName.value);
-    if (index != -1) {
-      var user = tmpUsers.removeAt(index);
-      tmpUsers.insert(0, user);
-    }
-    users.value = tmpUsers;
-    if (!users.any((u) => u.name == selectedAccessibleItemName.value) &&
-        !deviceGroups.any((d) => d.name == selectedAccessibleItemName.value)) {
-      selectedAccessibleItemName.value = '';
-    }
-    // recover online
-    final oldOnlineIDs = peers.where((e) => e.online).map((e) => e.id).toList();
-    peers.value = tmpPeers;
-    peers
-        .where((e) => oldOnlineIDs.contains(e.id))
-        .map((e) => e.online = true)
-        .toList();
+  void invalidate() {
+    ++_generation;
+    initialized = false;
+    groupLoading.value = false;
     groupLoadError.value = '';
+    selectedAccessibleItemName.value = '';
+    searchAccessibleItemNameText.value = '';
+    _clear();
+  }
+
+  void _clear() {
+    peers.clear();
+    ownedIds.clear();
+    accountFavoriteIds.clear();
+    deviceGroups.clear();
+    users.clear();
     _callbackPeerUpdate();
   }
 
-  Future<bool> _getDeviceGroups(
-      List<DeviceGroupPayload> tmpDeviceGroups) async {
-    final api = "${await bind.mainGetApiServer()}/api/device-group/accessible";
-    try {
-      var uri0 = Uri.parse(api);
-      final pageSize = 100;
-      var total = 0;
-      int current = 0;
-      do {
-        current += 1;
-        var uri = Uri(
-            scheme: uri0.scheme,
-            host: uri0.host,
-            path: uri0.path,
-            port: uri0.port,
-            queryParameters: {
-              'current': current.toString(),
-              'pageSize': pageSize.toString(),
-            });
-        final resp = await http.get(uri, headers: getHttpHeaders());
-        _statusCode = resp.statusCode;
-        Map<String, dynamic> json =
-            _jsonDecodeResp(decode_http_response(resp), resp.statusCode);
-        if (json.containsKey('error')) {
-          throw json['error'];
-        }
-        if (resp.statusCode != 200) {
-          throw 'HTTP ${resp.statusCode}';
-        }
-        if (json.containsKey('total')) {
-          if (total == 0) total = json['total'];
-          if (json.containsKey('data')) {
-            final data = json['data'];
-            if (data is List) {
-              for (final user in data) {
-                final u = DeviceGroupPayload.fromJson(user);
-                int index = tmpDeviceGroups.indexWhere((e) => e.name == u.name);
-                if (index < 0) {
-                  tmpDeviceGroups.add(u);
-                } else {
-                  tmpDeviceGroups[index] = u;
-                }
-              }
-            }
-          }
-        }
-      } while (current * pageSize < total);
-      return true;
-    } catch (err) {
-      debugPrint('get accessible device groups: $err');
-      // old hbbs doesn't support this api
-      // groupLoadError.value =
-      //     '${translate('pull_group_failed_tip')}: ${translate(err.toString())}';
-    }
-    return false;
-  }
-
-  Future<bool> _getUsers(List<UserPayload> tmpUsers) async {
-    final api = "${await bind.mainGetApiServer()}/api/users";
-    try {
-      var uri0 = Uri.parse(api);
-      final pageSize = 100;
-      var total = 0;
-      int current = 0;
-      do {
-        current += 1;
-        var uri = Uri(
-            scheme: uri0.scheme,
-            host: uri0.host,
-            path: uri0.path,
-            port: uri0.port,
-            queryParameters: {
-              'current': current.toString(),
-              'pageSize': pageSize.toString(),
-              'accessible': '',
-              'status': '1',
-            });
-        final resp = await http.get(uri, headers: getHttpHeaders());
-        _statusCode = resp.statusCode;
-        Map<String, dynamic> json =
-            _jsonDecodeResp(decode_http_response(resp), resp.statusCode);
-        if (json.containsKey('error')) {
-          if (json['error'] == 'Admin required!' ||
-              json['error']
-                  .toString()
-                  .contains('ambiguous column name: status')) {
-            throw translate('upgrade_rustdesk_server_pro_to_{1.1.10}_tip');
-          } else {
-            throw json['error'];
-          }
-        }
-        if (resp.statusCode != 200) {
-          throw 'HTTP ${resp.statusCode}';
-        }
-        if (json.containsKey('total')) {
-          if (total == 0) total = json['total'];
-          if (json.containsKey('data')) {
-            final data = json['data'];
-            if (data is List) {
-              for (final user in data) {
-                final u = UserPayload.fromJson(user);
-                int index = tmpUsers.indexWhere((e) => e.name == u.name);
-                if (index < 0) {
-                  tmpUsers.add(u);
-                } else {
-                  tmpUsers[index] = u;
-                }
-              }
-            }
-          }
-        }
-      } while (current * pageSize < total);
-      return true;
-    } catch (err) {
-      debugPrint('get accessible users: $err');
-      groupLoadError.value =
-          '${translate('pull_group_failed_tip')}: ${translate(err.toString())}';
-    }
-    return false;
-  }
-
-  Future<bool> _getPeers(List<Peer> tmpPeers) async {
-    try {
-      final api = "${await bind.mainGetApiServer()}/api/peers";
-      var uri0 = Uri.parse(api);
-      final pageSize = 100;
-      var total = 0;
-      int current = 0;
-      do {
-        current += 1;
-        var queryParameters = {
-          'current': current.toString(),
-          'pageSize': pageSize.toString(),
-          'accessible': '',
-          'status': '1',
-        };
-        var uri = Uri(
-            scheme: uri0.scheme,
-            host: uri0.host,
-            path: uri0.path,
-            port: uri0.port,
-            queryParameters: queryParameters);
-        final resp = await http.get(uri, headers: getHttpHeaders());
-        _statusCode = resp.statusCode;
-
-        Map<String, dynamic> json =
-            _jsonDecodeResp(decode_http_response(resp), resp.statusCode);
-        if (json.containsKey('error')) {
-          throw json['error'];
-        }
-        if (resp.statusCode != 200) {
-          throw 'HTTP ${resp.statusCode}';
-        }
-        if (json.containsKey('total')) {
-          if (total == 0) total = json['total'];
-          if (json.containsKey('data')) {
-            final data = json['data'];
-            if (data is List) {
-              for (final p in data) {
-                final peerPayload = PeerPayload.fromJson(p);
-                final peer = PeerPayload.toPeer(peerPayload);
-                int index = tmpPeers.indexWhere((e) => e.id == peer.id);
-                if (index < 0) {
-                  tmpPeers.add(peer);
-                } else {
-                  tmpPeers[index] = peer;
-                }
-              }
-            }
-          }
-        }
-      } while (current * pageSize < total);
-      return true;
-    } catch (err) {
-      debugPrint('get accessible peers: $err');
-      groupLoadError.value =
-          '${translate('pull_group_failed_tip')}: ${translate(err.toString())}';
-    }
-    return false;
-  }
-
-  Map<String, dynamic> _jsonDecodeResp(String body, int statusCode) {
-    try {
-      Map<String, dynamic> json = jsonDecode(body);
-      return json;
-    } catch (e) {
-      final err = body.isNotEmpty && body.length < 128 ? body : e.toString();
-      if (statusCode != 200) {
-        throw 'HTTP $statusCode, $err';
-      }
-      throw err;
-    }
-  }
-
-  void _saveCache() {
-    try {
-      final map = (<String, dynamic>{
-        "access_token": bind.mainGetLocalOption(key: 'access_token'),
-        "device_groups": deviceGroups.map((e) => e.toGroupCacheJson()).toList(),
-        "users": users.map((e) => e.toGroupCacheJson()).toList(),
-        'peers': peers.map((e) => e.toGroupCacheJson()).toList()
-      });
-      bind.mainSaveGroup(json: jsonEncode(map));
-    } catch (e) {
-      debugPrint('group save:$e');
-    }
-  }
-
-  Future<void> loadCache() async {
-    try {
-      if (_cacheLoadOnceFlag || groupLoading.value || initialized) return;
-      _cacheLoadOnceFlag = true;
-      final access_token = bind.mainGetLocalOption(key: 'access_token');
-      if (access_token.isEmpty) return;
-      final cache = await bind.mainLoadGroup();
-      if (groupLoading.value) return;
-      final data = jsonDecode(cache);
-      if (data == null || data['access_token'] != access_token) return;
-      deviceGroups.clear();
-      users.clear();
-      peers.clear();
-      if (data['device_groups'] is List) {
-        for (var u in data['device_groups']) {
-          deviceGroups.add(DeviceGroupPayload.fromJson(u));
-        }
-      }
-      if (data['users'] is List) {
-        for (var u in data['users']) {
-          users.add(UserPayload.fromJson(u));
-        }
-      }
-      if (data['peers'] is List) {
-        for (final peer in data['peers']) {
-          peers.add(Peer.fromJson(peer));
-        }
-        _callbackPeerUpdate();
-      }
-    } catch (e) {
-      debugPrint("load group cache: $e");
-    }
-  }
-
-  reset() async {
-    initialized = false;
-    groupLoadError.value = '';
-    deviceGroups.clear();
-    users.clear();
-    peers.clear();
-    selectedAccessibleItemName.value = '';
+  Future<void> reset() async {
+    invalidate();
     await bind.mainClearGroup();
+  }
+
+  Future<void> refresh() async {
+    if (gFFI.userModel.networkError.isNotEmpty) {
+      await gFFI.userModel.refreshCurrentUser();
+    } else {
+      await pull();
+    }
+  }
+
+  Future<bool> _active(int generation, String server, String token) async =>
+      directoryServer(await bind.mainGetApiServer()) == server &&
+      generation == _generation &&
+      bind.mainGetLocalOption(key: 'access_token') == token &&
+      gFFI.userModel.hasDirectorySession(server, token);
+
+  AccountDirectory _directory(
+          int generation, String server, String token, String localId) =>
+      AccountDirectory(
+          server: server,
+          account: gFFI.userModel.userName.value,
+          guid: gFFI.userModel.accountGuid,
+          localId: localId,
+          get: (uri) {
+            // A previous session may still have a pending native request for
+            // the same URL. Wait for it to finish before issuing the next one.
+            final result = _queue.then<DirectoryJson>((_) async {
+              if (!await _active(generation, server, token)) {
+                throw StateError('Account changed');
+              }
+              final response = await http
+                  .get(uri, headers: {'Authorization': 'Bearer $token'});
+              if (!await _active(generation, server, token)) {
+                throw StateError('Account changed');
+              }
+              if (response.statusCode == 401) {
+                await gFFI.userModel.reset(resetOther: true);
+              }
+              if (response.statusCode != 200) {
+                throw RequestException(response.statusCode, '');
+              }
+              return jsonDecode(decode_http_response(response))
+                  as DirectoryJson;
+            });
+            _queue = result.then<void>((_) {}, onError: (Object _) {});
+            return result;
+          });
+
+  Future<bool> canLaunchOwnedDevice({
+    required String apiServer,
+    required String account,
+    required String deviceId,
+    required int rowId,
+    String? accountGuid,
+  }) async {
+    try {
+      final user = gFFI.userModel;
+      final server = directoryServer(apiServer);
+      final token = bind.mainGetLocalOption(key: 'access_token');
+      final generation = _generation;
+      if (bind.isDisableGroupPanel() ||
+          bind.isDisableAccount() ||
+          server.isEmpty ||
+          account.isEmpty ||
+          account != user.userName.value ||
+          (accountGuid != null && accountGuid != user.accountGuid) ||
+          !await _active(generation, server, token)) return false;
+      final localId = await bind.mainGetMyId();
+      final actor = await user.currentUser(server, token, localId);
+      if (actor.statusCode != 200 ||
+          !await _active(generation, server, token)) {
+        return false;
+      }
+      return await _directory(generation, server, token, localId).verifyTarget(
+              jsonDecode(decode_http_response(actor)), deviceId, rowId) &&
+          await _active(generation, server, token);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> pull({force = true, quiet = false}) async {
+    if (bind.isDisableGroupPanel() ||
+        !gFFI.userModel.isLogin ||
+        groupLoading.value ||
+        gFFI.userModel.networkError.isNotEmpty ||
+        (!force && initialized)) return;
+    final generation = _generation;
+    groupLoading.value = true;
+    groupLoadError.value = '';
+    try {
+      final token = bind.mainGetLocalOption(key: 'access_token');
+      final server = directoryServer(await bind.mainGetApiServer());
+      final localId = await bind.mainGetMyId();
+      if (!await _active(generation, server, token)) {
+        if (_generation == generation) invalidate();
+        return;
+      }
+      final snapshot =
+          await _directory(generation, server, token, localId).load();
+      if (!await _active(generation, server, token)) {
+        if (_generation == generation) invalidate();
+        return;
+      }
+      final online = {
+        for (final p in peers)
+          if (p.online) p.id
+      };
+      final next = <Peer>[];
+      final owned = <String>{};
+      final favorites = <String>{};
+      final names = <String>{};
+      final groups = <String>{};
+      for (final device in snapshot) {
+        final row = device.row;
+        final peer = PeerPayload.toPeer(PeerPayload.fromJson(row));
+        peer.online =
+            row['online'] is bool ? row['online'] : online.contains(peer.id);
+        final preference = row['preference'];
+        if (device.owned) {
+          owned.add(peer.id);
+          if (preference is DirectoryJson) {
+            if (preference['favorite'] == true) favorites.add(peer.id);
+            if (preference['alias'] is String) peer.alias = preference['alias'];
+            if (preference['note'] is String) peer.note = preference['note'];
+          }
+        }
+        if (peer.loginName.isNotEmpty) names.add(peer.loginName);
+        if (peer.device_group_name.isNotEmpty) {
+          groups.add(peer.device_group_name);
+        }
+        next.add(peer);
+      }
+      // The legacy group filter only needs names that actually have devices.
+      // No user-management or address-book endpoint is needed for discovery.
+      final self = gFFI.userModel.userName.value;
+      final sortedNames = names.toList()..sort();
+      if (sortedNames.remove(self)) sortedNames.insert(0, self);
+      users.value = [
+        for (final name in sortedNames) UserPayload.fromJson({'name': name})
+      ];
+      deviceGroups.value = [
+        for (final name in (groups.toList()..sort())) DeviceGroupPayload(name)
+      ];
+      if (!(isSelectedDeviceGroup.value ? groups : names)
+          .contains(selectedAccessibleItemName.value)) {
+        selectedAccessibleItemName.value = '';
+      }
+      ownedIds
+        ..clear()
+        ..addAll(owned);
+      accountFavoriteIds
+        ..clear()
+        ..addAll(favorites);
+      peers.value = next;
+      initialized = true;
+      _callbackPeerUpdate();
+    } catch (error) {
+      if (generation == _generation) {
+        initialized = false;
+        _clear();
+        groupLoadError.value = translate('pull_group_failed_tip');
+        debugPrint('Device directory unavailable (${error.runtimeType})');
+      }
+    } finally {
+      if (generation == _generation) {
+        groupLoading.value = false;
+        platformFFI.tryHandle({'name': LoadEvent.group});
+      }
+    }
   }
 
   void _callbackPeerUpdate() {
@@ -364,15 +259,5 @@ class GroupModel {
 
   void removePeerUpdateListener(String key) {
     _peerIdUpdateListeners.remove(key);
-  }
-
-  void _tryHandlePullError() {
-    String errorMessage = groupLoadError.value;
-    // The error message is "Retrieving accessible devices is disabled."
-    if (errorMessage.toLowerCase().contains('disabled')) {
-      users.clear();
-      peers.clear();
-      deviceGroups.clear();
-    }
   }
 }

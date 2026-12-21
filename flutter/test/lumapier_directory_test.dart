@@ -69,6 +69,47 @@ void main() {
         )),
       );
 
+  testWidgets(
+      'account view separates owned, shared, recent and favorite devices',
+      (tester) async {
+    final shared = Peer.fromJson({'id': '501', 'alias': 'Shared'});
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+      body: LumaPierDirectory(
+        ownedIds: const {'600'},
+        accountFavoriteIds: const {'600'},
+        sources: {
+          PeerTabIndex.group: [book, shared],
+          PeerTabIndex.recent: [second],
+          PeerTabIndex.fav: [first],
+          PeerTabIndex.ab: [second],
+        },
+        favoritesOnly: false,
+        inlineFavorites: true,
+        onSelect: (peer) => selected = peer,
+        onOpenLibrary: () {},
+      ),
+    )));
+    await tester.pumpAndSettle();
+    for (final entry in {
+      'My devices': 'Home',
+      'Accessible devices': 'Shared',
+      'Recent sessions': 'Studio',
+      'Favorite devices': 'Office',
+    }.entries) {
+      final chip = find.widgetWithText(ChoiceChip, entry.key);
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Account · Favorite devices'),
+          entry.key == 'My devices' ? findsOneWidget : findsNothing);
+      for (final name in ['Home', 'Shared', 'Studio', 'Office']) {
+        expect(find.text(name),
+            name == entry.value ? findsOneWidget : findsNothing);
+      }
+    }
+  });
+
   testWidgets('deduplicates by ID and keeps address book context',
       (tester) async {
     await tester.pumpWidget(page());

@@ -12,6 +12,9 @@ import 'package:flutter_hbb/models/peer_model.dart';
 
 import '../../common.dart';
 import '../../common/widgets/peer_tab_page.dart';
+import '../../common/widgets/peer_card.dart' show connectInPeerTab;
+import '../../desktop/widgets/lumapier_directory.dart';
+import '../../models/peer_tab_model.dart';
 import '../../common/widgets/autocomplete.dart';
 import '../../consts.dart';
 import '../../models/model.dart';
@@ -45,6 +48,14 @@ class _ConnectionPageState extends State<ConnectionPage> {
   final TextEditingController _idEditingController = TextEditingController();
 
   final AllPeersLoader _allPeersLoader = AllPeersLoader();
+  bool _library = false;
+  String? _directoryAccount;
+  late final _directoryModels = Listenable.merge([
+    gFFI.peerTabModel,
+    gFFI.recentPeersModel,
+    gFFI.favoritePeersModel,
+    gFFI.groupModel.peersModel,
+  ]);
 
   StreamSubscription? _uniLinksSubscription;
 
@@ -90,10 +101,75 @@ class _ConnectionPageState extends State<ConnectionPage> {
         ])),
         SliverFillRemaining(
           hasScrollBody: true,
-          child: PeerTabPage(),
+          child: AnimatedBuilder(
+            animation: _directoryModels,
+            builder: (_, __) => Obx(_devices),
+          ),
         )
       ],
     ).marginOnly(top: 2, left: 10, right: 10);
+  }
+
+  Widget _devices() {
+    final tabs = gFFI.peerTabModel;
+    final user = gFFI.userModel;
+    final account = user.userName.value;
+    final visible = tabs.visibleEnabledOrderedIndexs;
+    bool enabled(PeerTabIndex tab) =>
+        visible.contains(tab.index) &&
+        (!isOptionFixed(kOptionPeerTabIndex) || tabs.currentTab == tab.index);
+    if (_directoryAccount != account) {
+      _directoryAccount = account;
+      _library = false;
+      if (account.isNotEmpty && enabled(PeerTabIndex.group)) {
+        if (enabled(PeerTabIndex.recent)) bind.mainLoadRecentPeers();
+        if (enabled(PeerTabIndex.fav)) bind.mainLoadFavPeers();
+      }
+    }
+    if (account.isEmpty || !enabled(PeerTabIndex.group)) {
+      return const PeerTabPage();
+    }
+    if (_library) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        TextButton.icon(
+          onPressed: () => setState(() => _library = false),
+          icon: const Icon(Icons.arrow_back_rounded),
+          label: Text(translate('My devices')),
+        ),
+        const Expanded(child: PeerTabPage()),
+      ]);
+    }
+    final group = gFFI.groupModel;
+    final sources = {
+      PeerTabIndex.group: group.peers,
+      if (enabled(PeerTabIndex.recent))
+        PeerTabIndex.recent: gFFI.recentPeersModel.peers,
+      if (enabled(PeerTabIndex.fav))
+        PeerTabIndex.fav: gFFI.favoritePeersModel.peers,
+    };
+    return LumaPierDirectory(
+      key: ValueKey(account),
+      sources: sources,
+      ownedIds: group.ownedIds.toSet(),
+      accountFavoriteIds: group.accountFavoriteIds.toSet(),
+      loading: group.groupLoading.value,
+      error: user.networkError.isNotEmpty
+          ? translate('pull_group_failed_tip')
+          : group.groupLoadError.value,
+      onRefresh: group.refresh,
+      favoritesOnly: false,
+      inlineFavorites: true,
+      onOpenLibrary: () => setState(() => _library = true),
+      onSelect: (peer) {
+        if (!mounted || user.userName.value != account) return;
+        for (final entry in sources.entries) {
+          if (entry.value.any((p) => identical(p, peer))) {
+            connectInPeerTab(context, peer, entry.key);
+            return;
+          }
+        }
+      },
+    );
   }
 
   /// Callback for the connect button.

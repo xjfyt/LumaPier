@@ -13,6 +13,12 @@ class LumaPierDirectory extends StatefulWidget {
   final bool favoritesOnly;
   final ValueChanged<Peer> onSelect;
   final VoidCallback onOpenLibrary;
+  final Set<String>? ownedIds;
+  final Set<String> accountFavoriteIds;
+  final VoidCallback? onRefresh;
+  final bool loading;
+  final String error;
+  final bool inlineFavorites;
 
   const LumaPierDirectory({
     super.key,
@@ -20,6 +26,12 @@ class LumaPierDirectory extends StatefulWidget {
     required this.favoritesOnly,
     required this.onSelect,
     required this.onOpenLibrary,
+    this.ownedIds,
+    this.accountFavoriteIds = const {},
+    this.onRefresh,
+    this.loading = false,
+    this.error = '',
+    this.inlineFavorites = false,
   });
 
   @override
@@ -28,7 +40,26 @@ class LumaPierDirectory extends StatefulWidget {
 
 enum _Choice { details, copy, remove }
 
+enum _Scope { owned, shared, recent, favorites }
+
 class _DirectoryState extends State<LumaPierDirectory> {
+  _Scope _scope = _Scope.owned;
+  bool get _scoped => widget.ownedIds != null && !widget.favoritesOnly;
+  bool get _accountList =>
+      _scoped && (_scope == _Scope.owned || _scope == _Scope.shared);
+  bool get _favorites =>
+      widget.favoritesOnly || _scoped && _scope == _Scope.favorites;
+
+  Map<_Scope, String> get _choices => {
+        _Scope.owned: 'My devices',
+        _Scope.shared: 'Accessible devices',
+        if (widget.sources.containsKey(PeerTabIndex.recent))
+          _Scope.recent: 'Recent sessions',
+        if (widget.inlineFavorites &&
+            widget.sources.containsKey(PeerTabIndex.fav))
+          _Scope.favorites: 'Favorite devices',
+      };
+
   bool _hint = true;
   bool _adding = false;
   bool _saving = false;
@@ -55,7 +86,10 @@ class _DirectoryState extends State<LumaPierDirectory> {
   @override
   void didUpdateWidget(LumaPierDirectory oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.favoritesOnly != oldWidget.favoritesOnly) {
+    if (widget.favoritesOnly != oldWidget.favoritesOnly ||
+        !_choices.containsKey(_scope) ||
+        (widget.ownedIds == null) != (oldWidget.ownedIds == null)) {
+      _scope = _Scope.owned;
       _reset();
     }
     if (!_canAdd && _adding) _reset();
@@ -94,18 +128,24 @@ class _DirectoryState extends State<LumaPierDirectory> {
     final skip =
         _adding ? favorites.map((p) => p.id).toSet() : const <String>{};
     final records = <String, Peer>{};
-    final tabs = _adding
+    final tabs = _adding || _scoped && _scope == _Scope.recent
         ? const [PeerTabIndex.recent]
-        : widget.favoritesOnly
+        : _favorites
             ? const [PeerTabIndex.fav]
-            : const [
-                PeerTabIndex.recent,
-                PeerTabIndex.fav,
-                PeerTabIndex.group,
-                PeerTabIndex.ab
-              ];
+            : _accountList
+                ? const [PeerTabIndex.group]
+                : const [
+                    PeerTabIndex.recent,
+                    PeerTabIndex.fav,
+                    PeerTabIndex.group,
+                    PeerTabIndex.ab
+                  ];
     for (final tab in tabs) {
       for (final peer in widget.sources[tab] ?? const <Peer>[]) {
+        if (_accountList &&
+            widget.ownedIds!.contains(peer.id) != (_scope == _Scope.owned)) {
+          continue;
+        }
         if (peer.id.isEmpty ||
             peer.id == '...' ||
             peer.id == _localId ||
@@ -113,7 +153,8 @@ class _DirectoryState extends State<LumaPierDirectory> {
         records[peer.id] = peer;
       }
     }
-    if (!widget.favoritesOnly &&
+    if (!_scoped &&
+        !widget.favoritesOnly &&
         _localId.isNotEmpty &&
         widget.sources.containsKey(PeerTabIndex.recent)) {
       final local = Peer.fromJson({
@@ -206,7 +247,7 @@ class _DirectoryState extends State<LumaPierDirectory> {
   Widget _header(bool narrow) {
     final label = _adding
         ? 'Choose a recent device'
-        : widget.favoritesOnly
+        : _favorites
             ? 'Favorite devices'
             : 'All devices';
     return Row(children: [
@@ -217,7 +258,7 @@ class _DirectoryState extends State<LumaPierDirectory> {
               style: TextStyle(
                   fontSize: narrow ? 20 : 24, fontWeight: FontWeight.bold))),
       if (!_adding) ...[
-        if (_canAdd && widget.favoritesOnly)
+        if (_canAdd && _favorites)
           if (narrow)
             _button(Icons.star_outline, 'Add favorite device',
                 () => setState(() => _reset(adding: true)))
@@ -228,6 +269,8 @@ class _DirectoryState extends State<LumaPierDirectory> {
               child: Text(translate('Add favorite device'),
                   maxLines: 1, overflow: TextOverflow.ellipsis),
             )),
+        if (_accountList && widget.onRefresh != null)
+          _button(Icons.refresh_rounded, 'Refresh device', widget.onRefresh!),
         _button(
             _searching ? Icons.close : Icons.search,
             _searching ? 'Close' : 'Search',
@@ -240,6 +283,25 @@ class _DirectoryState extends State<LumaPierDirectory> {
       ],
     ]);
   }
+
+  Widget _filters() => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(children: [
+          for (final entry in _choices.entries)
+            Padding(
+              padding: const EdgeInsetsDirectional.only(end: 8),
+              child: ChoiceChip(
+                label: Text(translate(entry.value)),
+                showCheckmark: false,
+                selected: _scope == entry.key,
+                onSelected: (_) => setState(() {
+                  _scope = entry.key;
+                  _closed.clear();
+                }),
+              ),
+            ),
+        ]),
+      );
 
   Widget _card(Widget child) {
     final theme = Theme.of(context);
@@ -341,6 +403,18 @@ class _DirectoryState extends State<LumaPierDirectory> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 56),
             child: Row(children: [
+              if (_accountList)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 7),
+                  child: Tooltip(
+                    message: translate(peer.online ? 'Online' : 'Offline'),
+                    child: Icon(Icons.circle,
+                        size: 8,
+                        color: peer.online
+                            ? const Color(0xff12b77b)
+                            : Colors.grey),
+                  ),
+                ),
               Container(
                 width: compact ? 26 : 32,
                 height: compact ? 26 : 32,
@@ -382,9 +456,18 @@ class _DirectoryState extends State<LumaPierDirectory> {
                           )),
                         ],
                       ]))),
+              if (_accountList &&
+                  _scope == _Scope.owned &&
+                  widget.accountFavoriteIds.contains(peer.id))
+                Tooltip(
+                  message:
+                      "${translate('Account')} · ${translate('Favorite devices')}",
+                  child: const Icon(Icons.star_rounded,
+                      color: Color(0xffd99518), size: 20),
+                ),
               if (_adding)
                 _button(Icons.star_outline, 'Add to Favorites', select)
-              else if (widget.favoritesOnly) ...[
+              else if (_favorites) ...[
                 if (compact)
                   _button(Icons.desktop_windows, 'Connect', connect)
                 else
@@ -433,7 +516,7 @@ class _DirectoryState extends State<LumaPierDirectory> {
           'Computers': [],
           'Mobile devices': []
         };
-        if (!widget.favoritesOnly) {
+        if (!_favorites) {
           for (final p in devices) {
             final mobile = const {'android', 'ios', 'ipad os'}
                 .contains(p.platform.toLowerCase());
@@ -444,7 +527,7 @@ class _DirectoryState extends State<LumaPierDirectory> {
             child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 940),
           child: CustomScrollView(
-            key: ValueKey((widget.favoritesOnly, _adding)),
+            key: ValueKey((_scope, _favorites, _adding)),
             primary: false,
             slivers: [
               SliverPadding(
@@ -454,6 +537,15 @@ class _DirectoryState extends State<LumaPierDirectory> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                       _header(narrow),
+                      if (_scoped && !_adding) _filters(),
+                      if (_accountList && widget.loading)
+                        const LinearProgressIndicator(minHeight: 2),
+                      if (_accountList && widget.error.isNotEmpty)
+                        TextButton.icon(
+                          onPressed: widget.onRefresh,
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: Text(widget.error),
+                        ),
                       if (_searching) ...[
                         const SizedBox(height: 12),
                         TextField(
@@ -467,7 +559,13 @@ class _DirectoryState extends State<LumaPierDirectory> {
                               border: const OutlineInputBorder()),
                         ),
                       ],
-                      if (_hint && !widget.favoritesOnly && !_searching) ...[
+                      if (_hint &&
+                          !_favorites &&
+                          !_searching &&
+                          (!_scoped ||
+                              _scope == _Scope.owned && devices.isEmpty) &&
+                          !widget.loading &&
+                          widget.error.isEmpty) ...[
                         const SizedBox(height: 18),
                         if (compact)
                           OutlinedButton(
@@ -477,19 +575,20 @@ class _DirectoryState extends State<LumaPierDirectory> {
                         else
                           _tip(),
                       ],
-                      if (devices.isEmpty)
+                      if (devices.isEmpty &&
+                          !(_accountList &&
+                              (widget.loading || widget.error.isNotEmpty)))
                         Padding(
                           padding: const EdgeInsets.all(20),
                           child: Text(
-                              translate(
-                                  _filter.text.isEmpty && widget.favoritesOnly
-                                      ? _instructions
-                                      : 'No matching devices'),
+                              translate(_filter.text.isEmpty && _favorites
+                                  ? _instructions
+                                  : 'No matching devices'),
                               textAlign: TextAlign.center),
                         ),
                     ])),
               ),
-              if (widget.favoritesOnly)
+              if (_favorites)
                 SliverPadding(
                     padding: EdgeInsets.symmetric(horizontal: inset),
                     sliver: SliverList.builder(

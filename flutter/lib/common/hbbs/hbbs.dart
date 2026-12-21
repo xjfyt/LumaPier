@@ -24,6 +24,7 @@ enum UserStatus { kDisabled, kNormal, kUnverified }
 // to-do: The UserPayload does not contain all the fields of the user.
 // Is all the fields of the user needed?
 class UserPayload {
+  final String guid;
   String name = '';
   String displayName = '';
   String avatar = '';
@@ -34,7 +35,8 @@ class UserPayload {
   bool isAdmin = false;
 
   UserPayload.fromJson(Map<String, dynamic> json)
-      : name = json['name'] ?? '',
+      : guid = json['guid'] is String ? json['guid'] : '',
+        name = json['name'] ?? '',
         displayName = json['display_name'] ?? '',
         avatar = json['avatar'] ?? '',
         email = json['email'] ?? '',
@@ -50,6 +52,7 @@ class UserPayload {
   Map<String, dynamic> toJson() {
     final Map<String, dynamic> map = {
       'name': name,
+      if (guid.isNotEmpty) 'guid': guid,
       'display_name': displayName,
       'avatar': avatar,
       'status': status == UserStatus.kDisabled
@@ -118,7 +121,12 @@ class PeerPayload {
       case 'linux':
         return kPeerPlatformLinux;
       case 'macos':
+      case 'mac os':
         return kPeerPlatformMacOS;
+      case 'ios':
+      case 'ipados':
+      case 'ipad os':
+        return 'iOS';
       case 'android':
         return kPeerPlatformAndroid;
       default:

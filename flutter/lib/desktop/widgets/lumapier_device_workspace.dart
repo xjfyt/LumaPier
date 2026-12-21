@@ -6,7 +6,6 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/peer_tab_page.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
-import 'package:flutter_hbb/models/ab_model.dart' show ForcePullAb;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -67,12 +66,13 @@ class _DeviceWorkspaceState extends State<LumaPierDeviceWorkspace>
     _tabs,
     gFFI.recentPeersModel,
     gFFI.favoritePeersModel,
-    gFFI.abModel.peersModel,
     gFFI.groupModel.peersModel,
   ]);
   bool _showLibrary = false;
   HomeSection? _section;
   String? _selectedId;
+  PeerTabIndex? _selectedTab;
+  String? _lastAccount;
   Timer? _refresh;
   List<String> _ids = const [];
   bool _active = true;
@@ -145,16 +145,13 @@ class _DeviceWorkspaceState extends State<LumaPierDeviceWorkspace>
     if (tabs.contains(PeerTabIndex.recent.index)) bind.mainLoadRecentPeers();
     if (tabs.contains(PeerTabIndex.fav.index)) bind.mainLoadFavPeers();
     if (gFFI.userModel.isLogin) {
-      if (tabs.contains(PeerTabIndex.ab.index)) {
-        gFFI.abModel.pullAb(force: ForcePullAb.current, quiet: true);
-      }
-      if (tabs.contains(PeerTabIndex.group.index)) gFFI.groupModel.pull();
+      if (tabs.contains(PeerTabIndex.group.index)) gFFI.groupModel.refresh();
     }
     _queries = 0;
     _scheduleRefresh(immediate: true);
   }
 
-  void _navigate(HomeSection section, [String? id]) {
+  void _navigate(HomeSection section, [String? id, PeerTabIndex? tab]) {
     FocusScope.of(context).unfocus();
     MainWindowPanelScope.dismiss(context);
     if (_tabs.multiSelectionMode) _tabs.setMultiSelectionMode(false);
@@ -162,6 +159,7 @@ class _DeviceWorkspaceState extends State<LumaPierDeviceWorkspace>
       _section = section;
       _showLibrary = false;
       _selectedId = id;
+      _selectedTab = tab;
     });
   }
 
@@ -227,7 +225,23 @@ class _DeviceWorkspaceState extends State<LumaPierDeviceWorkspace>
     return LumaPierDirectory(
       sources: sources,
       favoritesOnly: section == HomeSection.favorites,
-      onSelect: (peer) => _navigate(HomeSection.device, peer.id),
+      ownedIds: sources.containsKey(PeerTabIndex.group)
+          ? gFFI.groupModel.ownedIds.toSet()
+          : null,
+      accountFavoriteIds: gFFI.groupModel.accountFavoriteIds.toSet(),
+      loading: gFFI.groupModel.groupLoading.value,
+      error: gFFI.userModel.networkError.isNotEmpty
+          ? translate('pull_group_failed_tip')
+          : gFFI.groupModel.groupLoadError.value,
+      onRefresh: _refreshDevices,
+      onSelect: (peer) {
+        for (final entry in sources.entries) {
+          if (entry.value.any((p) => identical(p, peer))) {
+            _navigate(HomeSection.device, peer.id, entry.key);
+            return;
+          }
+        }
+      },
       onOpenLibrary: () => _openLibrary(section),
     );
   }
@@ -278,6 +292,14 @@ class _DeviceWorkspaceState extends State<LumaPierDeviceWorkspace>
       animation: _models,
       builder: (context, _) => Obx(() {
         final loggedIn = gFFI.userModel.isLogin;
+        final account = gFFI.userModel.userName.value;
+        if (_lastAccount != account) {
+          _lastAccount = account;
+          _selectedId = null;
+          _selectedTab = null;
+          _showLibrary = false;
+          _section = null;
+        }
         final tabs = _allowedTabs;
         final favorites = tabs.contains(PeerTabIndex.fav.index);
         final showAll = tabs.any((i) => i != PeerTabIndex.fav.index) ||
@@ -288,10 +310,14 @@ class _DeviceWorkspaceState extends State<LumaPierDeviceWorkspace>
           if (favorites) PeerTabIndex.fav: gFFI.favoritePeersModel.peers,
           if (loggedIn && tabs.contains(PeerTabIndex.group.index))
             PeerTabIndex.group: gFFI.groupModel.peers,
-          if (loggedIn && tabs.contains(PeerTabIndex.ab.index))
-            PeerTabIndex.ab: gFFI.abModel.currentAbPeers,
         };
-        final devices = homeDevices(sources, selectedId: _selectedId);
+        final scoped = sources.containsKey(PeerTabIndex.group);
+        final primary = scoped ? PeerTabIndex.group : PeerTabIndex.recent;
+        final devices = homeDevices({
+          primary: scoped
+              ? gFFI.groupModel.ownedPeers.toList()
+              : sources[primary] ?? const <Peer>[],
+        }, selectedId: _selectedId);
         final ids = devices.map((d) => d.peer.id).toList(growable: false);
         if (!listEquals(ids, _ids)) {
           _ids = ids;
@@ -299,14 +325,19 @@ class _DeviceWorkspaceState extends State<LumaPierDeviceWorkspace>
           _scheduleRefresh(immediate: true);
         }
 
-        final current = _section == null
+        final selectedTab = _selectedTab ?? primary;
+        final selected =
+            sources[selectedTab]?.firstWhereOrNull((p) => p.id == _selectedId);
+        final HomeDevice? current = _section == null
             ? (devices.isEmpty ? null : devices.first)
-            : devices.firstWhereOrNull((d) => d.peer.id == _selectedId);
+            : selected == null
+                ? null
+                : (peer: selected, tab: selectedTab);
         var section = _section ?? HomeSection.device;
         if (section == HomeSection.device && current == null ||
             section == HomeSection.all && !showAll ||
             section == HomeSection.favorites && !favorites) {
-          section = HomeSection.assist;
+          section = scoped && showAll ? HomeSection.all : HomeSection.assist;
         }
         final pages =
             _pages(context, panel, section, current, sources, tabs.isEmpty);
@@ -320,6 +351,7 @@ class _DeviceWorkspaceState extends State<LumaPierDeviceWorkspace>
               SizedBox(
                 width: width,
                 child: DeviceSidebar(
+                  heading: scoped ? 'My devices' : 'Recent sessions',
                   translate: translate,
                   devices: [
                     for (final device in devices)

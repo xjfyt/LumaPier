@@ -11,6 +11,7 @@ typedef SidebarDevice = ({
 });
 
 class DeviceSidebar extends StatefulWidget {
+  final String heading;
   final List<SidebarDevice> devices;
   final String Function(String) translate;
   final String? selectedId;
@@ -23,6 +24,7 @@ class DeviceSidebar extends StatefulWidget {
 
   const DeviceSidebar({
     super.key,
+    this.heading = 'My devices',
     required this.devices,
     required this.translate,
     required this.selectedId,
@@ -202,7 +204,7 @@ class _DeviceSidebarState extends State<DeviceSidebar> {
             child: Column(children: [
               widget.notices,
               if (widget.showAll || widget.devices.isNotEmpty) ...[
-                tile(widget.translate('My devices'), Icons.devices_outlined,
+                tile(widget.translate(widget.heading), Icons.devices_outlined,
                     () => setState(() => _devicesOpen = !_devicesOpen),
                     topLevel: true, expanded: _devicesOpen),
                 group(_devicesOpen, [
