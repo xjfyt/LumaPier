@@ -32,7 +32,7 @@ pub(super) fn device_badge(text: &'static str, online: bool) -> Div {
         .child(text)
 }
 
-pub(super) fn hero_button(id: &'static str, label: &'static str, cx: &App) -> Button {
+fn hero_button(id: &'static str, label: &'static str, cx: &App) -> Button {
     banner_action(id, label, Glyph::ArrowRight, cx)
 }
 
@@ -238,7 +238,7 @@ impl DetailState {
 }
 
 impl Desktop {
-    pub(super) fn device_hero(&self, offline: bool, enter: Button, bar: Div) -> Div {
+    pub(super) fn device_hero(&self, offline: bool, content: impl IntoElement, bar: Div) -> Div {
         let banner = div()
             .relative()
             .w_full()
@@ -268,7 +268,7 @@ impl Desktop {
                     .items_end()
                     .justify_center()
                     .pb(px(28.))
-                    .child(enter),
+                    .child(content),
             );
         v_flex().flex_none().child(banner).child(bar)
     }
@@ -409,12 +409,14 @@ impl Desktop {
                 );
         }
         let (text, _) = status(d);
-        let mut actions = v_flex().gap_1().min_w(px(135.)).child(
-            hint(format!("{}  ·  ID {}", d.platform, d.id))
-                .max_w(px(235.))
-                .truncate()
-                .p_2(),
-        );
+        let mut actions = v_flex()
+            .w(px(192.))
+            .child(
+                hint(format!("{}  ·  ID {}", d.platform, d.id))
+                    .truncate()
+                    .p_2(),
+            )
+            .child(chrome::divider());
         for tool in [
             Tool::Rename,
             Tool::Copy,
@@ -423,16 +425,26 @@ impl Desktop {
             Tool::Settings,
         ] {
             if tool != Tool::Rename || d.favorite.is_some() {
-                actions = actions.child(self.tool_button(d, tool, "more", cx).justify_start());
+                let (id, label, icon) = tool.info(self.directory.star(d));
+                if tool == Tool::Settings {
+                    actions = actions.child(chrome::divider());
+                }
+                actions = actions.child(
+                    chrome::action(id, label, icon)
+                        .disabled(!self.tool_enabled(tool, d))
+                        .on_click(cx.listener(move |v, _, w, cx| v.perform_tool(tool, w, cx))),
+                );
             }
         }
         let menu = Popover::new("detail-more")
             .anchor(Anchor::TopRight)
+            .p(px(4.))
+            .offset(px(6.))
+            .rounded(px(8.))
             .trigger(
                 Button::new("device-menu")
                     .ghost()
                     .icon(Glyph::EllipsisVertical)
-                    .tooltip("设备菜单")
                     .accessibility_label("设备菜单"),
             )
             .open(self.details.menu)

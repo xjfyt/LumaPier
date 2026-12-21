@@ -1,15 +1,20 @@
 use super::*;
-use crate::detail::{device_badge, device_toolbar, hero_button};
-use crate::ui::{BLUE, LINE, device_name, glyph, hint, panel, platform_icon, status, title};
+use crate::detail::{device_badge, device_toolbar};
+use crate::ui::{
+    BLUE, LINE, device_name, glyph, hint, panel, platform_badge, platform_icon, status, title,
+};
 use component::{
     Disableable, IconName as Glyph,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     h_flex,
     input::Input,
     popover::Popover,
     v_flex,
 };
 use gpui_kit::prelude::*;
+use gpui_kit_assets::IconName as Extra;
+
+const LOCAL_TARGET: &str = "这是本机的设备 ID，请选择其他设备";
 
 pub(super) struct Confirmation {
     pub origin: Page,
@@ -59,6 +64,11 @@ fn property(label: &'static str, value: impl Into<SharedString>) -> Div {
 impl Desktop {
     pub(super) fn select_device(&mut self, id: String, cx: &mut Context<Self>) {
         self.details.reset();
+        if self.is_local_id(&id, cx) {
+            self.directory.selected = None;
+            self.go(Page::Local, cx);
+            return;
+        }
         self.directory.selected = Some(id);
         self.go(Page::Device, cx);
     }
@@ -121,20 +131,21 @@ impl Desktop {
         };
         let menu = Popover::new("local-more")
             .anchor(Anchor::TopRight)
+            .p(px(4.))
+            .offset(px(6.))
+            .rounded(px(8.))
             .trigger(
                 Button::new("local-menu")
                     .ghost()
                     .icon(Glyph::EllipsisVertical)
-                    .accessibility_label("本机菜单")
-                    .tooltip("本机菜单"),
+                    .accessibility_label("本机菜单"),
             )
             .child(
                 v_flex()
-                    .gap_2()
-                    .p_1()
-                    .w(px(190.))
+                    .w(px(192.))
                     .child(
                         h_flex()
+                            .p_2()
                             .gap_2()
                             .child(platform_icon(account::local_platform(), false))
                             .child(
@@ -145,14 +156,22 @@ impl Desktop {
                                     .child(hint(format!("{} · 主控端", account::local_platform()))),
                             ),
                     )
+                    .child(chrome::divider())
                     .child(
-                        div().border_t_1().border_color(rgb(LINE)).pt_2().child(
-                            Button::new("local-signout")
-                                .ghost()
-                                .w_full()
-                                .label("退出登录")
-                                .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
-                        ),
+                        chrome::action(
+                            "local-displays",
+                            "无线副屏",
+                            component::Icon::default().data(chrome::TWO_SCREENS),
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| v.go(Page::Displays, cx))),
+                    )
+                    .child(
+                        chrome::action(
+                            "local-signout",
+                            "退出登录",
+                            chrome::extra_icon(Extra::LogOut),
+                        )
+                        .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
                     ),
             );
         let title_row = h_flex()
@@ -169,28 +188,73 @@ impl Desktop {
                     .child(self.local_name.clone()),
             )
             .child(menu);
-        let enter = hero_button("local-assist", "发起远程协助", cx)
-            .tooltip("输入对方的设备 ID")
-            .on_click(cx.listener(|v, _, _, cx| v.go(Page::Assist, cx)));
+        let os = account::local_platform();
+        let (status, copy_label) = match &self.local_peer {
+            Some(device) => (format!("{os}  ·  本机 ID  {}", device.id), "复制 ID"),
+            None => (format!("{os}  ·  当前登录"), "复制名称"),
+        };
+        let identity = h_flex()
+            .w_full()
+            .px_6()
+            .gap_3()
+            .text_color(white())
+            .child(platform_badge(os, false, 36.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(session.username.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(0xe9f3ff))
+                            .truncate()
+                            .child(status),
+                    ),
+            )
+            .child(
+                Button::new("local-sessions")
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(rgba(0x08142084).into())
+                            .foreground(white())
+                            .hover(rgba(0x081420bd).into())
+                            .active(rgba(0x081420e0).into()),
+                    )
+                    .h(px(36.))
+                    .icon(Glyph::CircleUser)
+                    .label("登录设备")
+                    .disabled(self.busy())
+                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
+            );
         let toolbar = device_toolbar([
             Button::new("local-devices")
                 .ghost()
                 .icon(Glyph::LayoutDashboard)
                 .label("全部设备")
                 .on_click(cx.listener(|v, _, w, cx| v.show_all_devices(w, cx))),
-            Button::new("local-sessions")
+            Button::new("local-recent")
                 .ghost()
-                .icon(Glyph::CircleUser)
-                .label("登录设备")
-                .disabled(self.busy())
-                .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
-            Button::new("copy-name")
+                .icon(chrome::extra_icon(Extra::Clock))
+                .label("最近打开")
+                .on_click(cx.listener(|v, _, _, cx| v.go(Page::Recent, cx))),
+            Button::new("copy-local")
                 .ghost()
                 .icon(Glyph::Copy)
-                .label("复制名称")
+                .label(copy_label)
                 .on_click(cx.listener(|v, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(v.local_name.clone()));
-                    v.notice = "设备名称已复制".into();
+                    let (value, message) = match &v.local_peer {
+                        Some(device) => (&device.id, "本机 ID 已复制"),
+                        None => (&v.local_name, "设备名称已复制"),
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                    v.notice = message.into();
                     cx.notify();
                 })),
             Button::new("local-settings")
@@ -201,7 +265,7 @@ impl Desktop {
         ]);
         v_flex()
             .child(title_row.mb(px(20.)))
-            .child(self.device_hero(false, enter, toolbar))
+            .child(self.device_hero(false, identity, toolbar))
             .child(self.favorite_launchers(cx).mt_4())
     }
 
@@ -218,7 +282,9 @@ impl Desktop {
             .border_dashed()
             .border_color(rgb(LINE))
             .rounded(px(5.));
-        let mut stars = pinned(&self.directory, self.settings.show_offline).peekable();
+        let mut stars = pinned(&self.directory, self.settings.show_offline)
+            .filter(|d| !self.is_local_id(&d.id, cx))
+            .peekable();
         let empty = stars.peek().is_none();
         if empty {
             body = body.justify_center();
@@ -241,7 +307,8 @@ impl Desktop {
                 Button::new(("open-shortcut", i))
                     .ghost()
                     .h(px(100.))
-                    .w(px(100.))
+                    .w(px(86.))
+                    .px_0()
                     .accessibility_label(label.clone())
                     .tooltip(label)
                     .child(
@@ -291,7 +358,8 @@ impl Desktop {
         }
         let add = Button::new("add-device")
             .ghost()
-            .w(px(100.))
+            .w(px(86.))
+            .px_0()
             .h(px(100.))
             .accessibility_label("添加设备")
             .child(
@@ -535,6 +603,11 @@ impl Desktop {
             },
             _ => return,
         };
+        if self.is_local_id(&id, cx) {
+            self.notice = LOCAL_TARGET.into();
+            cx.notify();
+            return;
+        }
         self.confirmation = Some(Confirmation {
             origin: self.page,
             id,
@@ -557,6 +630,11 @@ impl Desktop {
             return;
         };
         self.go(intent.origin, cx);
+        if self.is_local_id(&intent.id, cx) {
+            self.notice = LOCAL_TARGET.into();
+            cx.notify();
+            return;
+        }
         if !intent.valid(&self.directory) {
             self.notice = "设备状态已改变，请重新选择".into();
             return;
@@ -662,6 +740,58 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::{Confirmation, Directory, Page, Target, account::fixture};
+
+    #[test]
+    fn local_selection_and_both_launch_steps_block_only_the_marked_id() {
+        use super::{Desktop, LOCAL_TARGET, account};
+        use gpui_kit::{AppContext, HeadlessAppContext, px, size};
+        use std::sync::Arc;
+
+        let mut cx = HeadlessAppContext::with_asset_source(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_kit_assets::Assets),
+        );
+        cx.allow_parking();
+        cx.update(gpui_kit::init);
+        let window = cx
+            .open_window(size(px(820.), px(600.)), |w, cx| {
+                cx.new(|cx| Desktop::new(w, cx))
+            })
+            .unwrap();
+        window
+            .update(&mut cx, |v, w, cx| {
+                v.session = Some(account::fixture_session());
+                v.settings.confirm_launch = true;
+                let here = fixture("100100", "同名电脑", "Windows", Some(true));
+                let mut other = fixture("200200", "同名电脑", "Windows", Some(true));
+                other.row_id = Some(2);
+                v.local_peer = Some(here.clone());
+                v.directory.replace(vec![other.clone()]);
+                v.select_device(here.id.clone(), cx);
+                assert!(v.page == Page::Local && v.directory.selected.is_none());
+                v.go(Page::Assist, cx);
+                v.remote
+                    .update(cx, |input, cx| input.set_value(" 100100 ", w, cx));
+                for mode in [Target::Web, Target::Watch] {
+                    v.notice.clear();
+                    v.launch(mode, cx);
+                    assert!(v.page == Page::Assist && v.confirmation.is_none());
+                    assert_eq!(v.notice, LOCAL_TARGET);
+                }
+                v.select_device(other.id.clone(), cx);
+                assert!(v.page == Page::Device);
+                v.launch(Target::Web, cx);
+                assert!(v.page == Page::Confirm && v.confirmation.is_some());
+                // Marking the target after confirmation was shown must also stop launch.
+                // Occupy the request gate so even a regression cannot start a browser.
+                v.local_peer = Some(other);
+                assert!(v.requests.start("测试占用").is_some());
+                v.finish_launch(false, cx);
+                assert_eq!(v.notice, LOCAL_TARGET);
+                assert!(v.confirmation.is_none());
+            })
+            .unwrap();
+    }
 
     #[test]
     fn shortcuts_follow_current_favorites_and_visibility_without_caching_devices() {

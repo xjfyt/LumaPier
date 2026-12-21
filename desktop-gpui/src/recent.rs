@@ -71,7 +71,7 @@ impl Entry {
     }
 }
 
-fn scope(session: &Session) -> String {
+pub(super) fn scope(session: &Session) -> String {
     // site is the normalized HTTPS origin, never an arbitrary URL or a user name.
     let hash = Sha256::new()
         .chain_update(session.site.as_bytes())

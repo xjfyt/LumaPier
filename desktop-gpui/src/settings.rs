@@ -109,7 +109,7 @@ pub(super) fn config_dir() -> Option<PathBuf> {
     Some(base.join("LumaPier").join("desktop"))
 }
 
-fn read_config(path: &Path) -> io::Result<Value> {
+pub(super) fn read_config(path: &Path) -> io::Result<Value> {
     const MAX_SIZE: usize = 16 * 1024;
     let mut buf = Vec::new();
     fs::File::open(path)?
@@ -125,7 +125,7 @@ fn read_config(path: &Path) -> io::Result<Value> {
     Ok(data)
 }
 
-fn write_config(path: &Path, data: &Value) -> io::Result<()> {
+pub(super) fn write_config(path: &Path, data: &Value) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -281,7 +281,7 @@ fn caption(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn item(
+pub(super) fn item(
     icon: Glyph,
     title: &'static str,
     note: impl Into<SharedString>,
@@ -500,6 +500,7 @@ impl Desktop {
             ));
         }
         if let Some(session) = &self.session {
+            page = page.child(self.local_peer_setting(cx));
             page = page.child(item(
                 Glyph::Network,
                 "登录设备管理",

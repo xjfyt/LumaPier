@@ -1,9 +1,9 @@
 //! One draggable title bar. Only activity from the current account lives here.
 use super::{Desktop, Device, Page};
-use crate::ui::{BLUE, INK, LINE, RAIL, glyph, hint};
+use crate::ui::{BLUE, INK, LINE, RAIL, hint};
 use gpui_kit::{
     component::{
-        Disableable, IconName as Glyph, TitleBar,
+        Disableable, Icon, TitleBar,
         button::{Button, ButtonVariants},
         h_flex,
         popover::Popover,
@@ -12,6 +12,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
+use gpui_kit_assets::IconName as Glyph;
 use std::collections::{HashMap, VecDeque};
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
@@ -84,24 +85,59 @@ impl Chrome {
     }
 }
 
-fn action(id: &'static str, label: &'static str, icon: Glyph) -> Button {
+pub(super) const HELP_URL: &str = "https://github.com/xjfyt/LumaPier/issues";
+pub(super) const RELEASES_URL: &str = "https://github.com/xjfyt/LumaPier/releases";
+
+// The component bundle only ships a subset of the Lucide catalog.
+gpui_kit_assets::icon_assets!(
+    MenuAssets,
+    [
+        Clock,
+        LogOut,
+        Monitor,
+        CircleUserRound,
+        LockKeyhole,
+        UserRound,
+        MessageCircleQuestionMark,
+        CirclePlus,
+        CircleArrowUp
+    ]
+);
+
+pub(super) fn extra_icon(glyph: Glyph) -> Icon {
+    match MenuAssets.load(&glyph.path()) {
+        Ok(Some(data)) => Icon::default().data(&data),
+        _ => Icon::new(glyph),
+    }
+}
+
+// GPUI Kit centers its inner label independently of the outer button. The
+// full-width row owns both columns, even when labels have different lengths.
+pub(super) fn action(id: &'static str, label: &'static str, icon: impl Into<Icon>) -> Button {
     Button::new(id)
         .ghost()
-        .icon(icon)
-        .label(label)
-        .justify_start()
         .w_full()
-}
-
-fn tool(id: &'static str, label: &'static str) -> Button {
-    Button::new(id)
-        .ghost()
-        .size(px(36.))
-        .tooltip(label)
+        .h(px(32.))
+        .px(px(10.))
+        .rounded(px(5.))
         .accessibility_label(label)
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(12.))
+                .text_size(px(14.))
+                .child(icon.into().size(px(16.)))
+                .child(div().flex_1().truncate().child(label)),
+        )
 }
 
-const TWO_SCREENS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+pub(super) fn divider() -> Div {
+    div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(rgb(LINE))
+}
+
+pub(super) const TWO_SCREENS: &[u8] =
+    br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 <g fill="none" stroke="black" stroke-linejoin="round" stroke-width="1.55">
 <rect x="2" y="8" width="15" height="12" rx="2.5"/>
 <path d="M6 8V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-3m-5-6h2v2"/>
@@ -109,32 +145,53 @@ const TWO_SCREENS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="
 </svg>"#;
 
 impl Desktop {
+    fn title_tool(&self, id: &'static str, label: &'static str) -> Button {
+        Button::new(id)
+            .ghost()
+            .size(px(36.))
+            .rounded(px(5.))
+            .accessibility_label(label)
+            // Avoid overlapping the expanded menu with a delayed tooltip.
+            .when(self.chrome.open.is_none(), |button| button.tooltip(label))
+    }
+
+    fn external_action(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        icon: Glyph,
+        url: &'static str,
+        cx: &Context<Self>,
+    ) -> Button {
+        action(id, label, extra_icon(icon)).on_click(cx.listener(move |v, _, _, cx| {
+            v.chrome.dismiss();
+            cx.notify();
+            cx.open_url(url);
+        }))
+    }
+
     fn tools_menu(&self, menu: Menu, cx: &Context<Self>) -> Popover {
-        let mut items = v_flex()
-            .gap_1()
-            .min_w(px(172.))
-            .text_size(px(14.))
-            .text_color(rgb(INK));
+        let mut items = v_flex().w(px(192.)).text_size(px(14.)).text_color(rgb(INK));
         let trigger = match menu {
             Menu::Changes => {
-                items = items.w(px(280.)).gap_2().child(
+                items = items.w(px(280.)).child(
                     div()
-                        .px_2()
-                        .py_1()
+                        .px(px(10.))
+                        .py_2()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("设备动态"),
                 );
                 if self.chrome.changes.is_empty() {
-                    items = items.child(hint("本次登录后暂无设备变动").px_2().py_3());
+                    items = items.child(hint("本次登录后暂无设备变动").px(px(10.)).pb_2());
                 } else {
                     items = items.children(
                         self.chrome
                             .changes
                             .iter()
-                            .map(|text| hint(text.clone()).px_2()),
+                            .map(|text| hint(text.clone()).px(px(10.)).py_1()),
                     );
                 }
-                items = items.child(
+                items = items.child(divider()).child(
                     action("sync-directory", "刷新设备", Glyph::RefreshCw)
                         .disabled(self.busy())
                         .on_click(cx.listener(|v, _, _, cx| {
@@ -145,10 +202,10 @@ impl Desktop {
                             v.refresh(cx);
                         })),
                 );
-                tool("change-log", "设备动态").child(
+                self.title_tool("change-log", "设备动态").child(
                     div()
                         .relative()
-                        .child(glyph(Glyph::Bell, INK))
+                        .child(Icon::new(Glyph::Bell).size(px(17.)))
                         .when(self.chrome.unread, |s| {
                             s.child(
                                 div()
@@ -165,49 +222,72 @@ impl Desktop {
             Menu::User => {
                 if let Some(session) = &self.session {
                     items = items
-                        .max_w(px(242.))
                         .child(
                             div()
-                                .px_3()
+                                .px(px(10.))
                                 .py_2()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
                                 .child(session.username.clone()),
                         )
-                        .child(div().h(px(1.)).bg(rgb(LINE)))
+                        .child(divider())
                         .child(
-                            action("host", "本机设备", Glyph::LayoutDashboard)
+                            action("host", "本机设备", extra_icon(Glyph::Monitor))
                                 .on_click(cx.listener(|v, _, _, cx| v.go(Page::Local, cx))),
                         )
                         .child(
-                            action("sessions", "登录设备", Glyph::CircleUser)
+                            action("sessions", "登录设备", extra_icon(Glyph::CircleUserRound))
                                 .disabled(self.busy())
                                 .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
                         )
+                        .child(divider())
                         .child(
-                            action("logout", "退出登录", Glyph::ExternalLink)
+                            action("logout", "退出登录", extra_icon(Glyph::LogOut))
                                 .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
                         );
                 }
-                tool("user-menu", "我的账号").child(glyph(Glyph::User, INK))
+                self.title_tool("user-menu", "我的账号")
+                    .child(extra_icon(Glyph::UserRound).size(px(17.)))
             }
             Menu::More => {
                 if self.session.is_some() {
+                    items = items.child(
+                        action("lock", "安全锁定", extra_icon(Glyph::LockKeyhole))
+                            .on_click(cx.listener(|v, _, _, cx| v.lock(cx))),
+                    );
+                }
+                items = items.child(self.external_action(
+                    "help",
+                    "帮助与反馈",
+                    Glyph::MessageCircleQuestionMark,
+                    HELP_URL,
+                    cx,
+                ));
+                if self.session.is_some() {
                     items = items
                         .child(
-                            action("guide", "添加设备", Glyph::Plus)
+                            action("guide", "如何添加设备", extra_icon(Glyph::CirclePlus))
                                 .on_click(cx.listener(|v, _, w, cx| v.add_device_guide(w, cx))),
                         )
                         .child(
-                            action("refresh", "刷新", Glyph::RefreshCw)
-                                .disabled(self.busy())
-                                .on_click(cx.listener(|v, _, _, cx| {
-                                    v.chrome.dismiss();
-                                    v.refresh(cx);
-                                })),
+                            action(
+                                "refresh",
+                                if self.page == Page::Sessions {
+                                    "刷新登录设备"
+                                } else {
+                                    "刷新设备"
+                                },
+                                Glyph::RefreshCw,
+                            )
+                            .disabled(self.busy())
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.chrome.dismiss();
+                                v.refresh(cx);
+                            })),
                         );
                 }
                 items = items
+                    .child(divider())
                     .child(
                         action("preferences", "设置", Glyph::Settings)
                             .on_click(cx.listener(|v, _, _, cx| v.go(Page::Settings, cx))),
@@ -215,8 +295,31 @@ impl Desktop {
                     .child(
                         action("network", "网络设置", Glyph::Globe)
                             .on_click(cx.listener(|v, _, _, cx| v.open_network(cx))),
-                    );
-                tool("main-menu", "菜单").child(glyph(Glyph::Menu, INK))
+                    )
+                    .child(divider())
+                    .child(
+                        self.external_action(
+                            "about",
+                            "关于",
+                            Glyph::Info,
+                            "https://github.com/xjfyt/LumaPier",
+                            cx,
+                        )
+                        .child(
+                            hint(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .flex_none()
+                                .text_size(px(12.)),
+                        ),
+                    )
+                    .child(self.external_action(
+                        "releases",
+                        "检查更新",
+                        Glyph::CircleArrowUp,
+                        RELEASES_URL,
+                        cx,
+                    ));
+                self.title_tool("main-menu", "菜单")
+                    .child(Icon::new(Glyph::Menu).size(px(18.)))
             }
         };
         let id = match menu {
@@ -226,6 +329,9 @@ impl Desktop {
         };
         Popover::new(id)
             .anchor(Anchor::TopRight)
+            .p(px(4.))
+            .offset(px(6.))
+            .rounded(px(8.))
             .trigger(trigger)
             .open(self.chrome.open == Some(menu))
             .on_open_change(cx.listener(move |v, open: &bool, _, cx| {
@@ -234,7 +340,6 @@ impl Desktop {
             }))
             .child(items)
     }
-
     pub(super) fn title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let controls = h_flex()
             .id("title-tools")
@@ -252,7 +357,7 @@ impl Desktop {
                 )
             })
             .child(
-                tool("displays", "无线副屏")
+                self.title_tool("displays", "无线副屏")
                     .child(svg().data(TWO_SCREENS).size(px(19.)).text_color(rgb(
                         if self.page == Page::Displays {
                             BLUE
@@ -412,6 +517,86 @@ mod click_tests {
         ] {
             click(&mut cx, h, 52., y);
             cx.update(|cx| assert!(app.read(cx).page == page, "row at {y}"));
+        }
+        click(&mut cx, h, 781., 24.);
+        cx.update(|cx| assert_eq!(app.read(cx).chrome.open, Some(Menu::More)));
+        // The icon and the far edge of a menu row have the same click target.
+        click(&mut cx, h, 620., 133.);
+        cx.update(|cx| {
+            assert!(app.read(cx).page == Page::Directory);
+            assert!(app.read(cx).chrome.open.is_none());
+        });
+        click(&mut cx, h, 740., 24.);
+        click(&mut cx, h, 745., 112.);
+        cx.update(|cx| {
+            assert!(app.read(cx).page == Page::Local);
+            assert!(app.read(cx).chrome.open.is_none());
+        });
+        click(&mut cx, h, 580., 314.);
+        cx.update(|cx| assert!(app.read(cx).page == Page::Local));
+        click(&mut cx, h, 505., 389.);
+        cx.update(|cx| assert!(app.read(cx).page == Page::Recent));
+    }
+
+    #[test]
+    #[ignore = "需要本机 GPU 和中文字体，不连接服务器"]
+    fn toolbar_screens() {
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_kit_assets::Assets),
+            || {
+                gpui_wgpu::WgpuHeadlessRenderer::new()
+                    .map(|r| Some(Box::new(r) as Box<dyn gpui_kit::PlatformHeadlessRenderer>))
+            },
+        );
+        cx.allow_parking();
+        cx.update(gpui_kit::init);
+        cx.update(crate::ui::apply_theme);
+        let h: AnyWindowHandle = cx
+            .open_window(size(px(920.), px(680.)), |w, cx| {
+                let app = cx.new(|cx| {
+                    let mut v = Desktop::new(w, cx);
+                    v.session = Some(account::fixture_session());
+                    v.local_name = "本机工作站".into();
+                    v.settings.reduce_motion = true;
+                    v.go(Page::Local, cx);
+                    v
+                });
+                cx.new(|cx| gpui_base::Root::new(app, w, cx))
+            })
+            .unwrap()
+            .into();
+        let out = std::env::temp_dir().join(format!("lumapier-tools-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&out).unwrap();
+        println!("工具栏预览 {}", out.display());
+        draw(&mut cx, h);
+        for (x, name) in [(781., "menu"), (740., "user"), (688., "activity")] {
+            click(&mut cx, h, x, 24.);
+            for _ in 0..6 {
+                cx.advance_clock(std::time::Duration::from_millis(100));
+                draw(&mut cx, h);
+            }
+            let shot = cx.capture_screenshot(h).unwrap();
+            let preview = image::imageops::thumbnail(&shot, 920, 680);
+            preview.save(out.join(format!("{name}.png"))).unwrap();
+            // Exercise the actual asset bundle and layout. Blank icons or centered
+            // button labels leave one of these two left-aligned columns empty.
+            let (icon_x, rows): (u32, &[u32]) = match name {
+                "menu" => (621, &[68, 100, 132, 164, 205, 237, 278, 310]),
+                "user" => (575, &[115, 147, 188]),
+                _ => (441, &[145]),
+            };
+            for &y in rows {
+                for x in [icon_x, icon_x + 27] {
+                    let ink = (x - 9..x + 9).any(|u| {
+                        (y - 10..y + 10).any(|v| {
+                            let pixel = preview.get_pixel(u, v);
+                            pixel[0] < 145 && pixel[1] < 145 && pixel[2] < 145
+                        })
+                    });
+                    assert!(ink, "{name} menu column at ({x}, {y}) is blank");
+                }
+            }
         }
     }
 }

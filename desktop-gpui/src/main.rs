@@ -7,6 +7,7 @@ mod detail;
 mod directory;
 mod displays;
 mod launch;
+mod local_peer;
 mod media;
 mod rail;
 mod recent;
@@ -199,6 +200,8 @@ struct Desktop {
     settings: settings::Settings,
     details: detail::DetailState,
     local_name: String,
+    local_peer: Option<Device>,
+    local_id_input: Entity<InputState>,
     devices_expanded: bool,
     assist_expanded: bool,
     focus: FocusHandle,
@@ -302,6 +305,7 @@ impl Desktop {
                     &this.password,
                     &this.code,
                     &this.remote,
+                    &this.local_id_input,
                     &this.search,
                     &this.username,
                 ] {
@@ -339,6 +343,8 @@ impl Desktop {
             focus,
             active: window.is_window_active(),
             local_name: account::local_name(),
+            local_peer: None,
+            local_id_input: cx.new(|cx| InputState::new(window, cx).placeholder("本机被控 ID")),
             devices_expanded: true,
             assist_expanded: true,
             incoming,
@@ -555,6 +561,7 @@ impl Desktop {
         self.requests.invalidate();
         self.waiting_browser = false;
         self.session = None;
+        self.local_peer = None;
         self.directory = Directory::default();
         self.recent = Default::default();
         #[cfg(windows)]
@@ -577,6 +584,22 @@ impl Desktop {
         self.notice.clear();
         cx.emit(ResetInputs);
         cx.notify();
+    }
+
+    fn lock(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.take();
+        self.clear_session(cx);
+        self.notice = "已安全锁定，请重新登录".into();
+        if let Some(session) = session {
+            // Clearing the local UI and closing the viewer must not wait on the network.
+            cx.background_executor()
+                .spawn(async move {
+                    if session.logout().is_err() {
+                        eprintln!("已锁定本机，未能确认服务端会话已注销");
+                    }
+                })
+                .detach();
+        }
     }
 
     fn logout(&mut self, cx: &mut Context<Self>) {
@@ -609,7 +632,12 @@ impl Desktop {
                 if let Some(link) = v.incoming.take()
                     && let Some(session) = v.session.as_ref()
                 {
-                    if let Some(d) = v
+                    if v.local_peer.as_ref().is_some_and(|d| {
+                        link.matches(&session.site, &session.guid, &d.id, d.row_id)
+                    }) {
+                        v.go(Page::Local, cx);
+                        v.notice = "已定位到本机，无需远程连接".into();
+                    } else if let Some(d) = v
                         .directory
                         .devices
                         .iter()
@@ -629,7 +657,8 @@ impl Desktop {
         );
     }
 
-    fn apply_directory(&mut self, devices: Vec<Device>, cx: &mut Context<Self>) {
+    fn apply_directory(&mut self, mut devices: Vec<Device>, cx: &mut Context<Self>) {
+        self.separate_local_peer(&mut devices);
         let previous = self.directory.selected().map(|d| (d.id.clone(), d.row_id));
         self.chrome.observe(&self.directory.devices, &devices);
         self.directory.replace(devices);
