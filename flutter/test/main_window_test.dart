@@ -122,4 +122,79 @@ void main() {
     await tester.pumpAndSettle();
     expect(count, 1);
   });
+
+  testWidgets('device navigation dismisses only the right settings panel',
+      (tester) async {
+    var settingsOpen = false;
+    var dismissals = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(builder: (context, setState) {
+          return MainWindowPanelScope(
+            panel: settingsOpen ? const Text('账户设置') : null,
+            onDismiss: () => setState(() {
+              dismissals++;
+              settingsOpen = false;
+            }),
+            child: Builder(builder: (context) {
+              final panel = MainWindowPanelScope.maybeOf(context);
+              return Row(children: [
+                TextButton(
+                  onPressed: () => MainWindowPanelScope.dismiss(context),
+                  child: const Text('我的设备'),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => settingsOpen = true),
+                  child: const Text('设置'),
+                ),
+                Expanded(
+                  child: MainWindowPages(
+                    selected: panel == null ? 0 : 1,
+                    pages: [const TextField(), if (panel != null) panel],
+                  ),
+                ),
+              ]);
+            }),
+          );
+        }),
+      ),
+    ));
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('账户设置'), findsOneWidget);
+    await tester.tap(find.text('我的设备'));
+    await tester.pumpAndSettle();
+    expect(find.text('账户设置'), findsNothing);
+    expect(find.text('123456'), findsOneWidget);
+    await tester.tap(find.text('我的设备'));
+    await tester.pumpAndSettle();
+    expect(dismissals, 1);
+  });
+
+  testWidgets('session menu shows only available windows and picks by ID',
+      (tester) async {
+    int? selected;
+    Widget sessions(List<int> ids) => MaterialApp(
+          home: Scaffold(
+            body: MainWindowMenu<int>(
+              label: '会话窗口',
+              icon: Icons.devices_rounded,
+              items: [
+                for (final id in ids)
+                  (value: id, label: '窗口 $id', icon: Icons.desktop_windows),
+              ],
+              onSelected: (id) => selected = id,
+            ),
+          ),
+        );
+    await tester.pumpWidget(sessions([]));
+    expect(find.byTooltip('会话窗口'), findsNothing);
+    await tester.pumpWidget(sessions([2, 8]));
+    await tester.tap(find.byTooltip('会话窗口'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('窗口 8'));
+    await tester.pumpAndSettle();
+    expect(selected, 8);
+  });
 }

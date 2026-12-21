@@ -7,6 +7,32 @@ Color mainWindowBackground(BuildContext context) =>
         ? const Color(0xFF19222D)
         : const Color(0xFFEFF4F7);
 
+/// The device sidebar stays outside the switching content, so changing panels
+/// doesn't recreate the device list, focus scopes or connection editors.
+class MainWindowPanelScope extends InheritedWidget {
+  final Widget? panel;
+  final VoidCallback onDismiss;
+
+  const MainWindowPanelScope({
+    super.key,
+    required super.child,
+    required this.panel,
+    required this.onDismiss,
+  });
+
+  static Widget? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<MainWindowPanelScope>()?.panel;
+
+  static void dismiss(BuildContext context) {
+    final scope = context.getInheritedWidgetOfExactType<MainWindowPanelScope>();
+    if (scope != null && scope.panel != null) scope.onDismiss();
+  }
+
+  @override
+  bool updateShouldNotify(MainWindowPanelScope oldWidget) =>
+      panel != oldWidget.panel;
+}
+
 class MainWindowTitle extends StatelessWidget {
   final Widget logo;
   final String title;
@@ -98,6 +124,54 @@ class MainWindowButton extends StatelessWidget {
           ),
           child: Icon(icon, size: iconSize),
         ),
+      ),
+    );
+  }
+}
+
+class MainWindowMenu<T> extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final List<({T value, String label, IconData icon})> items;
+  final ValueChanged<T> onSelected;
+
+  const MainWindowMenu({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.items,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    return PopupMenuButton<T>(
+      tooltip: label,
+      position: PopupMenuPosition.under,
+      popUpAnimationStyle: MediaQuery.disableAnimationsOf(context)
+          ? AnimationStyle.noAnimation
+          : AnimationStyle(duration: const Duration(milliseconds: 150)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      elevation: 5,
+      onSelected: onSelected,
+      itemBuilder: (_) => [
+        for (final item in items)
+          PopupMenuItem<T>(
+            height: 42,
+            value: item.value,
+            child: Row(children: [
+              Icon(item.icon, size: 18),
+              const SizedBox(width: 12),
+              Flexible(
+                child: Text(item.label, style: const TextStyle(fontSize: 14)),
+              ),
+            ]),
+          ),
+      ],
+      child: SizedBox.square(
+        dimension: mainWindowBarHeight,
+        child: Icon(icon, size: 19),
       ),
     );
   }

@@ -606,10 +606,18 @@ class _DesktopTabState extends State<DesktopTab>
   List<Widget> _tabWidgets = [];
   Widget _buildPageView() {
     if (controller.useHomeShell) {
-      return Obx(() => MainWindowPages(
-            selected: state.value.selected,
-            pages: state.value.tabs.map((tab) => tab.page).toList(),
-          ));
+      return Obx(() {
+        final tabs = state.value.tabs;
+        final selected = state.value.selected;
+        if (tabs.isEmpty) return const SizedBox.shrink();
+        return MainWindowPanelScope(
+          panel: selected > 0 && selected < tabs.length
+              ? tabs[selected].page
+              : null,
+          onDismiss: () => controller.remove(selected),
+          child: tabs.first.page,
+        );
+      });
     }
     final child = Container(
         child: Obx(() => PageView(
