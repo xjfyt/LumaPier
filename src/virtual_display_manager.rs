@@ -42,6 +42,22 @@ pub fn plug_in_headless() -> ResultType<()> {
     }
 }
 
+/// Hot-unplug recovery must never invoke the first-install path.
+pub(crate) fn try_recover_installed_headless(
+    still_allowed: impl FnOnce() -> bool,
+) -> ResultType<bool> {
+    if !is_amyuni_idd()
+        || !is_virtual_display_supported()
+        || !crate::is_server()
+        || !crate::platform::is_root()
+        || !crate::platform::is_installed()
+        || !crate::platform::windows::is_self_service_running()
+    {
+        return Ok(false);
+    }
+    amyuni_idd::recover_installed_headless(still_allowed)
+}
+
 pub fn get_platform_additions() -> serde_json::Map<String, serde_json::Value> {
     let mut map = serde_json::Map::new();
     if !crate::platform::windows::is_self_service_running() {
@@ -414,6 +430,9 @@ pub mod amyuni_idd {
     const PRIVACY_INITIALIZATION_POLL: Duration = Duration::from_millis(300);
     const PRIVACY_MONITOR_TIMEOUT: Duration = Duration::from_secs(6);
     const PRIVACY_MONITOR_INDEX: u32 = 0;
+    static PREPARATION_LOCK: Mutex<()> = Mutex::new(());
+    // An empty name denotes an accepted request whose output was never confirmed.
+    static RECOVERED_DISPLAY: Mutex<Option<String>> = Mutex::new(None);
     // Accessed under PREPARATION_LOCK; failed first-install work must survive retries.
     static PRIVACY_INITIALIZATION_PENDING: atomic::AtomicBool = atomic::AtomicBool::new(false);
 
@@ -502,7 +521,7 @@ pub mod amyuni_idd {
         let drivers = windows::get_display_drivers();
         if drivers
             .iter()
-            .any(|(s, c)| s == super::AMYUNI_IDD_DEVICE_STRING && *c == 0)
+            .any(|(s, c, _)| s == super::AMYUNI_IDD_DEVICE_STRING && *c == 0)
         {
             *is_async = false;
             return Ok(false);
@@ -537,9 +556,72 @@ pub mod amyuni_idd {
 
     pub fn reset_all() -> ResultType<()> {
         let _ = crate::privacy_mode::turn_off_privacy(0, None);
-        let _ = plug_out_monitor(super::IDD_PLUG_OUT_ALL_INDEX, true, false);
+        let mut recovered = RECOVERED_DISPLAY.lock().unwrap();
+        let release = if let Some(name) = recovered.take() {
+            // Amyuni cannot target one of several outputs. Never guess which one
+            // belongs to us if another program changed the layout.
+            let active = windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING));
+            let released = if VIRTUAL_DISPLAY_COUNT.load(atomic::Ordering::SeqCst) == 1
+                && can_release_recovered(&name, &active)
+            {
+                plug_monitor_(false, None).map_err(Into::into)
+            } else {
+                Ok(())
+            };
+            VIRTUAL_DISPLAY_COUNT.store(0, atomic::Ordering::SeqCst);
+            released
+        } else {
+            plug_out_monitor(super::IDD_PLUG_OUT_ALL_INDEX, true, false)
+        };
         *LAST_PLUG_IN_HEADLESS_TIME.lock().unwrap() = None;
-        Ok(())
+        release
+    }
+
+    fn can_release_recovered(name: &str, active: &[String]) -> bool {
+        !name.is_empty() && active.len() == 1 && active[0] == name
+    }
+
+    fn ready_for_recovery(drivers: &[(String, u32, bool)]) -> bool {
+        drivers.iter().any(|(name, problem, started)| {
+            name == super::AMYUNI_IDD_DEVICE_STRING && *problem == 0 && *started
+        })
+    }
+
+    pub(super) fn recover_installed_headless(
+        still_allowed: impl FnOnce() -> bool,
+    ) -> ResultType<bool> {
+        let Ok(_preparation) = PREPARATION_LOCK.try_lock() else {
+            return Ok(false);
+        };
+        let mut recovered = RECOVERED_DISPLAY.lock().unwrap();
+        if recovered.is_some()
+            || VIRTUAL_DISPLAY_COUNT.load(atomic::Ordering::SeqCst) != 0
+            || !ready_for_recovery(&windows::get_display_drivers())
+            || !windows::get_device_names(None).is_empty()
+            || !still_allowed()
+        {
+            return Ok(false);
+        }
+        let mut last = LAST_PLUG_IN_HEADLESS_TIME.lock().unwrap();
+        if last
+            .as_ref()
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+        {
+            return Ok(false);
+        }
+        *last = Some(Instant::now());
+        drop(last);
+
+        // Use only the existing driver's add operation. The login helper may
+        // install a driver or change a display's resolution.
+        plug_monitor_(true, Some(Duration::from_millis(300)))?;
+        let mut active = windows::get_device_names(Some(super::AMYUNI_IDD_DEVICE_STRING));
+        *recovered = Some(if active.len() == 1 {
+            active.remove(0)
+        } else {
+            String::new()
+        });
+        Ok(true)
     }
 
     #[inline]
@@ -823,7 +905,6 @@ pub mod amyuni_idd {
     }
 
     pub fn prepare_privacy_monitor(cancelled: impl Fn() -> bool) -> ResultType<Option<u32>> {
-        static PREPARATION_LOCK: Mutex<()> = Mutex::new(());
         let _preparation = lock_privacy_preparation(&PREPARATION_LOCK, &cancelled)?;
         if cancelled() {
             bail!("Privacy mode preparation cancelled.");
@@ -978,6 +1059,26 @@ pub mod amyuni_idd {
         use std::sync::mpsc::{channel, RecvTimeoutError};
 
         #[test]
+        fn recovery_requires_a_started_problem_free_amyuni_driver() {
+            let id = super::super::AMYUNI_IDD_DEVICE_STRING;
+            assert!(!ready_for_recovery(&[]));
+            assert!(!ready_for_recovery(&[("unrelated".into(), 0, true)]));
+            assert!(!ready_for_recovery(&[(id.into(), 22, true)]));
+            assert!(!ready_for_recovery(&[(id.into(), 0, false)]));
+            assert!(ready_for_recovery(&[(id.into(), 0, true)]));
+        }
+
+        #[test]
+        fn recovery_never_releases_an_unknown_or_shared_display() {
+            let active = ["saved".to_string(), "other".to_string()];
+            assert!(!can_release_recovered("", &active[..1]));
+            assert!(!can_release_recovered("saved", &[]));
+            assert!(!can_release_recovered("saved", &active[1..]));
+            assert!(!can_release_recovered("saved", &active));
+            assert!(can_release_recovered("saved", &active[..1]));
+        }
+
+        #[test]
         fn restart_unplugs_only_the_recorded_amyuni_display() {
             let saved = r"\\.\DISPLAY2";
             let display = format!("{saved}\0");
@@ -1032,6 +1133,7 @@ mod windows {
     use std::ptr::null_mut;
     use winapi::{
         shared::{
+            cfg::DN_STARTED,
             devguid::GUID_DEVCLASS_DISPLAY,
             minwindef::{DWORD, FALSE},
             ntdef::ULONG,
@@ -1040,8 +1142,8 @@ mod windows {
             cfgmgr32::{CM_Get_DevNode_Status, CR_SUCCESS},
             cguid::GUID_NULL,
             setupapi::{
-                SetupDiEnumDeviceInfo, SetupDiGetClassDevsW, SetupDiGetDeviceRegistryPropertyW,
-                SP_DEVINFO_DATA,
+                SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
+                SetupDiGetDeviceRegistryPropertyW, SP_DEVINFO_DATA,
             },
             wingdi::{
                 DEVMODEW, DISPLAY_DEVICEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_MIRRORING_DRIVER,
@@ -1118,8 +1220,8 @@ mod windows {
         device_names
     }
 
-    pub(super) fn get_display_drivers() -> Vec<(String, u32)> {
-        let mut display_drivers: Vec<(String, u32)> = Vec::new();
+    pub(super) fn get_display_drivers() -> Vec<(String, u32, bool)> {
+        let mut display_drivers = Vec::new();
 
         let device_info_set = unsafe {
             SetupDiGetClassDevsW(
@@ -1207,10 +1309,18 @@ mod windows {
                 device_index += 1;
                 continue;
             }
-            display_drivers.push((driver_description, problem_number));
+            display_drivers.push((driver_description, problem_number, status & DN_STARTED != 0));
             device_index += 1;
         }
 
+        if unsafe { SetupDiDestroyDeviceInfoList(device_info_set) } == FALSE {
+            hbb_common::throttled_log!(
+                std::time::Duration::from_secs(60),
+                warn,
+                "Failed to release display device list: {}",
+                std::io::Error::last_os_error()
+            );
+        }
         display_drivers
     }
 }

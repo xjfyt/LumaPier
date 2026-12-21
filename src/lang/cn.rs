@@ -1,6 +1,9 @@
 lazy_static::lazy_static! {
 pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
+        ("Waiting for the remote display to return", "等待远端显示器恢复，连接已保留"),
+        ("Recover display after monitor disconnect", "断屏后恢复显示"),
+        ("recover-headless-display-tip", "仅复用已安装且可用的虚拟显示驱动，断屏时尝试保持远程会话。部分硬件可能不支持。"),
         ("Pan image", "手形拖动画面"),
         ("Zoom in", "放大"),
         ("Zoom out", "缩小"),

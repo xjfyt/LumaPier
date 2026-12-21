@@ -873,6 +873,32 @@ enum _AccessMode {
   view,
 }
 
+/// Windows host setting. The security tab applies the host-only build flags
+/// and the same permission check as the other incoming session controls.
+class HeadlessDisplayRecoverySetting extends StatelessWidget {
+  const HeadlessDisplayRecoverySetting({super.key, required this.locked});
+
+  final bool locked;
+
+  @override
+  Widget build(BuildContext context) {
+    const optionKey = kOptionRecoverHeadlessDisplay;
+    return _OptionCheckBox(
+      context,
+      'recover-headless-display-tip',
+      optionKey,
+      rowTitle: 'Recover display after monitor disconnect',
+      rowIcon: Icons.monitor_outlined,
+      enabled: !locked,
+      // The generic option reader treats an absent non-prefixed option as on.
+      // Only an explicit Y may request use of a virtual display.
+      optGetter: () => bind.mainGetOptionSync(key: optionKey) == 'Y',
+      optSetter: (key, enabled) =>
+          bind.mainSetOption(key: key, value: enabled ? 'Y' : 'N'),
+    );
+  }
+}
+
 class _Safety extends StatefulWidget {
   const _Safety({Key? key}) : super(key: key);
 
@@ -899,6 +925,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
               block: locked,
               child: Column(children: [
                 permissions(context),
+                if (isWindows) HeadlessDisplayRecoverySetting(locked: locked),
                 password(context),
                 _Card(title: '2FA', children: [tfa()]),
                 if (!isChangeIdDisabled())
