@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleExecutable</key><string>LumaPier</string>
+    <key>CFBundleIdentifier</key><string>cn.xjfyt.lumapier.desktop</string>
+    <key>CFBundleIconFile</key><string>LumaPier.icns</string>
+    <key>CFBundleDisplayName</key><string>LumaPier</string>
+    <key>CFBundleName</key><string>LumaPier</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+    <key>CFBundleVersion</key><string>@VERSION@</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>CFBundleURLName</key><string>cn.xjfyt.lumapier.desktop</string>
+            <key>CFBundleURLSchemes</key><array><string>lumapier-desktop</string></array>
+        </dict>
+    </array>
+</dict>
+</plist>

@@ -1,0 +1,52 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!-- Keep this per-user client separate from the machine-wide host installer. -->
+  <Package Name="LumaPier" Manufacturer="LumaPier" Version="$(var.Version)"
+           UpgradeCode="2C8BE208-9301-4C65-942F-D4730EE4BEA9"
+           Language="2052" Codepage="936" Scope="perUser">
+    <SummaryInformation Description="LumaPier" Codepage="936" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="已安装更高版本的 LumaPier。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="LumaPier.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="LumaPier.ico" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <ui:WixUI Id="WixUI_Minimal" />
+    <UIRef Id="WixUI_ErrorProgressText" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">
+        <Directory Id="InstallDir" Name="LumaPier">
+          <Component Id="DesktopClient" Guid="461B88A1-E60E-454D-89F4-736034E62486">
+            <File Id="LumaPierExe" Source="$(var.Client)" Name="LumaPier.exe" />
+            <File Id="License" Source="$(var.License)" Name="LICENCE" />
+            <RegistryValue Root="HKCU" Key="Software\LumaPier\Desktop" Name="InstalledVersion"
+                           Type="string" Value="[ProductVersion]" KeyPath="yes" />
+            <RegistryKey Root="HKCU" Key="Software\Classes\lumapier-desktop">
+              <RegistryValue Type="string" Value="URL:LumaPier" />
+              <RegistryValue Type="string" Name="URL Protocol" Value="" />
+              <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#LumaPierExe]&quot;,0" />
+              <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#LumaPierExe]&quot; &quot;%1&quot;" />
+            </RegistryKey>
+            <RemoveFolder Id="ClientFolder" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="DesktopMenu" Name="LumaPier">
+        <Component Id="MenuShortcut" Guid="A7905A85-F0D4-43FF-9D71-9F462274EB6B">
+          <Shortcut Id="StartMenu" Name="LumaPier" Target="[#LumaPierExe]"
+                    WorkingDirectory="InstallDir" Icon="LumaPier.ico" />
+          <RegistryValue Root="HKCU" Key="Software\LumaPier\Desktop" Name="StartMenu"
+                         Type="integer" Value="1" KeyPath="yes" />
+          <RemoveFolder Id="ClientMenu" On="uninstall" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="LumaPier" Title="LumaPier" Level="1">
+      <ComponentRef Id="DesktopClient" />
+      <ComponentRef Id="MenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

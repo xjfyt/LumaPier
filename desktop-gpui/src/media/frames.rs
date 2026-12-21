@@ -44,7 +44,7 @@ impl Chart {
             line[..2].fill(0xffffff);
             line[width - 2..width].fill(0xffffff);
             pixels.resize(row + width * 4, 0);
-            for (pixel, rgb) in pixels[row..].chunks_exact_mut(4).zip(&line) {
+            for (pixel, rgb) in pixels[row..].as_chunks_mut::<4>().0.iter_mut().zip(&line) {
                 pixel.copy_from_slice(&(rgb | 0xff000000).to_le_bytes());
             }
         }
@@ -63,7 +63,7 @@ impl Chart {
             .skip(2)
             .take(self.height - 4)
         {
-            for pixel in line[sweep * 4..(sweep + 5) * 4].chunks_exact_mut(4) {
+            for pixel in line[sweep * 4..(sweep + 5) * 4].as_chunks_mut::<4>().0 {
                 pixel.copy_from_slice(&[0xd3, 0xe4, 0x13, 0xff]);
             }
         }

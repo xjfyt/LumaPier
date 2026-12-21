@@ -3672,7 +3672,10 @@ dependencies = [
 name = "lumapier-desktop"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "chrono",
  "embed-resource",
+ "gethostname",
  "gpui-base",
  "gpui-component",
  "gpui-kit",
@@ -3685,6 +3688,7 @@ dependencies = [
  "open",
  "reqwest",
  "serde_json",
+ "sha2 0.10.9",
  "url",
  "uuid",
 ]

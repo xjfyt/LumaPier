@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=LumaPier
+Icon=LumaPier
+Exec=LumaPier %u
+Terminal=false
+Categories=Network;RemoteAccess;
+MimeType=x-scheme-handler/lumapier-desktop;

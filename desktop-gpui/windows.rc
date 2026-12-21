@@ -14,11 +14,11 @@ BEGIN
         BLOCK "080404B0"
         BEGIN
             VALUE "CompanyName", "LumaPier"
-            VALUE "FileDescription", "LumaPier 桌面预览"
+            VALUE "FileDescription", "LumaPier"
             VALUE "FileVersion", LP_VERSION
-            VALUE "InternalName", "lumapier-desktop"
-            VALUE "OriginalFilename", "lumapier-desktop.exe"
-            VALUE "ProductName", "LumaPier 桌面预览"
+            VALUE "InternalName", "LumaPier"
+            VALUE "OriginalFilename", "LumaPier.exe"
+            VALUE "ProductName", "LumaPier"
             VALUE "ProductVersion", LP_VERSION
         END
     END

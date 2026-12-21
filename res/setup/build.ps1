@@ -1,11 +1,12 @@
 param(
     [Parameter(Mandatory)][ValidateSet('x64', 'ARM64')][string]$Platform,
-    [Parameter(Mandatory)][string]$Msi
+    [Parameter(Mandatory)][string]$Msi,
+    [string]$BuildDirectory
 )
 $ErrorActionPreference = 'Stop'
 $package = Get-Item -LiteralPath $Msi
 $output = Join-Path $package.DirectoryName 'LumaPierSetup.exe'
-$build = Join-Path $PSScriptRoot "../../target/setup-$Platform"
+$build = if ($BuildDirectory) { $BuildDirectory } else { Join-Path $PSScriptRoot "../../target/setup-$Platform" }
 
 # Read the release MSI without starting Windows Installer or running its actions.
 function Read-PackageProperties {

@@ -18,7 +18,7 @@ pub fn open(cx: &mut App) -> Result<(), String> {
         },
         cx,
         |window, cx| {
-            window.set_window_title("LumaPier · 本地视频自检");
+            window.set_window_title("LumaPier");
             cx.new(|cx| Viewport::new(window, cx))
         },
     )
