@@ -27,7 +27,18 @@ const kOpSvgList = [
   'microsoft'
 ];
 const _requestingAccountAuth = 'Requesting account auth';
-const _waitingAccountAuth = 'Waiting account auth';
+const _passwordLogin = '\u0000password';
+
+String _loginErrorKey(String message) {
+  switch (message) {
+    case 'timeout':
+      return 'OauthExpired';
+    case 'Use password sign-in or approve sign-in through the console':
+      return 'OauthNativeVerification';
+    default:
+      return message;
+  }
+}
 
 class _OidcProviderBranding {
   final String label;
@@ -92,7 +103,6 @@ class ButtonOP extends StatelessWidget {
   final String op;
   final RxString curOP;
   final String? icon;
-  final Color primaryColor;
   final double height;
   final Function() onTap;
   final bool Function() canStartAuth;
@@ -102,7 +112,6 @@ class ButtonOP extends StatelessWidget {
     required this.op,
     required this.curOP,
     required this.icon,
-    required this.primaryColor,
     required this.height,
     required this.onTap,
     required this.canStartAuth,
@@ -111,37 +120,49 @@ class ButtonOP extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final branding = _oidcProviderBranding(op);
-    final buttonLabel = translate("Continue with {${branding.label}}");
-    return Row(children: [
-      Container(
-        height: height,
-        width: 200,
-        child: Obx(() => ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: primaryColor,
-            ).copyWith(elevation: ButtonStyleButton.allOrNull(0.0)),
-            onPressed:
-                curOP.value == 'rustdesk' || !canStartAuth() ? null : onTap,
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 30,
-                  child: _IconOP(
-                    op: branding.iconKey,
-                    icon: icon,
-                    margin: EdgeInsets.only(right: 5),
-                  ),
-                ),
-                Expanded(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Center(child: Text(buttonLabel)),
-                  ),
-                ),
-              ],
-            ))),
-      ),
-    ]);
+    final browser = op == 'webauth';
+    final buttonLabel = browser
+        ? translate('Sign in with browser')
+        : translate("Continue with {${branding.label}}");
+    final colors = Theme.of(context).colorScheme;
+    return Obx(() {
+      final active = curOP.value == op;
+      return OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          minimumSize: Size(0, height),
+          foregroundColor: colors.onSurface,
+          backgroundColor: colors.primary.withOpacity(active ? 0.09 : 0.035),
+          side: BorderSide(color: colors.primary.withOpacity(0.24)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        ),
+        onPressed: curOP.isNotEmpty || !canStartAuth() ? null : onTap,
+        child: Row(
+          children: [
+            if (active)
+              const SizedBox.square(
+                dimension: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else if (browser)
+              Icon(Icons.language_rounded, size: 20, color: colors.primary)
+            else if (icon == null && !kOpSvgList.contains(branding.iconKey))
+              Icon(Icons.badge_outlined, size: 20, color: colors.primary)
+            else
+              _IconOP(
+                  op: branding.iconKey, icon: icon, margin: EdgeInsets.zero),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(buttonLabel, textAlign: TextAlign.center),
+            ),
+            const SizedBox(width: 10),
+            Icon(Icons.open_in_new_rounded,
+                size: 18, color: colors.onSurfaceVariant),
+          ],
+        ),
+      );
+    });
   }
 }
 
@@ -226,7 +247,8 @@ class _OidcAuthController {
     try {
       await bind.mainAccountAuthCancel();
     } catch (error, stackTrace) {
-      debugPrint('Failed to cancel account authentication $error');
+      debugPrint(
+          'Failed to cancel account authentication (${error.runtimeType})');
       debugPrintStack(stackTrace: stackTrace);
     }
   }
@@ -236,7 +258,7 @@ class _OidcAuthController {
       return;
     }
     final hasActiveOidcAuth =
-        curOP.value.isNotEmpty && curOP.value != 'rustdesk';
+        curOP.value.isNotEmpty && curOP.value != _passwordLogin;
     _closed = true;
     _authAttempt++;
     curOP.value = '';
@@ -253,7 +275,7 @@ class _OidcAuthController {
 class WidgetOP extends StatefulWidget {
   final ConfigOP config;
   final RxString curOP;
-  final Function(Map<String, dynamic>) cbLogin;
+  final Future<void> Function(Map<String, dynamic>) cbLogin;
   final Future<bool> Function(String) startAuth;
   final Future<bool> Function(String) cancelAuth;
   final bool Function() canStartAuth;
@@ -275,6 +297,7 @@ class WidgetOP extends StatefulWidget {
 
 class _WidgetOPState extends State<WidgetOP> {
   Timer? _updateTimer;
+  late final Worker _providerChange;
   bool _isAuthStatusQueryInFlight = false;
   int _authAttempt = 0;
   String _stateMsg = '';
@@ -282,9 +305,24 @@ class _WidgetOPState extends State<WidgetOP> {
   String _url = '';
 
   @override
+  void initState() {
+    super.initState();
+    // A failed retry can start and finish before the next build.
+    _providerChange = ever<String>(widget.curOP, (op) {
+      if (mounted &&
+          op.isNotEmpty &&
+          op != widget.config.op &&
+          _failedMsg.isNotEmpty) {
+        setState(() => _failedMsg = '');
+      }
+    });
+  }
+
+  @override
   void dispose() {
-    super.dispose();
+    _providerChange.dispose();
     _updateTimer?.cancel();
+    super.dispose();
   }
 
   _beginQueryState(int authAttempt) {
@@ -368,22 +406,24 @@ class _WidgetOPState extends State<WidgetOP> {
     Object error,
     String operation,
   ) async {
-    debugPrint('Failed to $operation $error');
+    debugPrint('Failed to $operation (${error.runtimeType})');
     if (!_isCurrentAuthAttempt(authAttempt)) {
       return;
     }
     _updateTimer?.cancel();
-    setState(() => _failedMsg = 'Failed');
+    setState(() => _failedMsg =
+        error is FormatException ? 'Invalid auth response' : 'LoginFailed');
     try {
       final canceled = await widget.cancelAuth(widget.config.op);
       if (!canceled || !_isCurrentAuthAttempt(authAttempt)) {
         return;
       }
     } catch (cancelError, stackTrace) {
-      debugPrint('Failed to cancel account authentication $cancelError');
+      debugPrint(
+          'Failed to cancel account authentication (${cancelError.runtimeType})');
       debugPrintStack(stackTrace: stackTrace);
-      return;
     }
+    if (!_isCurrentAuthAttempt(authAttempt)) return;
     setState(() {
       _invalidateAuthAttempt();
       widget.curOP.value = '';
@@ -397,7 +437,7 @@ class _WidgetOPState extends State<WidgetOP> {
       _updateTimer?.cancel();
       return Future<void>.value();
     }
-    return bind.mainAccountAuthResult().then<void>((result) {
+    return bind.mainAccountAuthResult().then<void>((result) async {
       if (!mounted ||
           authAttempt != _authAttempt ||
           widget.curOP.value != widget.config.op ||
@@ -408,20 +448,20 @@ class _WidgetOPState extends State<WidgetOP> {
       if (resultMap == null) {
         return;
       }
-      final String backendStateMsg = resultMap['state_msg'];
-      String failedMsg = resultMap['failed_msg'];
+      final String stateMsg = resultMap['state_msg'];
+      final String failedMsg = _loginErrorKey(resultMap['failed_msg']);
       final String? url = resultMap['url'];
-      final stateMsg = backendStateMsg == _requestingAccountAuth &&
-              (url == null || url.isEmpty)
-          ? _waitingAccountAuth
-          : backendStateMsg;
       final bool urlLaunched = (resultMap['url_launched'] as bool?) ?? false;
       final authBody = resultMap['auth_body'];
-      if (authBody != null) {
+      if (authBody != null && failedMsg.isEmpty) {
         _updateTimer?.cancel();
+        if (authBody is! Map<String, dynamic>) {
+          throw const FormatException('Invalid auth response');
+        }
+        await widget.cbLogin(authBody);
+        if (!_isCurrentAuthAttempt(authAttempt)) return;
         _invalidateAuthAttempt();
         widget.curOP.value = '';
-        widget.cbLogin(authBody as Map<String, dynamic>);
         return;
       }
       final stateChanged = _stateMsg != stateMsg || _failedMsg != failedMsg;
@@ -457,7 +497,7 @@ class _WidgetOPState extends State<WidgetOP> {
     _updateTimer?.cancel();
     setState(() {
       _invalidateAuthAttempt();
-      _stateMsg = _waitingAccountAuth;
+      _stateMsg = _requestingAccountAuth;
       _failedMsg = '';
     });
     return _authAttempt;
@@ -471,8 +511,7 @@ class _WidgetOPState extends State<WidgetOP> {
           op: widget.config.op,
           curOP: widget.curOP,
           icon: widget.config.icon,
-          primaryColor: str2color(widget.config.op, 0x7f),
-          height: 36,
+          height: 42,
           canStartAuth: widget.canStartAuth,
           onTap: () async {
             if (!widget.canStartAuth()) {
@@ -501,76 +540,98 @@ class _WidgetOPState extends State<WidgetOP> {
           },
         ),
         Obx(() {
-          if (widget.curOP.isNotEmpty &&
-              widget.curOP.value != widget.config.op) {
-            _failedMsg = '';
-          }
+          final active = widget.curOP.value == widget.config.op;
           final authAttempt = _authAttempt;
           final authUrl = _url;
-          return Offstage(
-            offstage:
-                _failedMsg.isEmpty && widget.curOP.value != widget.config.op,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                if (_stateMsg.isNotEmpty && _failedMsg.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8.0),
-                    child: OidcAuthStatus(
-                      message: translate(_stateMsg),
-                      browserFallbackPrompt: translate(
-                        "Browser didn't open? Use the url below to sign in.",
-                      ),
-                      authUrl: authUrl,
-                      copyLabel: translate('Copy to clipboard'),
-                      onCopy: authUrl.isEmpty
-                          ? null
-                          : () => _runCurrentAuthUrlAction(
-                                authAttempt,
-                                authUrl,
-                                _copyAuthUrl,
-                              ),
-                    ),
-                  ),
-                if (_failedMsg.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8.0),
-                    child: Builder(builder: (context) {
-                      final errorColor = Theme.of(context).colorScheme.error;
-                      final bgColor = Theme.of(context)
-                          .colorScheme
-                          .errorContainer
-                          .withOpacity(0.3);
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8.0, vertical: 6.0),
-                        decoration: BoxDecoration(
-                          color: bgColor,
-                          borderRadius: BorderRadius.circular(4.0),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.error_outline,
-                                color: errorColor, size: 16),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: SelectableText(
-                                translate(_failedMsg),
-                                style:
-                                    DefaultTextStyle.of(context).style.copyWith(
-                                          fontSize: 13,
-                                          color: errorColor,
-                                        ),
-                              ),
+          final visible = _failedMsg.isNotEmpty || active;
+          return AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            child: !visible
+                ? const SizedBox.shrink()
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      if (_stateMsg.isNotEmpty && _failedMsg.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8.0),
+                          child: OidcAuthStatus(
+                            message: translate(_stateMsg),
+                            browserFallbackPrompt: translate(
+                              "Browser didn't open? Use the url below to sign in.",
                             ),
-                          ],
+                            authUrl: authUrl,
+                            copyLabel: translate('Copy to clipboard'),
+                            onCopy: authUrl.isEmpty
+                                ? null
+                                : () => _runCurrentAuthUrlAction(
+                                      authAttempt,
+                                      authUrl,
+                                      _copyAuthUrl,
+                                    ),
+                          ),
                         ),
-                      );
-                    }),
+                      if (_failedMsg.isEmpty)
+                        TextButton(
+                          onPressed: !widget.canStartAuth()
+                              ? null
+                              : () async {
+                                  try {
+                                    if (await widget
+                                            .cancelAuth(widget.config.op) &&
+                                        _isCurrentAuthAttempt(authAttempt)) {
+                                      _updateTimer?.cancel();
+                                      _invalidateAuthAttempt();
+                                      widget.curOP.value = '';
+                                    }
+                                  } catch (e) {
+                                    await _handleAuthFailure(
+                                        authAttempt, e, 'cancel authorization');
+                                  }
+                                },
+                          child: Text(translate('Cancel')),
+                        ),
+                      if (_failedMsg.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8.0),
+                          child: Builder(builder: (context) {
+                            final errorColor =
+                                Theme.of(context).colorScheme.error;
+                            final bgColor = Theme.of(context)
+                                .colorScheme
+                                .errorContainer
+                                .withOpacity(0.3);
+                            return Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8.0, vertical: 6.0),
+                              decoration: BoxDecoration(
+                                color: bgColor,
+                                borderRadius: BorderRadius.circular(8.0),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.error_outline,
+                                      color: errorColor, size: 16),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: SelectableText(
+                                      translate(_failedMsg),
+                                      style: DefaultTextStyle.of(context)
+                                          .style
+                                          .copyWith(
+                                            fontSize: 13,
+                                            color: errorColor,
+                                          ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+                        ),
+                    ],
                   ),
-              ],
-            ),
           );
         }),
       ],
@@ -581,7 +642,7 @@ class _WidgetOPState extends State<WidgetOP> {
 class LoginWidgetOP extends StatelessWidget {
   final List<ConfigOP> ops;
   final RxString curOP;
-  final Function(Map<String, dynamic>) cbLogin;
+  final Future<void> Function(Map<String, dynamic>) cbLogin;
   final Future<bool> Function(String) startAuth;
   final Future<bool> Function(String) cancelAuth;
   final bool Function() canStartAuth;
@@ -598,34 +659,24 @@ class LoginWidgetOP extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    var children = ops
-        .map((op) => [
-              WidgetOP(
-                config: op,
-                curOP: curOP,
-                cbLogin: cbLogin,
-                startAuth: startAuth,
-                cancelAuth: cancelAuth,
-                canStartAuth: canStartAuth,
-              ),
-              const Divider(
-                indent: 5,
-                endIndent: 5,
-              )
-            ])
-        .expand((i) => i)
-        .toList();
-    if (children.isNotEmpty) {
-      children.removeLast();
-    }
-    return SingleChildScrollView(
-        child: Container(
-            width: 200,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: children,
-            )));
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final op in ops) ...[
+          if (op != ops.first) const SizedBox(height: 8),
+          WidgetOP(
+            key: ValueKey(op.op),
+            config: op,
+            curOP: curOP,
+            cbLogin: cbLogin,
+            startAuth: startAuth,
+            cancelAuth: cancelAuth,
+            canStartAuth: canStartAuth,
+          ),
+        ],
+      ],
+    );
   }
 }
 
@@ -673,25 +724,27 @@ class LoginWidgetUserPass extends StatelessWidget {
             // NOT use Offstage to wrap LinearProgressIndicator
             if (isInProgress) const LinearProgressIndicator(),
             const SizedBox(height: 12.0),
-            FittedBox(
-                child:
-                    Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Container(
-                height: 38,
-                width: 200,
-                child: Obx(() => ElevatedButton(
-                      child: Text(
-                        translate('Login'),
-                        style: TextStyle(fontSize: 16),
+            SizedBox(
+              width: double.infinity,
+              child: Obx(() => ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      elevation: 0,
+                      minimumSize: const Size(0, 44),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                      onPressed: curOP.value.isEmpty && !isInProgress
-                          ? () {
-                              onLogin();
-                            }
-                          : null,
-                    )),
-              ),
-            ])),
+                    ),
+                    child: Text(
+                      translate('Login'),
+                      style: TextStyle(fontSize: 16),
+                    ),
+                    onPressed: curOP.value.isEmpty && !isInProgress
+                        ? () {
+                            onLogin();
+                          }
+                        : null,
+                  )),
+            ),
           ],
         ));
   }
@@ -727,20 +780,14 @@ Future<bool?> _openLoginDialog() async {
       TextEditingController(text: UserModel.getLocalUserInfo()?['name'] ?? '');
   var password = TextEditingController();
   final userFocusNode = FocusNode();
-  if (!hideAccountPasswordLogin) {
-    userFocusNode.requestFocus();
-    Timer(Duration(milliseconds: 100), () => userFocusNode..requestFocus());
-  }
+  if (!hideAccountPasswordLogin) userFocusNode.requestFocus();
 
   String? usernameMsg;
   String? passwordMsg;
   var isInProgress = false;
   final oidcAuth = _OidcAuthController();
   final curOP = oidcAuth.curOP;
-  // Track hover state for the close icon
-  bool isCloseHovered = false;
-
-  final loginOptions = [].obs;
+  final loginOptions = <Map<String, String>>[].obs;
   final loginOptionsError = Rxn<Object>();
   final loginOptionsInProgress = hideAccountPasswordLogin.obs;
   fetchLoginOptions() async {
@@ -749,7 +796,7 @@ Future<bool?> _openLoginDialog() async {
       loginOptions.value = await UserModel.queryOidcLoginOptions();
       loginOptionsError.value = null;
     } catch (e) {
-      debugPrint("queryOidcLoginOptions failed: $e");
+      debugPrint("queryOidcLoginOptions failed (${e.runtimeType})");
       loginOptionsError.value = e;
     } finally {
       loginOptionsInProgress.value = false;
@@ -758,18 +805,17 @@ Future<bool?> _openLoginDialog() async {
 
   Future.delayed(Duration.zero, fetchLoginOptions);
 
+  bool listening = false;
   final res = await gFFI.dialogManager.show<bool>((setState, close, context) {
-    username.addListener(() {
-      if (usernameMsg != null) {
-        setState(() => usernameMsg = null);
-      }
-    });
-
-    password.addListener(() {
-      if (passwordMsg != null) {
-        setState(() => passwordMsg = null);
-      }
-    });
+    if (!listening) {
+      listening = true;
+      username.addListener(() {
+        if (usernameMsg != null) setState(() => usernameMsg = null);
+      });
+      password.addListener(() {
+        if (passwordMsg != null) setState(() => passwordMsg = null);
+      });
+    }
 
     onDialogCancel() {
       isInProgress = false;
@@ -780,7 +826,7 @@ Future<bool?> _openLoginDialog() async {
         void Function([dynamic])? close) async {
       switch (resp.type) {
         case HttpType.kAuthResTypeToken:
-          if (resp.access_token != null) {
+          if (resp.access_token?.isNotEmpty ?? false) {
             if (storeIfAccessToken) {
               await bind.mainSetLocalOption(
                   key: 'access_token', value: resp.access_token!);
@@ -795,7 +841,7 @@ Future<bool?> _openLoginDialog() async {
           break;
         case HttpType.kAuthResTypeEmailCheck:
           bool? isEmailVerification;
-          if (resp.tfa_type == null ||
+          if ((resp.tfa_type?.isEmpty ?? true) ||
               resp.tfa_type == HttpType.kAuthResTypeEmailCheck) {
             isEmailVerification = true;
           } else if (resp.tfa_type == HttpType.kAuthResTypeTfaCheck) {
@@ -842,7 +888,7 @@ Future<bool?> _openLoginDialog() async {
         setState(() => passwordMsg = translate('Password missed'));
         return;
       }
-      curOP.value = 'rustdesk';
+      curOP.value = _passwordLogin;
       setState(() => isInProgress = true);
       try {
         final resp = await gFFI.userModel.login(LoginRequest(
@@ -855,8 +901,10 @@ Future<bool?> _openLoginDialog() async {
         await handleLoginResponse(resp, true, close);
       } on RequestException catch (err) {
         passwordMsg = translate(err.cause);
-      } catch (err) {
-        passwordMsg = "Unknown Error: $err";
+      } on FormatException {
+        passwordMsg = translate('Invalid auth response');
+      } catch (_) {
+        passwordMsg = translate('network_error_tip');
       }
       curOP.value = '';
       setState(() => isInProgress = false);
@@ -871,9 +919,9 @@ Future<bool?> _openLoginDialog() async {
                 const SizedBox(height: 8.0),
                 // NOT use Offstage to wrap LinearProgressIndicator
                 if (inProgress) const LinearProgressIndicator(),
-                if (!inProgress && error is! RequestException)
+                if (!inProgress)
                   Text(
-                    translate('network_error_tip'),
+                    translate('Login options unavailable'),
                     style: const TextStyle(fontSize: 12),
                     textAlign: TextAlign.center,
                   ),
@@ -884,12 +932,6 @@ Future<bool?> _openLoginDialog() async {
                   onPressed: inProgress ? null : fetchLoginOptions,
                   child: Text(translate('Retry')),
                 ),
-                if (!inProgress)
-                  SelectableText(
-                    error.toString(),
-                    style: const TextStyle(fontSize: 11, color: Colors.red),
-                    textAlign: TextAlign.center,
-                  ),
               ],
             );
           }
@@ -901,89 +943,77 @@ Future<bool?> _openLoginDialog() async {
                 Text(translate('username-login-disabled-oidc-unavailable')),
             ]);
           }
-          return Offstage(
-            offstage: loginOptions.isEmpty,
-            child: Column(
-              children: [
-                const SizedBox(
-                  height: 8.0,
-                ),
-                if (!hideAccountPasswordLogin)
-                  Center(
-                      child: Text(
-                    translate('or'),
-                    style: TextStyle(fontSize: 16),
-                  )),
-                const SizedBox(
-                  height: 8.0,
-                ),
-                LoginWidgetOP(
-                  ops: loginOptions
-                      .map((e) => ConfigOP(op: e['name'], icon: e['icon']))
-                      .toList(),
-                  curOP: curOP,
-                  startAuth: oidcAuth.start,
-                  cancelAuth: oidcAuth.cancelCurrent,
-                  canStartAuth: oidcAuth.canStart,
-                  cbLogin: (Map<String, dynamic> authBody) async {
-                    LoginResponse? resp;
-                    try {
-                      // access_token is already stored in the rust side.
-                      resp =
-                          gFFI.userModel.getLoginResponseFromAuthBody(authBody);
-                    } catch (e) {
-                      debugPrint(
-                          'Failed to parse oidc login body: "$authBody"');
-                    }
-                    close(true);
-
-                    if (resp != null) {
-                      handleLoginResponse(resp, false, null);
-                    }
-                  },
-                ),
-              ],
-            ),
+          if (loginOptions.isEmpty) return const SizedBox.shrink();
+          final hasSso = loginOptions.any((e) => e['name'] != 'webauth');
+          return Column(
+            children: [
+              const SizedBox(
+                height: 8.0,
+              ),
+              if (!hideAccountPasswordLogin || hasSso)
+                Row(children: [
+                  const Expanded(child: Divider()),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(
+                      translate(hasSso ? 'Single sign-on' : 'or'),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  const Expanded(child: Divider()),
+                ]),
+              const SizedBox(
+                height: 8.0,
+              ),
+              LoginWidgetOP(
+                ops: loginOptions
+                    .map((e) => ConfigOP(op: e['name']!, icon: e['icon']))
+                    .toList(),
+                curOP: curOP,
+                startAuth: oidcAuth.start,
+                cancelAuth: oidcAuth.cancelCurrent,
+                canStartAuth: oidcAuth.canStart,
+                cbLogin: (Map<String, dynamic> authBody) async {
+                  // Native and web bridges store the token on redemption.
+                  final resp =
+                      gFFI.userModel.getLoginResponseFromAuthBody(authBody);
+                  if (resp.type != HttpType.kAuthResTypeToken &&
+                      resp.type != HttpType.kAuthResTypeEmailCheck) {
+                    throw const FormatException('Invalid auth response');
+                  }
+                  await handleLoginResponse(resp, false, close);
+                },
+              ),
+            ],
           );
         });
 
     final title = Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          translate('Login'),
-        ).marginOnly(top: MyTheme.dialogPadding),
-        MouseRegion(
-          onEnter: (_) => setState(() => isCloseHovered = true),
-          onExit: (_) => setState(() => isCloseHovered = false),
-          child: InkWell(
-            child: Icon(
-              Icons.close,
-              size: 25,
-              // No need to handle the branch of null.
-              // Because we can ensure the color is not null when debug.
-              color: isCloseHovered
-                  ? Colors.white
-                  : Theme.of(context)
-                      .textTheme
-                      .titleLarge
-                      ?.color
-                      ?.withOpacity(0.55),
-            ),
-            onTap: onDialogCancel,
-            hoverColor: Colors.red,
-            borderRadius: BorderRadius.circular(5),
+        Container(
+          padding: const EdgeInsets.all(9),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.primary.withOpacity(0.10),
+            borderRadius: BorderRadius.circular(12),
           ),
-        ).marginOnly(top: 10, right: 15),
+          child: Icon(Icons.person_outline_rounded,
+              color: Theme.of(context).colorScheme.primary, size: 23),
+        ),
+        const SizedBox(width: 12),
+        Expanded(child: Text(translate('Login'))),
+        IconButton(
+          icon: const Icon(Icons.close_rounded, size: 21),
+          tooltip: translate('Close'),
+          onPressed: onDialogCancel,
+        ),
       ],
     );
-    final titlePadding = EdgeInsets.fromLTRB(MyTheme.dialogPadding, 0, 0, 0);
+    final titlePadding = EdgeInsets.fromLTRB(MyTheme.dialogPadding, 16, 12, 0);
 
     return CustomAlertDialog(
       title: title,
       titlePadding: titlePadding,
-      contentBoxConstraints: BoxConstraints(minWidth: 400),
+      contentBoxConstraints: const BoxConstraints.tightFor(width: 376),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -1001,7 +1031,11 @@ Future<bool?> _openLoginDialog() async {
               onLogin: onLogin,
               userFocusNode: userFocusNode,
             ),
-          thirdAuthWidget(),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            child: thirdAuthWidget(),
+          ),
         ],
       ),
       onCancel: onDialogCancel,

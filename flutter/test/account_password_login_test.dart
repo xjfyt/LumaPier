@@ -7,12 +7,14 @@ import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/user_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Binding extends Fake implements RustdeskImpl {
   String hidePasswordLogin = '';
   String? authenticatedProvider;
   Future<String?>? loginOptionsResponse;
+  String authResult = '';
 
   @override
   String translate(
@@ -69,7 +71,7 @@ class _Binding extends Fake implements RustdeskImpl {
   Future<void> mainAccountAuthCancel({dynamic hint}) async {}
 
   @override
-  Future<String> mainAccountAuthResult({dynamic hint}) async => '';
+  Future<String> mainAccountAuthResult({dynamic hint}) async => authResult;
 }
 
 void main() {
@@ -101,7 +103,7 @@ void main() {
       expect(find.byType(TextField), hidden ? findsNothing : findsNWidgets(2));
       expect(find.widgetWithText(ElevatedButton, 'Login'),
           hidden ? findsNothing : findsOneWidget);
-      expect(find.text('or'), hidden ? findsNothing : findsOneWidget);
+      expect(find.text('Single sign-on'), findsOneWidget);
       expect(find.text('Continue with Microsoft'), findsOneWidget);
       final dialog =
           tester.widget<CustomAlertDialog>(find.byType(CustomAlertDialog));
@@ -113,6 +115,110 @@ void main() {
       await tester.pumpAndSettle();
     });
   }
+
+  test('SSO discovery deduplicates names and preserves custom provider IDs',
+      () {
+    final common = jsonEncode([
+      {'name': 'webauth'},
+      {'name': 'Corporate-ID', 'icon': '<svg/>'},
+      {'name': 'Corporate-ID'},
+    ]);
+    expect(
+      UserModel.parseOidcLoginOptions(jsonEncode([
+        'common-oidc/$common',
+        'oidc/Corporate-ID',
+        'oidc/webauth',
+      ])),
+      [
+        {'name': 'Corporate-ID', 'icon': '<svg/>'},
+        {'name': 'webauth'},
+      ],
+    );
+    expect(
+      UserModel.parseOidcLoginOptions(
+          '["common-oidc/not-json","oidc/A","oidc/A","oidc/"]'),
+      [
+        {'name': 'A'}
+      ],
+    );
+    expect(() => UserModel.parseOidcLoginOptions('["common-oidc/not-json"]'),
+        throwsFormatException);
+  });
+
+  testWidgets('browser approval errors allow retry with a direct SSO provider',
+      (tester) async {
+    binding.hidePasswordLogin = '';
+    binding.loginOptionsResponse = Future.value(jsonEncode({
+      'body': '["oidc/webauth","oidc/Corporate-ID"]',
+      'headers': {},
+      'status_code': 200,
+    }));
+    binding.authResult = jsonEncode({
+      'state_msg': 'Waiting account auth',
+      'failed_msg': 'timeout',
+    });
+    addTearDown(() {
+      binding.loginOptionsResponse = null;
+      binding.authResult = '';
+    });
+    await openLogin(tester);
+    await tester.tap(find.text('Sign in with browser'));
+    await tester.pumpAndSettle();
+    expect(binding.authenticatedProvider, 'webauth');
+    expect(find.text('OauthExpired'), findsOneWidget);
+    binding.authResult = jsonEncode({
+      'state_msg': 'Login account auth',
+      'failed_msg': '',
+      'auth_body': {'type': 'access_token', 'access_token': ''},
+    });
+    await tester.tap(find.text('Continue with Corporate-ID'));
+    await tester.pumpAndSettle();
+    expect(binding.authenticatedProvider, 'Corporate-ID');
+    expect(find.text('Invalid auth response'), findsOneWidget);
+    expect(find.text('OauthExpired'), findsNothing);
+    expect(find.byType(CustomAlertDialog), findsOneWidget);
+    gFFI.dialogManager.dismissAll();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('cancelling browser approval restores the login controls',
+      (tester) async {
+    binding.hidePasswordLogin = '';
+    binding.loginOptionsResponse = Future.value(jsonEncode({
+      'body': '["oidc/webauth"]',
+      'headers': {},
+      'status_code': 200,
+    }));
+    binding.authResult = jsonEncode({
+      'state_msg': 'Waiting account auth',
+      'failed_msg': '',
+      'url': 'https://example.com/approve',
+      'url_launched': true,
+    });
+    addTearDown(() {
+      binding.loginOptionsResponse = null;
+      binding.authResult = '';
+    });
+    await openLogin(tester);
+    await tester.tap(find.text('Sign in with browser'));
+    await tester.pump();
+    // Let both the status and provider section expand. The progress indicator
+    // remains active until cancellation, so pumpAndSettle cannot be used here.
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 120));
+    }
+    expect(find.text('Waiting account auth'), findsOneWidget);
+    await tester.ensureVisible(find.text('Cancel'));
+    await tester.pump();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Waiting account auth'), findsNothing);
+    expect(find.text('Cancel'), findsNothing);
+    expect(tester.widget<ElevatedButton>(find.byType(ElevatedButton)).enabled,
+        isTrue);
+    gFFI.dialogManager.dismissAll();
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('OIDC-only login shows loading before an empty provider response',
       (tester) async {

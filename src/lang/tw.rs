@@ -834,5 +834,18 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", "啟用 Unicode 輸入"),
         ("unicode-input-tip", "擷取 KeePassXC 自動輸入等工具傳送的 Unicode 文字。需要使用輸入來源 1。"),
         ("Remote terminal access requires an active desktop session", "若要存取遠端終端機，必須有作用中的桌面工作階段"),
+        ("Sign in with browser", "在瀏覽器中授權登入"),
+        ("Single sign-on", "單一登入（SSO）"),
+        ("Requesting account auth", "正在取得登入連結…"),
+        ("Waiting account auth", "請在瀏覽器中完成授權，然後返回用戶端。"),
+        ("LoginFailed", "登入失敗。請在瀏覽器中重新登入後再試。"),
+        ("OauthExpired", "授權連結已過期，請重新登入。"),
+        ("OauthBindingRequired", "請先在網頁主控台將此登入方式繫結至你的帳號。"),
+        ("OauthAuthorizationCancelled", "已在瀏覽器中取消授權。"),
+        ("OauthApprovalUnavailable", "瀏覽器工作階段已失效，請重新登入後再授權。"),
+        ("OauthNativeVerification", "此帳號需要額外驗證，請改用瀏覽器授權或密碼登入。"),
+        ("OauthFailed", "身分提供者無法完成登入，請重試。"),
+        ("Invalid auth response", "登入回應異常，請檢查 API 伺服器位址後再試。"),
+        ("Login options unavailable", "無法取得登入方式，請檢查伺服器連線。"),
     ].iter().cloned().collect();
 }

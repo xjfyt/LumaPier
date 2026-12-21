@@ -1,6 +1,6 @@
 use super::HbbHttpResponse;
 use crate::hbbs_http::create_http_client_with_url;
-use hbb_common::{config::LocalConfig, log, ResultType};
+use hbb_common::{config::LocalConfig, ResultType};
 use serde_derive::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 use std::{
@@ -20,11 +20,22 @@ const QUERY_TIMEOUT_SECS: u64 = 60 * 3;
 const REQUESTING_ACCOUNT_AUTH: &str = "Requesting account auth";
 const WAITING_ACCOUNT_AUTH: &str = "Waiting account auth";
 const LOGIN_ACCOUNT_AUTH: &str = "Login account auth";
+const INVALID_AUTH_RESPONSE: &str = "Invalid auth response";
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct OidcAuthUrl {
     code: String,
     url: Url,
+}
+
+impl OidcAuthUrl {
+    fn is_valid(&self) -> bool {
+        !self.code.trim().is_empty()
+            && matches!(self.url.scheme(), "https" | "http")
+            && self.url.has_host()
+            && self.url.username().is_empty()
+            && self.url.password().is_none()
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Default, Clone)]
@@ -89,15 +100,17 @@ pub struct UserPayload {
     pub note: Option<String>,
     #[serde(default)]
     pub status: UserStatus,
+    #[serde(default)]
     pub info: UserInfo,
     #[serde(default)]
-    pub is_admin: bool,
+    pub is_admin: Option<bool>,
     #[serde(default)]
     pub third_auth_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthBody {
+    #[serde(default)]
     pub access_token: String,
     pub r#type: String,
     #[serde(default)]
@@ -114,7 +127,6 @@ pub struct OidcSession {
     code_url: Option<OidcAuthUrl>,
     auth_body: Option<AuthBody>,
     auth_attempt: u64,
-    running: bool,
     query_timeout: Duration,
 }
 
@@ -141,20 +153,18 @@ impl OidcSession {
             code_url: None,
             auth_body: None,
             auth_attempt: 0,
-            running: false,
             query_timeout: Duration::from_secs(QUERY_TIMEOUT_SECS),
         }
     }
 
     fn ensure_client(api_server: &str) {
-        let mut write_guard = OIDC_SESSION.write().unwrap();
-        if write_guard.warmed_api_server.as_deref() == Some(api_server) {
+        if OIDC_SESSION.read().unwrap().warmed_api_server.as_deref() == Some(api_server) {
             return;
         }
         // This URL is used to detect the appropriate TLS implementation for the server.
         let login_option_url = format!("{}/api/login-options", api_server);
         let _ = create_http_client_with_url(&login_option_url);
-        write_guard.warmed_api_server = Some(api_server.to_owned());
+        OIDC_SESSION.write().unwrap().warmed_api_server = Some(api_server.to_owned());
     }
 
     fn auth(
@@ -173,7 +183,7 @@ impl OidcSession {
         })
         .to_string();
         let resp = crate::post_request_sync(format!("{}/api/oidc/auth", api_server), body, "")?;
-        HbbHttpResponse::parse(&resp)
+        Ok(HbbHttpResponse::parse(&resp).unwrap_or(HbbHttpResponse::DataTypeFormat))
     }
 
     fn query(
@@ -190,37 +200,66 @@ impl OidcSession {
         #[derive(Deserialize)]
         struct HttpResponseBody {
             body: String,
+            status_code: u16,
         }
 
         let resp =
             crate::http_request_sync(url.to_string(), "GET".to_owned(), None, "{}".to_owned())?;
         let resp = serde_json::from_str::<HttpResponseBody>(&resp)?;
-        HbbHttpResponse::parse(&resp.body)
+        if matches!(resp.status_code, 408 | 429 | 500..=599) {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
+        let parsed = Self::parse_query_response(&resp.body);
+        if !(200..300).contains(&resp.status_code) && matches!(parsed, HbbHttpResponse::Data(_)) {
+            return Ok(HbbHttpResponse::DataTypeFormat);
+        }
+        Ok(parsed)
+    }
+
+    fn parse_query_response(body: &str) -> HbbHttpResponse<AuthBody> {
+        match HbbHttpResponse::<AuthBody>::parse(body) {
+            Ok(HbbHttpResponse::Data(auth)) => match auth.r#type.as_str() {
+                "access_token" if !auth.access_token.trim().is_empty() => {
+                    HbbHttpResponse::Data(auth)
+                }
+                "email_check" if !auth.secret.is_empty() => HbbHttpResponse::Data(auth),
+                _ => HbbHttpResponse::DataTypeFormat,
+            },
+            Ok(HbbHttpResponse::Error(message)) if !message.is_empty() => {
+                HbbHttpResponse::Error(message)
+            }
+            _ => {
+                // Older self-hosted servers also use the console error envelope.
+                #[derive(Deserialize)]
+                struct ErrorResponse {
+                    code: i32,
+                    message: String,
+                }
+                if let Ok(error) = serde_json::from_str::<ErrorResponse>(body) {
+                    if error.code != 0 && !error.message.is_empty() {
+                        return HbbHttpResponse::Error(error.message);
+                    }
+                }
+                HbbHttpResponse::DataTypeFormat
+            }
+        }
     }
 
     fn reset(&mut self) {
         self.state_msg = REQUESTING_ACCOUNT_AUTH;
         self.failed_msg = "".to_owned();
-        self.running = false;
         self.code_url = None;
         self.auth_body = None;
     }
 
-    fn before_task(&mut self) {
-        self.reset();
-        self.running = true;
-    }
-
-    fn after_task(&mut self) {
-        self.running = false;
-    }
-
     fn start_auth_attempt(&mut self) -> u64 {
+        self.reset();
         self.auth_attempt = self.auth_attempt.wrapping_add(1);
         self.auth_attempt
     }
 
     fn cancel_auth_attempt(&mut self) {
+        self.reset();
         self.auth_attempt = self.auth_attempt.wrapping_add(1);
     }
 
@@ -255,13 +294,12 @@ impl OidcSession {
         auth_attempt: u64,
     ) {
         let auth_request_res = Self::auth(&api_server, &op, &id, &uuid);
-        log::info!("Request oidc auth result: {:?}", &auth_request_res);
         if !Self::auth_attempt_is_current(auth_attempt) {
             return;
         }
         let code_url = match auth_request_res {
-            Ok(HbbHttpResponse::<_>::Data(code_url)) => code_url,
-            Ok(HbbHttpResponse::<_>::Error(err)) => {
+            Ok(HbbHttpResponse::<_>::Data(code_url)) if code_url.is_valid() => code_url,
+            Ok(HbbHttpResponse::<_>::Error(err)) if !err.is_empty() => {
                 Self::set_state_if_current(auth_attempt, REQUESTING_ACCOUNT_AUTH, err);
                 return;
             }
@@ -269,12 +307,16 @@ impl OidcSession {
                 Self::set_state_if_current(
                     auth_attempt,
                     REQUESTING_ACCOUNT_AUTH,
-                    "Invalid auth response".to_owned(),
+                    INVALID_AUTH_RESPONSE.to_owned(),
                 );
                 return;
             }
-            Err(err) => {
-                Self::set_state_if_current(auth_attempt, REQUESTING_ACCOUNT_AUTH, err.to_string());
+            Err(_) => {
+                Self::set_state_if_current(
+                    auth_attempt,
+                    REQUESTING_ACCOUNT_AUTH,
+                    "Network error".to_owned(),
+                );
                 return;
             }
         };
@@ -301,25 +343,24 @@ impl OidcSession {
                     if !session.is_current_auth_attempt(auth_attempt) {
                         return;
                     }
-                    if auth_body.r#type == "access_token" {
-                        if remember_me {
-                            LocalConfig::set_option(
-                                "access_token".to_owned(),
-                                auth_body.access_token.clone(),
-                            );
-                            LocalConfig::set_option(
-                                "user_info".to_owned(),
-                                serde_json::json!({
-                                    "name": auth_body.user.name,
-                                    "display_name": auth_body.user.display_name,
-                                    "avatar": auth_body.user.avatar,
-                                    "status": auth_body.user.status
-                                })
-                                .to_string(),
-                            );
-                        }
+                    if auth_body.r#type == "access_token" && remember_me {
+                        LocalConfig::set_option(
+                            "access_token".to_owned(),
+                            auth_body.access_token.clone(),
+                        );
+                        LocalConfig::set_option(
+                            "user_info".to_owned(),
+                            serde_json::json!({
+                                "name": auth_body.user.name,
+                                "display_name": auth_body.user.display_name,
+                                "avatar": auth_body.user.avatar,
+                                "status": auth_body.user.status
+                            })
+                            .to_string(),
+                        );
                     }
                     session.set_state(LOGIN_ACCOUNT_AUTH, "".to_owned());
+                    session.code_url = None;
                     session.auth_body = Some(auth_body);
                     return;
                 }
@@ -332,12 +373,17 @@ impl OidcSession {
                     }
                 }
                 Ok(_) => {
-                    // ignore
+                    // Redemption is single use. Polling again hides a bad response
+                    // behind an expired code and cannot recover the token.
+                    Self::set_state_if_current(
+                        auth_attempt,
+                        WAITING_ACCOUNT_AUTH,
+                        INVALID_AUTH_RESPONSE.to_owned(),
+                    );
+                    return;
                 }
-                Err(err) => {
-                    log::trace!("Failed query oidc {}", err);
-                    // ignore
-                }
+                // Retry transient transport errors. The URL contains a private poll code.
+                Err(_) => {}
             }
             Self::sleep(QUERY_INTERVAL_SECS);
         }
@@ -348,15 +394,11 @@ impl OidcSession {
     }
 
     fn set_state(&mut self, state_msg: &'static str, failed_msg: String) {
+        if !failed_msg.is_empty() {
+            self.code_url = None;
+        }
         self.state_msg = state_msg;
         self.failed_msg = failed_msg;
-    }
-
-    fn wait_stop_querying() {
-        let wait_secs = 0.3;
-        while OIDC_SESSION.read().unwrap().running {
-            Self::sleep(wait_secs);
-        }
     }
 
     pub fn account_auth(
@@ -366,18 +408,12 @@ impl OidcSession {
         uuid: String,
         remember_me: bool,
     ) {
+        // Every write is guarded by the attempt id, so a retry need not wait
+        // for the previous HTTP request to time out.
         let auth_attempt = OIDC_SESSION.write().unwrap().start_auth_attempt();
-        Self::wait_stop_querying();
-        {
-            let mut session = OIDC_SESSION.write().unwrap();
-            if !session.is_current_auth_attempt(auth_attempt) {
-                return;
-            }
-            session.before_task();
-        }
+        let api_server = api_server.trim_end_matches('/').to_owned();
         std::thread::spawn(move || {
             Self::auth_task(api_server, op, id, uuid, remember_me, auth_attempt);
-            OIDC_SESSION.write().unwrap().after_task();
         });
     }
 
@@ -396,5 +432,86 @@ impl OidcSession {
 
     pub fn get_result() -> AuthResult {
         OIDC_SESSION.read().unwrap().get_result_()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_nullable_admin_flag_and_minimal_legacy_user() {
+        for user in [
+            serde_json::json!({"name":"demo", "status":1, "is_admin":null,
+                "info":{"email_verification":false,"login_device_whitelist":[]}}),
+            serde_json::json!({"name":"demo"}),
+        ] {
+            let body = serde_json::json!({
+                "type":"access_token", "access_token":"sample", "user":user
+            });
+            let HbbHttpResponse::Data(auth) = OidcSession::parse_query_response(&body.to_string())
+            else {
+                panic!("valid native login was discarded");
+            };
+            assert_eq!(auth.user.name, "demo");
+            assert!(!auth.user.is_admin.unwrap_or_default());
+        }
+    }
+
+    #[test]
+    fn supports_pending_and_console_errors_without_accepting_missing_credentials() {
+        for (body, expected) in [
+            (
+                r#"{"error":"No authed oidc is found"}"#,
+                "No authed oidc is found",
+            ),
+            (
+                r#"{"code":101,"message":"OauthBindingRequired","data":null}"#,
+                "OauthBindingRequired",
+            ),
+            (r#"{"error":"LoginFailed"}"#, "LoginFailed"),
+        ] {
+            assert!(matches!(OidcSession::parse_query_response(body),
+                HbbHttpResponse::Error(message) if message == expected));
+        }
+        for body in [
+            r#"{"type":"access_token","access_token":"","user":{"name":"demo"}}"#,
+            r#"{"type":"email_check","user":{"name":"demo"}}"#,
+            r#"{"unexpected":true}"#,
+        ] {
+            assert!(matches!(
+                OidcSession::parse_query_response(body),
+                HbbHttpResponse::DataTypeFormat
+            ));
+        }
+        assert!(matches!(
+            OidcSession::parse_query_response(
+                r#"{"type":"email_check","secret":"challenge","user":{"name":"demo"}}"#
+            ),
+            HbbHttpResponse::Data(_)
+        ));
+    }
+
+    #[test]
+    fn accepts_only_browser_links_and_clears_cancelled_attempts() {
+        let mut session = OidcSession::new();
+        let attempt = session.start_auth_attempt();
+        let mut auth = OidcAuthUrl {
+            code: "sample".into(),
+            url: Url::parse("https://example.com/login").unwrap(),
+        };
+        assert!(auth.is_valid());
+        session.code_url = Some(auth.clone());
+        session.cancel_auth_attempt();
+        assert!(!session.is_current_auth_attempt(attempt));
+        assert!(session.get_result_().url.is_none());
+        for url in [
+            "file:///login",
+            "custom:login",
+            "https://a:b@example.com/login",
+        ] {
+            auth.url = Url::parse(url).unwrap();
+            assert!(!auth.is_valid());
+        }
     }
 }

@@ -296,5 +296,18 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("wayland-drm-tip", "For unattended access on Wayland, try DRM screen capture, or use X11 if it does not work."),
         ("login-wayland-drm-tip", "To access the Wayland login screen, try DRM screen capture or switch it to X11."),
         ("unicode-input-tip", "Capture Unicode text sent by tools such as KeePassXC Auto-Type. Requires input source 1."),
+        ("Sign in with browser", "Sign in with browser"),
+        ("Single sign-on", "Single sign-on (SSO)"),
+        ("Requesting account auth", "Preparing your sign-in link…"),
+        ("Waiting account auth", "Complete sign-in in your browser, then return here."),
+        ("LoginFailed", "Sign-in failed. Sign in again in your browser and retry."),
+        ("OauthExpired", "This sign-in link expired. Start again."),
+        ("OauthBindingRequired", "Link this provider to your account in the web console first."),
+        ("OauthAuthorizationCancelled", "Sign-in was cancelled in the browser."),
+        ("OauthApprovalUnavailable", "The browser session is no longer valid. Sign in again before approving."),
+        ("OauthNativeVerification", "Complete extra verification through browser sign-in or use your password."),
+        ("OauthFailed", "The identity provider could not complete sign-in. Try again."),
+        ("Invalid auth response", "Invalid sign-in response. Check the API server address and try again."),
+        ("Login options unavailable", "Could not load sign-in options. Check the server connection."),
     ].iter().cloned().collect();
 }

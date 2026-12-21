@@ -834,5 +834,18 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enable Unicode input", ""),
         ("unicode-input-tip", ""),
         ("Remote terminal access requires an active desktop session", ""),
+        ("Sign in with browser", ""),
+        ("Single sign-on", ""),
+        ("Requesting account auth", ""),
+        ("Waiting account auth", ""),
+        ("LoginFailed", ""),
+        ("OauthExpired", ""),
+        ("OauthBindingRequired", ""),
+        ("OauthAuthorizationCancelled", ""),
+        ("OauthApprovalUnavailable", ""),
+        ("OauthNativeVerification", ""),
+        ("OauthFailed", ""),
+        ("Invalid auth response", ""),
+        ("Login options unavailable", ""),
     ].iter().cloned().collect();
 }

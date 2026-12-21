@@ -121,7 +121,7 @@ class UserModel {
     try {
       return json.decode(userInfo);
     } catch (e) {
-      debugPrint('Failed to get local user info "$userInfo": $e');
+      debugPrint('Failed to get local user info (${e.runtimeType})');
     }
     return null;
   }
@@ -199,7 +199,7 @@ class UserModel {
     try {
       body = jsonDecode(decode_http_response(resp));
     } catch (e) {
-      debugPrint("login: jsonDecode resp body failed: ${e.toString()}");
+      debugPrint("login: invalid response (${e.runtimeType})");
       if (resp.statusCode != 200) {
         BotToast.showText(
             contentColor: Colors.red, text: 'HTTP ${resp.statusCode}');
@@ -217,16 +217,12 @@ class UserModel {
   }
 
   LoginResponse getLoginResponseFromAuthBody(Map<String, dynamic> body) {
-    final LoginResponse loginResponse;
-    try {
-      loginResponse = LoginResponse.fromJson(body);
-    } catch (e) {
-      debugPrint("login: jsonDecode LoginResponse failed: ${e.toString()}");
-      rethrow;
-    }
-
+    final loginResponse = LoginResponse.fromJson(body);
     final isLogInDone = loginResponse.type == HttpType.kAuthResTypeToken &&
-        loginResponse.access_token != null;
+        (loginResponse.access_token?.trim().isNotEmpty ?? false);
+    if (loginResponse.type == HttpType.kAuthResTypeToken && !isLogInDone) {
+      throw const FormatException('Invalid auth response');
+    }
     if (isLogInDone && loginResponse.user != null) {
       _parseAndUpdateUser(loginResponse.user!);
     }
@@ -237,9 +233,10 @@ class UserModel {
   /// Throws on network failures, non-success responses, and invalid response
   /// data. Returns an empty list when no API server is configured or a
   /// successful response contains no third-party login options.
-  static Future<List<dynamic>> queryOidcLoginOptions() async {
-    final url = await bind.mainGetApiServer();
-    if (url.trim().isEmpty) return [];
+  static Future<List<Map<String, String>>> queryOidcLoginOptions() async {
+    final url =
+        (await bind.mainGetApiServer()).trim().replaceFirst(RegExp(r'/+$'), '');
+    if (url.isEmpty) return [];
     final resp = await http.get(Uri.parse('$url/api/login-options'));
     const successStatusCodeStart = 200;
     const successStatusCodeEnd = 300;
@@ -248,18 +245,57 @@ class UserModel {
       throw RequestException(
           resp.statusCode, resp.reasonPhrase ?? 'Request failed');
     }
-    final List<String> ops = [];
-    for (final item in jsonDecode(resp.body)) {
-      ops.add(item as String);
+    return parseOidcLoginOptions(decode_http_response(resp));
+  }
+
+  static List<Map<String, String>> parseOidcLoginOptions(String body) {
+    final options = jsonDecode(body);
+    if (options is! List) throw const FormatException('Invalid login options');
+    final providers = <String, Map<String, String>>{};
+    final legacy = <String>[];
+    var malformed = false;
+    void add(dynamic name, [dynamic icon]) {
+      if (name is! String || name.trim().isEmpty) {
+        malformed = true;
+        return;
+      }
+      // The op is a case-sensitive server identifier, independent of its label.
+      providers.putIfAbsent(
+          name,
+          () => {
+                'name': name,
+                if (icon is String && icon.trim().isNotEmpty) 'icon': icon,
+              });
     }
-    for (final item in ops) {
+
+    for (final item in options.whereType<String>()) {
       if (item.startsWith('common-oidc/')) {
-        return jsonDecode(item.substring('common-oidc/'.length));
+        try {
+          final entries = jsonDecode(item.substring('common-oidc/'.length));
+          if (entries is! List) throw const FormatException();
+          for (final entry in entries) {
+            if (entry is Map) {
+              add(entry['name'], entry['icon']);
+            } else {
+              malformed = true;
+            }
+          }
+        } on FormatException {
+          malformed = true;
+        }
+      } else if (item.startsWith('oidc/')) {
+        legacy.add(item.substring('oidc/'.length));
       }
     }
-    return ops
-        .where((item) => item.startsWith('oidc/'))
-        .map((item) => {'name': item.substring('oidc/'.length)})
-        .toList();
+    if (providers.isEmpty || malformed) {
+      for (final name in legacy) {
+        add(name);
+      }
+    }
+    if (providers.isEmpty && malformed) {
+      throw const FormatException('Invalid login options');
+    }
+    final webAuth = providers.remove('webauth');
+    return [...providers.values, if (webAuth != null) webAuth];
   }
 }
