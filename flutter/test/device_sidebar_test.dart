@@ -11,6 +11,7 @@ void main() {
   Widget page(
           {double width = 240,
           bool restricted = false,
+          HomeSection section = HomeSection.device,
           bool dark = false,
           required void Function(HomeSection, [String?]) onSelect,
           VoidCallback? settings}) =>
@@ -24,7 +25,7 @@ void main() {
               child: DeviceSidebar(
                 devices: devices,
                 translate: (label) => label,
-                section: HomeSection.device,
+                section: section,
                 selectedId: '12',
                 showAll: !restricted,
                 showFavorites: !restricted,
@@ -68,6 +69,31 @@ void main() {
     await tester.tap(find.text('My devices'));
     await tester.pumpAndSettle();
     expect(find.text('Office computer'), findsNWidgets(2));
+  });
+
+  testWidgets(
+      'settings selection clears the device highlight and keeps the list mounted',
+      (tester) async {
+    Widget surface(HomeSection section) => page(
+          section: section,
+          onSelect: (_, [id]) {},
+          settings: () {},
+        );
+    await tester.pumpWidget(surface(HomeSection.device));
+    final row = find.byKey(const ValueKey('device-12'));
+    final original = tester.element(row);
+    expect(tester.widget<Semantics>(row).properties.selected, isTrue);
+    await tester.pumpWidget(surface(HomeSection.settings));
+    await tester.pumpAndSettle();
+    expect(tester.element(row), same(original));
+    expect(tester.widget<Semantics>(row).properties.selected, isFalse);
+    await tester.pumpWidget(surface(HomeSection.all));
+    await tester.tap(find.text('My devices'));
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    await tester.pumpWidget(surface(HomeSection.device));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Semantics>(row).properties.selected, isTrue);
   });
 
   testWidgets('compact dark sidebar respects hidden entries and reduced motion',

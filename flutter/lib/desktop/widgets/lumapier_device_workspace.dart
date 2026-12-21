@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/peer_tab_page.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
+import 'package:flutter_hbb/models/ab_model.dart' show ForcePullAb;
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -13,6 +14,7 @@ import 'package:get/get.dart';
 
 import 'device_sidebar.dart';
 import 'lumapier_device_detail.dart';
+import 'lumapier_directory.dart';
 import 'main_window.dart';
 
 typedef HomeDevice = ({Peer peer, PeerTabIndex tab});
@@ -36,6 +38,10 @@ List<HomeDevice> homeDevices(Map<PeerTabIndex, List<Peer>> sources,
         devices[peer.id] = (peer: peer, tab: tab);
       }
     }
+  }
+  if (devices.length > 8) {
+    // A directory selection outside the most recent eight stays visible.
+    return [devices[selectedId]!, ...devices.values.take(7)];
   }
   return devices.values.toList(growable: false);
 }
@@ -64,7 +70,7 @@ class _DeviceWorkspaceState extends State<LumaPierDeviceWorkspace>
     gFFI.abModel.peersModel,
     gFFI.groupModel.peersModel,
   ]);
-  final _directory = const PeerTabPage();
+  bool _showLibrary = false;
   HomeSection? _section;
   String? _selectedId;
   Timer? _refresh;
@@ -109,7 +115,10 @@ class _DeviceWorkspaceState extends State<LumaPierDeviceWorkspace>
             ? const Duration(milliseconds: 250)
             : Duration(seconds: _publicServer ? 20 : 6), () {
       if (!mounted) return;
-      if (isInHomePage()) {
+      // In the embedded settings view the device list is still visible.
+      if (context.getInheritedWidgetOfExactType<MainWindowPanelScope>() !=
+              null ||
+          isInHomePage()) {
         bind.queryOnlines(ids: _ids);
         _queries++;
       }
@@ -130,195 +139,240 @@ class _DeviceWorkspaceState extends State<LumaPierDeviceWorkspace>
       !isOptionFixed(kOptionPeerTabVisible) &&
       !isOptionFixed(kOptionPeerTabIndex);
 
+  void _refreshDevices() {
+    if (!mounted) return;
+    final tabs = _allowedTabs;
+    if (tabs.contains(PeerTabIndex.recent.index)) bind.mainLoadRecentPeers();
+    if (tabs.contains(PeerTabIndex.fav.index)) bind.mainLoadFavPeers();
+    if (gFFI.userModel.isLogin) {
+      if (tabs.contains(PeerTabIndex.ab.index)) {
+        gFFI.abModel.pullAb(force: ForcePullAb.current, quiet: true);
+      }
+      if (tabs.contains(PeerTabIndex.group.index)) gFFI.groupModel.pull();
+    }
+    _queries = 0;
+    _scheduleRefresh(immediate: true);
+  }
+
   void _navigate(HomeSection section, [String? id]) {
     FocusScope.of(context).unfocus();
+    MainWindowPanelScope.dismiss(context);
     if (_tabs.multiSelectionMode) _tabs.setMultiSelectionMode(false);
-    if (section == HomeSection.all || section == HomeSection.favorites) {
-      final visible = _allowedTabs;
-      if (visible.isEmpty) {
-        if (section == HomeSection.all && _canRestoreTabs) {
-          setState(() {
-            _section = section;
-            _selectedId = null;
-          });
-        }
-        return;
-      }
-      final next = section == HomeSection.favorites
-          ? PeerTabIndex.fav.index
-          : visible.firstWhere((i) => i != PeerTabIndex.fav.index,
-              orElse: () => visible.first);
-      if (!visible.contains(next)) return;
-      if (next != _tabs.currentTab) {
-        _tabs.setCurrentTabCachedPeers([]);
-        _tabs.setCurrentTab(next);
-        if (next == PeerTabIndex.ab.index) {
-          gFFI.abModel.pullAb(force: null, quiet: false);
-        }
-        if (next == PeerTabIndex.group.index) {
-          gFFI.groupModel.pull(force: false);
-        }
-      }
-    }
     setState(() {
       _section = section;
+      _showLibrary = false;
       _selectedId = id;
     });
   }
 
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-        animation: _models,
-        builder: (context, _) => Obx(() {
-          final loggedIn = gFFI.userModel.isLogin;
-          final tabs = _allowedTabs;
-          final recent = tabs.contains(PeerTabIndex.recent.index);
-          final favorites = tabs.contains(PeerTabIndex.fav.index);
-          final devices = homeDevices({
-            if (recent) PeerTabIndex.recent: gFFI.recentPeersModel.peers,
-            if (favorites) PeerTabIndex.fav: gFFI.favoritePeersModel.peers,
-            if (loggedIn && tabs.contains(PeerTabIndex.group.index))
-              PeerTabIndex.group: gFFI.groupModel.peers,
-            if (loggedIn && tabs.contains(PeerTabIndex.ab.index))
-              PeerTabIndex.ab: gFFI.abModel.currentAbPeers,
-          }, selectedId: _selectedId);
-          final ids = devices.map((d) => d.peer.id).toList(growable: false);
-          if (!listEquals(ids, _ids)) {
-            _ids = ids;
-            _queries = 0;
-            _scheduleRefresh(immediate: true);
-          }
+  void _openLibrary(HomeSection section) {
+    final visible = _allowedTabs;
+    if (visible.isEmpty) return;
+    final next = section == HomeSection.favorites
+        ? PeerTabIndex.fav.index
+        : visible.firstWhere((i) => i != PeerTabIndex.fav.index,
+            orElse: () => visible.first);
+    if (!visible.contains(next)) return;
+    FocusScope.of(context).unfocus();
+    if (next != _tabs.currentTab) {
+      _tabs.setCurrentTabCachedPeers([]);
+      _tabs.setCurrentTab(next);
+    }
+    if (next == PeerTabIndex.ab.index) {
+      gFFI.abModel.pullAb(force: null, quiet: false);
+    }
+    if (next == PeerTabIndex.group.index) {
+      gFFI.groupModel.pull(force: false);
+    }
+    setState(() => _showLibrary = true);
+  }
 
-          final current = _section == null
-              ? (devices.isEmpty ? null : devices.first)
-              : devices.firstWhereOrNull((d) => d.peer.id == _selectedId);
-          var section = _section ?? HomeSection.device;
-          if (section == HomeSection.device && current == null) {
-            section = HomeSection.assist;
-          }
-          if (section == HomeSection.favorites || section == HomeSection.all) {
-            section = tabs.isEmpty
-                ? (_canRestoreTabs ? HomeSection.all : HomeSection.assist)
-                : _tabs.currentTab == PeerTabIndex.fav.index
-                    ? HomeSection.favorites
-                    : HomeSection.all;
-          }
-          final id = current?.peer.id;
-          final favorite =
-              favorites && gFFI.favoritePeersModel.peers.any((p) => p.id == id);
-          final canFavorite = favorites &&
-              (favorite ||
-                  recent && gFFI.recentPeersModel.peers.any((p) => p.id == id));
-          final dark = Theme.of(context).brightness == Brightness.dark;
-          final duration = MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 190);
-
-          return LayoutBuilder(builder: (context, box) {
-            final width = box.maxWidth < 580
-                ? 60.0
-                : (box.maxWidth * 0.26).clamp(176.0, 240.0).toDouble();
-            return ColoredBox(
-              color: mainWindowBackground(context),
-              child: Row(children: [
-                SizedBox(
-                    width: width,
-                    child: DeviceSidebar(
-                      translate: translate,
-                      devices: [
-                        for (final device in devices)
-                          (
-                            id: device.peer.id,
-                            name: [
-                              device.peer.alias,
-                              device.peer.hostname,
-                              device.peer.id
-                            ].firstWhere((value) => value.trim().isNotEmpty,
-                                orElse: () => device.peer.id),
-                            platform: device.peer.platform,
-                            online: device.peer.online,
-                          )
-                      ],
-                      selectedId: id,
-                      section: section,
-                      showFavorites: favorites,
-                      showAll: tabs.any((i) => i != PeerTabIndex.fav.index) ||
-                          tabs.isEmpty && _canRestoreTabs,
-                      onSelect: _navigate,
-                      onSettings: bind.isDisableSettings()
-                          ? null
-                          : DesktopTabPage.onAddSetting,
-                      notices: width >= 160
-                          ? widget.notices
-                          : const SizedBox.shrink(),
-                    )),
-                Expanded(
-                    child: Container(
-                  clipBehavior: Clip.antiAlias,
-                  decoration: BoxDecoration(
-                    color: dark
-                        ? const Color(0xff101621)
-                        : const Color(0xfff8fafc),
-                    borderRadius:
-                        const BorderRadius.only(topLeft: Radius.circular(9)),
-                    border: Border.all(
-                        color: Theme.of(context).dividerColor.withOpacity(.1)),
-                  ),
-                  child: Column(children: [
-                    if (width < 160)
-                      ConstrainedBox(
-                        constraints:
-                            BoxConstraints(maxHeight: box.maxHeight * .32),
-                        child: SingleChildScrollView(
-                            primary: false, child: widget.notices),
-                      ),
-                    Expanded(
-                        child: Stack(fit: StackFit.expand, children: [
-                      // This page owns the desktop window listener and both ID
-                      // editors. Keep them alive without leaving focus offstage.
-                      Visibility(
-                        visible: section == HomeSection.assist,
-                        maintainState: true,
-                        child: ExcludeFocus(
-                          excluding: section != HomeSection.assist,
-                          child: Focus(
-                            canRequestFocus: false,
-                            onFocusChange: (focused) {
-                              if (focused) _section ??= HomeSection.assist;
-                            },
-                            child: widget.assistance,
-                          ),
-                        ),
-                      ),
-                      if (section != HomeSection.assist)
-                        TweenAnimationBuilder<double>(
-                          key: ValueKey(id),
-                          tween: Tween(begin: 0, end: 1),
-                          duration: duration,
-                          curve: Curves.easeOutCubic,
-                          builder: (context, t, child) => Opacity(
-                            opacity: t,
-                            child: Transform.translate(
-                                offset: Offset(0, (1 - t) * 8), child: child),
-                          ),
-                          child: current == null
-                              ? Padding(
-                                  padding:
-                                      const EdgeInsets.only(left: 16, top: 18),
-                                  child: _directory,
-                                )
-                              : LumaPierDeviceDetail(
-                                  peer: current.peer,
-                                  tab: current.tab,
-                                  isFavorite: canFavorite ? favorite : null,
-                                ),
-                        ),
-                    ])),
-                  ]),
-                )),
-              ]),
-            );
-          });
-        }),
+  Widget _library(HomeSection section, bool showBack) => Padding(
+        padding: const EdgeInsets.only(left: 16, top: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (showBack)
+              TextButton.icon(
+                onPressed: () => _navigate(section),
+                icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                label: Text(translate(section == HomeSection.favorites
+                    ? 'Favorite devices'
+                    : 'All devices')),
+              ),
+            const Expanded(child: PeerTabPage()),
+          ],
+        ),
       );
+
+  Widget _content(HomeSection section, HomeDevice? device,
+      Map<PeerTabIndex, List<Peer>> sources, bool emptyTabs) {
+    if (section == HomeSection.device && device != null) {
+      final id = device.peer.id;
+      final favorite =
+          sources[PeerTabIndex.fav]?.any((p) => p.id == id) ?? false;
+      final local =
+          sources[PeerTabIndex.recent]?.any((p) => p.id == id) ?? false;
+      return LumaPierDeviceDetail(
+        peer: device.peer,
+        tab: device.tab,
+        isFavorite: sources.containsKey(PeerTabIndex.fav) && (local || favorite)
+            ? favorite
+            : null,
+        hasLocalRecord: local,
+        onRefresh: _refreshDevices,
+      );
+    }
+    if (_showLibrary || emptyTabs) return _library(section, !emptyTabs);
+    return LumaPierDirectory(
+      sources: sources,
+      favoritesOnly: section == HomeSection.favorites,
+      onSelect: (peer) => _navigate(HomeSection.device, peer.id),
+      onOpenLibrary: () => _openLibrary(section),
+    );
+  }
+
+  Widget _pages(
+      BuildContext context,
+      Widget? panel,
+      HomeSection section,
+      HomeDevice? device,
+      Map<PeerTabIndex, List<Peer>> sources,
+      bool emptyTabs) {
+    // The assistance page owns the desktop listener and ID editors. Keep
+    // it mounted, with focus and tickers disabled while another page is open.
+    final workspace = MainWindowPages(
+      selected: section == HomeSection.assist ? 0 : 1,
+      pages: [
+        Focus(
+          canRequestFocus: false,
+          onFocusChange: (focused) {
+            if (focused) _section ??= HomeSection.assist;
+          },
+          child: widget.assistance,
+        ),
+        if (section != HomeSection.assist)
+          TweenAnimationBuilder<double>(
+            key: ValueKey((section, device?.peer.id, _showLibrary)),
+            tween: Tween(begin: 0, end: 1),
+            duration: MediaQuery.disableAnimationsOf(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 170),
+            curve: Curves.easeOutCubic,
+            builder: (context, t, child) => Opacity(opacity: t, child: child),
+            child: _content(section, device, sources, emptyTabs),
+          ),
+      ],
+    );
+    return MainWindowPages(
+      selected: panel == null ? 0 : 1,
+      pages: [workspace, if (panel != null) panel],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final panel = MainWindowPanelScope.maybeOf(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return AnimatedBuilder(
+      animation: _models,
+      builder: (context, _) => Obx(() {
+        final loggedIn = gFFI.userModel.isLogin;
+        final tabs = _allowedTabs;
+        final favorites = tabs.contains(PeerTabIndex.fav.index);
+        final showAll = tabs.any((i) => i != PeerTabIndex.fav.index) ||
+            tabs.isEmpty && _canRestoreTabs;
+        final sources = {
+          if (tabs.contains(PeerTabIndex.recent.index))
+            PeerTabIndex.recent: gFFI.recentPeersModel.peers,
+          if (favorites) PeerTabIndex.fav: gFFI.favoritePeersModel.peers,
+          if (loggedIn && tabs.contains(PeerTabIndex.group.index))
+            PeerTabIndex.group: gFFI.groupModel.peers,
+          if (loggedIn && tabs.contains(PeerTabIndex.ab.index))
+            PeerTabIndex.ab: gFFI.abModel.currentAbPeers,
+        };
+        final devices = homeDevices(sources, selectedId: _selectedId);
+        final ids = devices.map((d) => d.peer.id).toList(growable: false);
+        if (!listEquals(ids, _ids)) {
+          _ids = ids;
+          _queries = 0;
+          _scheduleRefresh(immediate: true);
+        }
+
+        final current = _section == null
+            ? (devices.isEmpty ? null : devices.first)
+            : devices.firstWhereOrNull((d) => d.peer.id == _selectedId);
+        var section = _section ?? HomeSection.device;
+        if (section == HomeSection.device && current == null ||
+            section == HomeSection.all && !showAll ||
+            section == HomeSection.favorites && !favorites) {
+          section = HomeSection.assist;
+        }
+        final pages =
+            _pages(context, panel, section, current, sources, tabs.isEmpty);
+        return LayoutBuilder(builder: (context, box) {
+          final width = box.maxWidth < 580
+              ? 60.0
+              : (box.maxWidth * .26).clamp(176.0, 240.0).toDouble();
+          return ColoredBox(
+            color: mainWindowBackground(context),
+            child: Row(children: [
+              SizedBox(
+                width: width,
+                child: DeviceSidebar(
+                  translate: translate,
+                  devices: [
+                    for (final device in devices)
+                      (
+                        id: device.peer.id,
+                        name: [
+                          device.peer.alias,
+                          device.peer.hostname,
+                          device.peer.id
+                        ].firstWhere((value) => value.trim().isNotEmpty,
+                            orElse: () => device.peer.id),
+                        platform: device.peer.platform,
+                        online: device.peer.online,
+                      )
+                  ],
+                  selectedId: current?.peer.id,
+                  section: panel == null ? section : HomeSection.settings,
+                  showFavorites: favorites,
+                  showAll: showAll,
+                  onSelect: _navigate,
+                  onSettings: bind.isDisableSettings()
+                      ? null
+                      : DesktopTabPage.onAddSetting,
+                  notices:
+                      width >= 160 ? widget.notices : const SizedBox.shrink(),
+                ),
+              ),
+              Expanded(
+                  child: Container(
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  color:
+                      dark ? const Color(0xff101621) : const Color(0xfff8fafc),
+                  borderRadius:
+                      const BorderRadius.only(topLeft: Radius.circular(9)),
+                  border: Border.all(
+                      color: Theme.of(context).dividerColor.withOpacity(.1)),
+                ),
+                child: Column(children: [
+                  if (width < 160)
+                    ConstrainedBox(
+                      constraints:
+                          BoxConstraints(maxHeight: box.maxHeight * .32),
+                      child: SingleChildScrollView(
+                          primary: false, child: widget.notices),
+                    ),
+                  Expanded(child: pages),
+                ]),
+              )),
+            ]),
+          );
+        });
+      }),
+    );
+  }
 }

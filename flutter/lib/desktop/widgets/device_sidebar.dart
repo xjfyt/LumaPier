@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-enum HomeSection { device, all, assist, favorites }
+enum HomeSection { device, all, assist, favorites, settings }
 
 // Only the display fields needed by the sidebar leave the peer models.
 typedef SidebarDevice = ({
@@ -41,6 +41,16 @@ class DeviceSidebar extends StatefulWidget {
 class _DeviceSidebarState extends State<DeviceSidebar> {
   bool _devicesOpen = true;
   bool _assistOpen = true;
+
+  @override
+  void didUpdateWidget(DeviceSidebar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((oldWidget.section == HomeSection.all ||
+            oldWidget.section == HomeSection.favorites) &&
+        widget.section == HomeSection.device) {
+      _devicesOpen = true;
+    }
+  }
 
   IconData _platformIcon(String platform) => switch (platform.toLowerCase()) {
         'windows' => Icons.window_rounded,
@@ -227,6 +237,7 @@ class _DeviceSidebarState extends State<DeviceSidebar> {
               padding: const EdgeInsets.symmetric(vertical: 7),
               child: tile(widget.translate('Settings'), Icons.settings_outlined,
                   widget.onSettings!,
+                  selected: widget.section == HomeSection.settings,
                   topLevel: true),
             ),
           ],
