@@ -8,6 +8,7 @@ import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
@@ -35,7 +36,7 @@ class _OutgoingClient extends Fake implements RustdeskImpl {
     if (name == 'Control Remote Desktop') {
       return 'Eine Verbindung zum entfernten Desktop herstellen';
     }
-    return name == 'Connect' ? 'Verbinden' : '';
+    return name == 'Connect' ? 'Verbinden' : name;
   }
 
   @override
@@ -89,5 +90,49 @@ void main() {
     expect(tester.getRect(field).bottom, lessThan(tester.getRect(connect).top));
     expect(tester.widget<TextField>(field).controller!.selection,
         const TextSelection.collapsed(offset: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets(
+      'assistance shortcuts only fill the ID and respect hidden history',
+      (tester) async {
+    isTest = true;
+    final client = _OutgoingClient();
+    platformFFI.setBindingForTesting(client);
+    await initGlobalFFI();
+    gFFI.recentPeersModel.peers = [
+      Peer.fromJson({'id': '123456789', 'alias': 'Studio'}),
+    ];
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(680, 632);
+    addTearDown(tester.view.reset);
+    final field = find.byType(TextField);
+    final connect = find.widgetWithText(ElevatedButton, 'Verbinden');
+    await tester.pumpWidget(MaterialApp(
+      theme: MyTheme.lightTheme,
+      home: const Scaffold(body: ConnectionPage(localDevice: Text('Local'))),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Remote assistance'), findsOneWidget);
+    expect(find.text('Studio'), findsNothing);
+    expect(tester.widget<ElevatedButton>(connect).onPressed, isNull);
+    expect(tester.getRect(field).right, lessThan(tester.getRect(connect).left));
+
+    gFFI.peerTabModel.setTabVisible(PeerTabIndex.recent.index, true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Studio'));
+    await tester.pumpAndSettle();
+    client.previousId.complete('999999');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, '123 456 789');
+    expect(tester.widget<ElevatedButton>(connect).onPressed, isNotNull);
+
+    tester.view.physicalSize = const Size(300, 450);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.getRect(field).bottom, lessThan(tester.getRect(connect).top));
+    gFFI.peerTabModel.setTabVisible(PeerTabIndex.recent.index, false);
+    await tester.pumpAndSettle();
+    expect(find.text('Studio'), findsNothing);
+    expect(tester.widget<TextField>(field).controller!.text, '123 456 789');
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }

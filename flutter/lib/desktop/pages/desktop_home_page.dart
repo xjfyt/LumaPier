@@ -79,31 +79,151 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   Widget _localDevice(BuildContext context, bool outgoing) {
     final theme = Theme.of(context);
+    if (outgoing) {
+      return Container(
+        decoration: assistanceCardDecoration(theme),
+        padding: const EdgeInsets.all(20),
+        child: Text(translate('outgoing_only_desk_tip')),
+      );
+    }
+    final model = gFFI.serverModel;
+    final detail = TextStyle(
+        fontSize: 13, color: theme.colorScheme.onSurface.withOpacity(.66));
+    final canEdit = !bind.isDisableSettings();
     return Container(
-      constraints: const BoxConstraints(maxWidth: 720),
-      decoration: BoxDecoration(
-        color: theme.brightness == Brightness.light
-            ? Colors.white
-            : const Color(0xff19222d),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: theme.colorScheme.onSurface.withOpacity(.1)),
-      ),
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Column(children: [
-        buildTip(context),
-        if (!outgoing)
-          LayoutBuilder(builder: (context, box) {
-            final width = box.maxWidth >= 450 ? box.maxWidth / 2 : box.maxWidth;
-            return Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                SizedBox(width: width, child: buildIDBoard(context)),
-                SizedBox(width: width, child: buildPasswordBoard(context)),
-              ],
-            );
-          }),
+      decoration: assistanceCardDecoration(theme),
+      padding: const EdgeInsets.all(20),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(
+              child: Text(translate('This device'),
+                  style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.w600))),
+          if (canEdit) buildPopupMenu(context),
+        ]),
+        const SizedBox(height: 8),
+        Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(translate('Allow remote assistance'), style: detail),
+              const OnlineStatusWidget(compact: true),
+            ]),
+        const Divider(height: 30),
+        AnimatedBuilder(
+          animation: model,
+          builder: (context, _) {
+            final allowPassword = model.approveMode != 'click';
+            final showCode = allowPassword &&
+                model.verificationMethod != kUsePermanentPassword;
+            final verification = switch (model.verificationMethod) {
+              kUseTemporaryPassword => 'Use one-time password',
+              kUsePermanentPassword => 'Use permanent password',
+              _ => 'Use both passwords',
+            };
+            final method = [
+              if (allowPassword) translate(verification),
+              if (model.approveMode == 'click')
+                translate('Accept sessions via click'),
+              if (allowPassword && model.approveMode != 'password')
+                translate('Accept sessions via both'),
+            ].join(' · ');
+            return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  LayoutBuilder(builder: (context, box) {
+                    final half = showCode && box.maxWidth >= 445;
+                    final width = half ? (box.maxWidth - 24) / 2 : box.maxWidth;
+                    return Wrap(spacing: 24, runSpacing: 10, children: [
+                      SizedBox(
+                          width: width,
+                          child: _localValue(context, model.serverId,
+                              label: translate('This device ID'))),
+                      if (showCode)
+                        SizedBox(
+                            width: width,
+                            child: _localValue(context, model.serverPasswd,
+                                label: translate('One-time Password'),
+                                password: true)),
+                    ]);
+                  }),
+                  const SizedBox(height: 10),
+                  Row(children: [
+                    Expanded(
+                        child: Wrap(spacing: 12, runSpacing: 4, children: [
+                      Text(translate('Verification method'), style: detail),
+                      Text(method, style: const TextStyle(fontSize: 13)),
+                    ])),
+                    if (canEdit)
+                      IconButton(
+                        icon: const Icon(Icons.edit_outlined, size: 17),
+                        tooltip: translate('Change Password'),
+                        onPressed: () => DesktopSettingPage.switch2page(
+                            SettingsTabKey.safety),
+                      ),
+                  ]),
+                ]);
+          },
+        ),
       ]),
     );
+  }
+
+  Widget _localValue(BuildContext context, TextEditingController controller,
+      {required String label, bool password = false}) {
+    final theme = Theme.of(context);
+    final generating = translate('Generating ...');
+    bool available(String value) =>
+        value.isNotEmpty && value != '-' && value != generating;
+    Future<void> copy() async {
+      if (!available(controller.text)) return;
+      await Clipboard.setData(ClipboardData(text: controller.text));
+      showToast(translate('Copied'));
+    }
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(label,
+          style: TextStyle(
+              fontSize: 13,
+              color: theme.colorScheme.onSurface.withOpacity(.66))),
+      Row(children: [
+        Expanded(
+            child: GestureDetector(
+          onDoubleTap: copy,
+          child: TextField(
+            readOnly: true,
+            controller: controller,
+            style: const TextStyle(fontSize: 21, fontWeight: FontWeight.w600),
+            decoration: const InputDecoration(
+              isDense: true,
+              border: InputBorder.none,
+              contentPadding: EdgeInsets.symmetric(vertical: 8),
+            ),
+          ).workaroundFreezeLinuxMint(),
+        )),
+        if (password)
+          Obx(() => svcStopped.value
+              ? const SizedBox.shrink()
+              : AnimatedRotationWidget(
+                  onPressed: () => bind.mainUpdateTemporaryPassword(),
+                  child: Tooltip(
+                      message: translate('Refresh Password'),
+                      child: const Padding(
+                          padding: EdgeInsets.all(10),
+                          child: Icon(Icons.refresh, size: 20))),
+                ))
+        else
+          ValueListenableBuilder(
+            valueListenable: controller,
+            builder: (context, value, _) => IconButton(
+              icon: const Icon(Icons.copy_outlined, size: 18),
+              tooltip: translate('Copy ID'),
+              onPressed: available(value.text) ? copy : null,
+            ),
+          ),
+      ]),
+    ]);
   }
 
   Widget _buildBlock({required Widget child}) {
@@ -546,7 +666,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               exit(0);
             }
           },
-          child: Text(quitButtonText.isEmpty ? translate('Quit') : quitButtonText),
+          child:
+              Text(quitButtonText.isEmpty ? translate('Quit') : quitButtonText),
         ),
       ).marginAll(14);
     }
@@ -625,16 +746,16 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                           ? <Widget>[
                               Center(
                                   child: FixedWidthButton(
-                                      width: 150,
-                                      padding: 8,
-                                      isOutline: true,
-                                      text: translate(btnText),
-                                      textColor: Colors.white,
-                                      borderColor: Colors.white,
-                                      textSize: 20,
-                                      radius: 10,
-                                      onTap: onPressed,
-                                    ))
+                                width: 150,
+                                padding: 8,
+                                isOutline: true,
+                                text: translate(btnText),
+                                textColor: Colors.white,
+                                borderColor: Colors.white,
+                                textSize: 20,
+                                radius: 10,
+                                onTap: onPressed,
+                              ))
                             ]
                           : <Widget>[]) +
                       (help != null
@@ -744,7 +865,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
     bool isChattyMethod(String methodName) {
       switch (methodName) {
-        case kWindowBumpMouse: return true;
+        case kWindowBumpMouse:
+          return true;
       }
 
       return false;
@@ -753,7 +875,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     rustDeskWinManager.setMethodHandler((call, fromWindowId) async {
       if (!isChattyMethod(call.method)) {
         debugPrint(
-          "[Main] call ${call.method} with args ${call.arguments} from window $fromWindowId");
+            "[Main] call ${call.method} with args ${call.arguments} from window $fromWindowId");
       }
       if (call.method == kWindowMainWindowOnTop) {
         windowOnTop(null);
@@ -782,9 +904,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           loginMethod: call.arguments['loginMethod'] ?? '',
         );
       } else if (call.method == kWindowBumpMouse) {
-        return RdPlatformChannel.instance.bumpMouse(
-          dx: call.arguments['dx'],
-          dy: call.arguments['dy']);
+        return RdPlatformChannel.instance
+            .bumpMouse(dx: call.arguments['dx'], dy: call.arguments['dy']);
       } else if (call.method == kWindowEventMoveTabToNewWindow) {
         final args = call.arguments.split(',');
         int? windowId;
