@@ -5,7 +5,7 @@ const MAX_PENDING_FRAMES: usize = 4;
 
 /// Feed every packet in order, even when the codec delays or reorders output.
 /// Only a conversion failure or a large burst needs more than one RGB pass.
-pub(super) fn convert_latest<D, P, F, E>(
+pub(crate) fn convert_latest<D, P, F, E>(
     decoder: &mut D,
     packets: &[P],
     mut decode: impl for<'a> FnMut(&'a mut D, &P) -> Result<&'a mut Vec<F>, E>,
