@@ -1,6 +1,20 @@
 lazy_static::lazy_static! {
 pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
+        ("My devices", ""),
+        ("All devices", ""),
+        ("Remote assistance", ""),
+        ("Start assistance", ""),
+        ("Favorite devices", ""),
+        ("Quick launch", ""),
+        ("Unable to save shortcuts", ""),
+        ("Enter desktop", ""),
+        ("Watch mode", ""),
+        ("Port forwarding", ""),
+        ("File transfer", ""),
+        ("Copy ID", ""),
+        ("Online", ""),
+        ("Offline", ""),
         ("Status", ""),
         ("Your Desktop", ""),
         ("desk_tip", ""),
@@ -464,6 +478,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("identical_file_tip", ""),
         ("show_monitors_tip", ""),
         ("View Mode", ""),
+        ("Close the current session before switching modes.", ""),
         ("verify_rustdesk_password_tip", ""),
         ("No need to elevate", ""),
         ("System Sound", ""),
