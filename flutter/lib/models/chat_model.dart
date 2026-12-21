@@ -20,7 +20,6 @@ import '../consts.dart';
 import '../common.dart';
 import '../common/widgets/overlay.dart';
 import '../desktop/pages/server_page.dart' show checkClickTime;
-import '../main.dart';
 import 'model.dart';
 
 class MessageKey {
@@ -387,9 +386,6 @@ class ChatModel with ChangeNotifier {
       return;
     }
     if (text.isEmpty) return;
-    if (desktopType == DesktopType.cm) {
-      await showCmWindow();
-    }
     String? peerId;
     if (id == clientModeID) {
       peerId = session.id;

@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/consts.dart';
-import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -39,7 +38,6 @@ class ServerModel with ChangeNotifier {
   String _temporaryPasswordLength = "";
   bool _allowNumericOneTimePassword = false;
   String _approveMode = "";
-  int _zeroClientLengthCounter = 0;
 
   late String _emptyIdShow;
   late final IDTextEditingController _serverId;
@@ -214,19 +212,6 @@ class ServerModel with ChangeNotifier {
         if (res != null) {
           debugPrint("clients not match!");
           await updateClientState(res);
-        } else {
-          if (_clients.isEmpty) {
-            await hideCmWindow();
-            if (!_stopped &&
-                _clients.isEmpty &&
-                _zeroClientLengthCounter++ == 12) {
-              // 6 second
-              await windowManager.close();
-            }
-          } else {
-            _zeroClientLengthCounter = 0;
-            if (!hideCm) await showCmWindow();
-          }
         }
       }
 
@@ -349,19 +334,6 @@ class ServerModel with ChangeNotifier {
       _allowNumericOneTimePassword = numericOneTimePassword;
       update = true;
     }
-    /*
-    if (_hideCm != hideCm) {
-      _hideCm = hideCm;
-      if (desktopType == DesktopType.cm) {
-        if (hideCm) {
-          await hideCmWindow();
-        } else {
-          await showCmWindow();
-        }
-      }
-      update = true;
-    }
-    */
     if (update) {
       notifyListeners();
     }
@@ -593,14 +565,7 @@ class ServerModel with ChangeNotifier {
         debugPrint("Failed to decode clientJson '$clientJson', error $e");
       }
     }
-    if (desktopType == DesktopType.cm) {
-      if (_clients.isEmpty) {
-        await hideCmWindow();
-      } else if (!hideCm) {
-        await showCmWindow();
-      }
-      if (_stopped) return;
-    }
+    if (desktopType == DesktopType.cm && _stopped) return;
     if (_clients.length != oldClientLenght) {
       notifyListeners();
       if (isAndroid) androidUpdatekeepScreenOn();
@@ -640,9 +605,6 @@ class ServerModel with ChangeNotifier {
       if (index_disconnected >= 0) {
         _clients.removeAt(index_disconnected);
         tabController.remove(index_disconnected);
-      }
-      if (desktopType == DesktopType.cm && !hideCm) {
-        showCmWindow();
       }
       scrollToBottom();
       notifyListeners();
@@ -795,9 +757,6 @@ class ServerModel with ChangeNotifier {
         }
         parent.target?.dialogManager.dismissByTag(getLoginDialogTag(id));
         parent.target?.invokeMethod("cancel_notification", id);
-      }
-      if (desktopType == DesktopType.cm && _clients.isEmpty) {
-        hideCmWindow();
       }
       if (isAndroid) androidUpdatekeepScreenOn();
       notifyListeners();

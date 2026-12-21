@@ -135,12 +135,6 @@ flutter_icons:
   remove_alpha_ios: true
   android: true
   ios: true
-  windows:
-    generate: true
-  macos:
-    image_path: "../res/mac-icon.png"
-    generate: true
-  linux: true
   web:
     generate: true
 
