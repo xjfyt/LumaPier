@@ -120,7 +120,12 @@ fn render_gallery(width: u32, height: u32) {
                     ]);
                     v.directory.selected = Some("100100".into());
                     v.recent.sync(v.session.as_ref(), &v.directory);
+                    v.settings.remember_devices = false;
+                    v.note_opened("200200", Some(1), super::Target::Web);
+                    assert_eq!(v.recent.len_for_test(), 0);
+                    v.settings.remember_devices = true;
                     v.note_opened("100100", Some(1), super::Target::Watch);
+                    assert_eq!(v.recent.len_for_test(), 1);
                     v.favorite(cx);
                     v.directory.devices[0].favorite = Some(true);
                     assert_eq!(v.directory.matching("", true).len(), 1);

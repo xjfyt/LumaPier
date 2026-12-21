@@ -371,7 +371,7 @@ impl Desktop {
             .label(label)
             .disabled(!self.tool_enabled(tool, d))
             .when(tool == Tool::Watch, |button| {
-                button.tooltip("在浏览器中打开观看模式")
+                button.tooltip("观看模式 · 仅查看")
             })
             .on_click(cx.listener(move |v, _, w, cx| v.perform_tool(tool, w, cx)))
     }
@@ -653,7 +653,7 @@ impl Desktop {
         let action = Tool::banner_target(d.online);
         let offline = d.online == Some(false);
         let enter = match d.online {
-            Some(true) => hero_button("detail-enter", "进入桌面", cx).tooltip("使用网页远程"),
+            Some(true) => hero_button("detail-enter", "进入桌面", cx).tooltip("打开远程桌面"),
             Some(false) => banner_action("detail-refresh", "刷新状态", Glyph::RefreshCw, cx)
                 .tooltip("设备离线，请确认已开机并联网"),
             None => hero_button("detail-enter", "在网页中核对设备", cx).tooltip("暂未收到在线状态"),

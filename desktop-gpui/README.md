@@ -17,13 +17,15 @@
 
 - 「全部设备」将电脑、手机和平板等分组。使用放大镜搜索、切换在线过滤，点击信息图标核对资料。登录后的铃铛显示本次登录期间最近六条设备数量和上下线变化，退出后清空。账号菜单可进入本机或登录设备。
 - 设备栏中的「本机」代表当前登录的主控电脑。登录不会自动开启被控服务。其他登录记录和本人可连接的设备分开管理。
-- 选择本人设备后可编辑别名、设置收藏、复制设备 ID 或在网页中核对并请求连接。部分能力需要服务端支持。网页独立验证登录状态，设备端授权策略仍然生效。选择「观看模式」时会先确认站点支持该入口，网页查看器禁止发送键鼠、粘贴和输入法文字。旧站点不能发起观看。
+- 选择本人设备后可编辑别名、设置收藏、复制设备 ID 或打开查看器核对并请求连接。部分能力需要服务端支持。网页独立验证登录状态，设备端授权策略仍然生效。选择「观看模式」时会先确认站点支持该入口，网页查看器禁止发送键鼠、粘贴和输入法文字。旧站点不能发起观看。
+- Windows 默认用独立的 WebView2 窗口打开本站查看器。每个窗口需要单独登录，退出桌面账号会关闭该账号的独立窗口。需要使用浏览器登录态或电脑没有 WebView2 运行时时，可在确认页选择「用浏览器打开」，也可在安全设置关闭「独立会话窗口」。macOS 和 Linux 继续使用系统浏览器。外部浏览器的登录和退出由浏览器管理。
+- 「最近打开」按站点和账号保留最多 20 台本人设备的编号、记录号、打开时间和模式，保存在本机配置目录的 `recent-v1` 中。打开查看器不代表连接成功。临时协助不记录，设备移出目录或重新绑定后旧记录不再显示。可单条移除或确认清空。在「设置 → 安全」中关闭「记录最近打开的设备」可停止新增，已有记录仍可手动清空。
 - 控制台通过 `lumapier-desktop://` 选择目标。客户端重新核对站点、账号、设备 ID 和记录号，仍需手工发起连接。链接不提供连接授权。
 - 「设置」按常规、安全、键盘和网络分组。切换账户前请退出登录。设备目录、登录记录、控制状态分别核对。
 
 ### 1、无线副屏
 
-右上角的「无线副屏」读取本机显示器的逻辑尺寸和主屏标记，未登录也可打开。Windows 支持的设备可按 [Microsoft 无线显示指南](https://support.microsoft.com/zh-cn/windows/hardware/display-graphics/screen-mirroring-and-projecting-to-your-pc-or-wireless-display)操作，使用 Win+K 选择接收端、Win+P 选择扩展。两台设备都要支持 Miracast。接收电脑可能需要单独启用「无线显示器」可选功能。应用只在用户点击后打开系统设置，不会安装驱动或主动连接。
+右上角的「无线副屏」按系统提供的逻辑坐标绘制本机屏幕布局，可选择屏幕查看尺寸、方向和主屏标记。Windows 可点击「识别屏幕」短暂显示编号，未登录也可打开。Windows 支持的设备可按 [Microsoft 无线显示指南](https://support.microsoft.com/zh-cn/windows/hardware/display-graphics/screen-mirroring-and-projecting-to-your-pc-or-wireless-display)操作，使用 Win+K 选择接收端、Win+P 选择扩展。两台设备都要支持 Miracast。接收电脑可能需要单独启用「无线显示器」可选功能。应用只在用户点击后打开系统设置，不会安装驱动或主动连接。
 
 本机显示器清单不代表发现了无线设备。现版没有 LumaPier 手机或平板副屏接收器。观看模式只显示已有画面，不增加桌面区域。
 
@@ -47,6 +49,8 @@ Windows 打包需要 PowerShell 7.2 以上版本、Python 3、CMake 和 Visual S
 cargo test --locked --manifest-path ../libs/lumapier-media/Cargo.toml
 cargo test --locked
 cargo test --locked offline_screens -- --ignored --nocapture
+# Windows 桌面，已安装 WebView2
+cargo test --locked hidden_view_loads_loopback_and_closes_on_logout -- --ignored
 ```
 
 截图测试需要图形后端和中文字体，用模拟账户与设备离线渲染，结果写入单独的临时目录。主分支相关路径变动、拉取请求和手动触发会执行构建。CI 制品为 `LumaPier-Windows`、`LumaPier-macOS`、`LumaPier-Linux`，保存 14 天。实际安装卸载、原生会话、签名公证和跨机控制需分别验收。

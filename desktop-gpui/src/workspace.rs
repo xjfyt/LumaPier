@@ -492,7 +492,7 @@ impl Desktop {
                             .child("连接其他设备"),
                     )
                     .child(input)
-                    .child(hint("连接将在浏览器中打开，需通过对方设备的授权。"))
+                    .child(hint("输入设备 ID 发起连接，仍需对方设备授权。"))
                     .child(actions),
             )
             .child(
@@ -545,11 +545,11 @@ impl Desktop {
         if self.settings.confirm_launch {
             self.go(Page::Confirm, cx)
         } else {
-            self.finish_launch(cx)
+            self.finish_launch(self.settings.embedded_viewer, cx)
         }
     }
 
-    fn finish_launch(&mut self, cx: &mut Context<Self>) {
+    fn finish_launch(&mut self, embedded: bool, cx: &mut Context<Self>) {
         let Some(intent) = self.confirmation.take() else {
             return;
         };
@@ -562,26 +562,36 @@ impl Desktop {
             return;
         }
         let opened_id = intent.id.clone();
+        #[cfg(windows)]
+        let ticket = self.viewers.ticket();
         self.action(
-            "正在打开网页远程",
+            if embedded {
+                "正在打开会话窗口"
+            } else {
+                "正在打开浏览器"
+            },
             cx,
             move || {
                 if intent.target == Target::Watch {
                     session.check_watch()?;
                 }
-                launch::launch(
-                    &session.site,
-                    &session.guid,
-                    &intent.id,
-                    intent.row,
-                    intent.target,
-                )
+                let url = launch::destination(&session.site, &intent.id, intent.target)?;
+                #[cfg(windows)]
+                if embedded {
+                    return ticket.open(url);
+                }
+                open::that_detached(url.as_str()).map_err(|_| "无法打开默认浏览器".into())
             },
             move |v, _, _| {
                 if intent.origin == Page::Device {
                     v.note_opened(&opened_id, intent.row, intent.target);
                 }
-                v.notice = "请在浏览器中核对账户和设备，继续连接".into();
+                v.notice = if embedded {
+                    "请在独立窗口中登录并核对设备"
+                } else {
+                    "请在浏览器中核对账户和设备，继续连接"
+                }
+                .into();
             },
         );
     }
@@ -591,6 +601,7 @@ impl Desktop {
             return panel().child(hint("请求已取消"));
         };
         let back = intent.origin;
+        let embedded = self.settings.embedded_viewer;
         v_flex().gap_4().child(title("确认远程连接")).child(
             panel()
                 .gap_1()
@@ -605,7 +616,14 @@ impl Desktop {
                 .child(property("设备 ID", intent.id.clone()))
                 .child(property("登录账户", session.username.clone()))
                 .child(property("服务器", session.site.clone()))
-                .child(hint("将打开系统浏览器。对方设备仍按现有策略验证本次连接。").my_3())
+                .child(
+                    hint(if embedded {
+                        "独立窗口需单独登录和设备授权。退出客户端账号会关闭独立窗口。"
+                    } else {
+                        "将打开系统浏览器。对方设备仍按现有策略验证本次连接。"
+                    })
+                    .my_3(),
+                )
                 .child(
                     h_flex()
                         .justify_end()
@@ -615,11 +633,26 @@ impl Desktop {
                                 .label("取消")
                                 .on_click(cx.listener(move |v, _, _, cx| v.go(back, cx))),
                         )
+                        .when(embedded, |row| {
+                            row.child(
+                                Button::new("external-connect")
+                                    .label("用浏览器打开")
+                                    .on_click(
+                                        cx.listener(|v, _, _, cx| v.finish_launch(false, cx)),
+                                    ),
+                            )
+                        })
                         .child(
                             Button::new("continue-connect")
                                 .primary()
-                                .label("打开网页远程")
-                                .on_click(cx.listener(|v, _, _, cx| v.finish_launch(cx))),
+                                .label(if embedded {
+                                    "打开会话窗口"
+                                } else {
+                                    "打开网页远程"
+                                })
+                                .on_click(
+                                    cx.listener(move |v, _, _, cx| v.finish_launch(embedded, cx)),
+                                ),
                         ),
                 ),
         )

@@ -190,6 +190,10 @@ pub(super) struct Recents {
 }
 
 impl Recents {
+    #[cfg(test)]
+    pub(super) fn len_for_test(&self) -> usize {
+        self.entries.len()
+    }
     pub(super) fn cancel_clear(&mut self) {
         self.clearing = false;
     }
@@ -285,6 +289,9 @@ impl Recents {
 
 impl Desktop {
     pub(super) fn note_opened(&mut self, id: &str, row: Option<i32>, target: Target) {
+        if !self.settings.remember_devices {
+            return;
+        }
         self.recent
             .record(self.session.as_ref(), &self.directory, id, row, target);
     }
@@ -340,6 +347,8 @@ impl Desktop {
                 .child(header)
                 .child(hint(if self.recent.clearing {
                     "仅清空这台电脑上当前账号的打开记录，不会移除设备。"
+                } else if !self.settings.remember_devices {
+                    "已暂停记录，可在「设置 → 安全」中重新开启。"
                 } else {
                     "仅保留本账号在这台电脑上最近打开的 20 台设备。"
                 }));
@@ -369,6 +378,8 @@ impl Desktop {
                     .child(hint(
                         if !self.settings.show_offline && !self.recent.entries.is_empty() {
                             "已隐藏离线设备，可在「设置 → 常规」中显示。"
+                        } else if !self.settings.remember_devices {
+                            "暂无记录"
                         } else {
                             "打开设备的远程桌面或观看模式后，会在这里显示。"
                         },

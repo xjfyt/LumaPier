@@ -88,7 +88,7 @@ pub fn incoming() -> Option<Handoff> {
     Handoff::parse(argument.to_str()?)
 }
 
-fn destination(site: &str, id: &str, target: Target) -> Result<Url, String> {
+pub(super) fn destination(site: &str, id: &str, target: Target) -> Result<Url, String> {
     if !valid_id(id) {
         return Err("请输入有效的设备 ID，仅支持字母、数字、下划线和短横线".into());
     }
@@ -100,18 +100,6 @@ fn destination(site: &str, id: &str, target: Target) -> Result<Url, String> {
     };
     url.set_fragment(Some(&fragment));
     Ok(url)
-}
-
-pub fn launch(
-    site: &str,
-    _account_guid: &str,
-    id: &str,
-    _row_id: Option<i32>,
-    target: Target,
-) -> Result<(), String> {
-    // This route only prefills the browser UI. No account information leaves the app.
-    open::that_detached(destination(site, id, target)?.as_str())
-        .map_err(|_| "无法打开默认浏览器".into())
 }
 
 #[cfg(test)]

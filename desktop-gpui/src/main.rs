@@ -14,6 +14,8 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod ui;
+#[cfg(windows)]
+mod viewer;
 mod workspace;
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
@@ -211,6 +213,8 @@ struct Desktop {
     session: Option<Session>,
     directory: Directory,
     recent: recent::Recents,
+    #[cfg(windows)]
+    viewers: viewer::Group,
     listing: directory::DirectoryView,
     chrome: chrome::Chrome,
     _display_events: Subscription,
@@ -347,6 +351,8 @@ impl Desktop {
             session: None,
             directory: Directory::default(),
             recent: Default::default(),
+            #[cfg(windows)]
+            viewers: Default::default(),
             listing: directory::DirectoryView::default(),
             chrome: chrome::Chrome::default(),
             _display_events: Self::observe_display_changes(cx),
@@ -551,6 +557,10 @@ impl Desktop {
         self.session = None;
         self.directory = Directory::default();
         self.recent = Default::default();
+        #[cfg(windows)]
+        {
+            self.viewers = Default::default();
+        }
         self.listing = directory::DirectoryView::default();
         self.chrome = chrome::Chrome::default();
         self.details.reset();

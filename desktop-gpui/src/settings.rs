@@ -53,6 +53,8 @@ pub(super) struct Settings {
     pub(super) reduce_motion: bool,
     pub(super) show_offline: bool,
     pub(super) confirm_launch: bool,
+    pub(super) remember_devices: bool,
+    pub(super) embedded_viewer: bool,
     pub(super) auto_refresh: bool,
     shortcuts: bool,
     keys: [u8; 4],
@@ -71,6 +73,8 @@ impl Default for Settings {
             reduce_motion: false,
             show_offline: true,
             confirm_launch: true,
+            remember_devices: true,
+            embedded_viewer: cfg!(windows),
             auto_refresh: true,
             shortcuts: true,
             keys: DEFAULT_KEYS,
@@ -193,6 +197,9 @@ impl Settings {
             .unwrap_or(0) as usize;
         settings.reduce_motion = value["reduce_motion"].as_bool().unwrap_or(false);
         settings.show_offline = value["show_offline"].as_bool().unwrap_or(true);
+        settings.embedded_viewer =
+            cfg!(windows) && value["embedded_viewer"].as_bool().unwrap_or(true);
+        settings.remember_devices = value["remember_devices"].as_bool().unwrap_or(true);
         settings.confirm_launch = value["confirm_launch"].as_bool().unwrap_or(true);
         settings.auto_refresh = value["auto_refresh"].as_bool().unwrap_or(true);
         settings.shortcuts = value["shortcuts"].as_bool().unwrap_or(true);
@@ -214,7 +221,8 @@ impl Settings {
         let Some(path) = &self.storage else { return };
         let data = json!({
             "version": 1, "home": self.home_index, "reduce_motion": self.reduce_motion,
-            "show_offline": self.show_offline, "confirm_launch": self.confirm_launch,
+            "show_offline": self.show_offline, "confirm_launch": self.confirm_launch, "embedded_viewer": self.embedded_viewer,
+            "remember_devices": self.remember_devices,
             "auto_refresh": self.auto_refresh, "shortcuts": self.shortcuts,
             "keys": self.keys, "site": self.site,
         });
@@ -480,6 +488,17 @@ impl Desktop {
                 |s| &mut s.confirm_launch,
                 self.settings.confirm_launch,
             ));
+        #[cfg(windows)]
+        {
+            page = page.child(self.preference_toggle(
+                cx,
+                Glyph::LayoutDashboard,
+                "独立会话窗口",
+                "在 WebView2 中单独登录，关闭此选项后使用默认浏览器",
+                |s| &mut s.embedded_viewer,
+                self.settings.embedded_viewer,
+            ));
+        }
         if let Some(session) = &self.session {
             page = page.child(item(
                 Glyph::Network,
@@ -508,11 +527,13 @@ impl Desktop {
                     .on_click(cx.listener(|v, _, w, cx| v.return_to_login(w, cx))),
             ));
         }
-        page.child(item(
+        page.child(self.preference_toggle(
+            cx,
             Glyph::HardDrive,
-            "本机数据",
-            "不在设置文件中保存登录密码、验证码或登录令牌",
-            caption("仅保存偏好"),
+            "记录最近打开的设备",
+            "仅记录本人设备。关闭后停止新增，已有记录可在「最近打开」清空",
+            |s| &mut s.remember_devices,
+            self.settings.remember_devices,
         ))
     }
 
@@ -847,6 +868,8 @@ mod tests {
         let s = Settings::load();
         assert!(s.storage.is_none());
         assert!(s.confirm_launch && s.show_offline && s.auto_refresh);
+        assert_eq!(s.embedded_viewer, cfg!(windows));
+        assert!(s.remember_devices);
         assert!(!s.reduce_motion);
         assert!(s.home() == Page::Directory);
     }
@@ -858,6 +881,8 @@ mod tests {
         s.site = Some("https://example.org".into());
         s.home_index = 2;
         s.show_offline = false;
+        s.embedded_viewer = false;
+        s.remember_devices = false;
         s.reduce_motion = true;
         s.assign(2, 8);
         s.save();
@@ -865,9 +890,10 @@ mod tests {
         s.auto_refresh = false;
         s.save();
         let saved = read_config(&path).unwrap();
-        assert_eq!(saved.as_object().unwrap().len(), 9);
+        assert_eq!(saved.as_object().unwrap().len(), 11);
         let snapshot = Settings::load_path(Some(path.clone()));
         fs::remove_file(path).unwrap();
+        assert!(!snapshot.embedded_viewer && !snapshot.remember_devices);
         assert!(snapshot.home() == Page::Assist);
         assert!(snapshot.reduce_motion && !snapshot.show_offline && !snapshot.auto_refresh);
         assert_eq!(snapshot.site_or_default(), "https://example.org");
