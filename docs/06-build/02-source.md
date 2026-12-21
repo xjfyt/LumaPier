@@ -83,7 +83,7 @@ foreach ($line in Get-Content -LiteralPath ./SHA256SUMS) {
 
 | 平台 | 在 GitHub 托管运行器上执行的检查 |
 |---|---|
-| [Windows](../../.github/scripts/verify_windows.ps1) | 检查 ZIP 中程序与核心 DLL 的架构，核对 EXE 内嵌的 MSI、产品名和简体中文语言码 2052。隔离便携和安装路径的网络，静默安装后核对注册信息、文件和服务名。分别检查便携与已安装程序的版本及离线窗口。卸载后确认程序、产品注册和服务已移除。 |
+| [Windows](../../.github/scripts/verify_windows.ps1) | 检查 ZIP 中程序与核心 DLL 的架构，核对 EXE 内嵌的 MSI、产品名和简体中文语言码 2052。隔离便携和安装路径的网络。若设置了仓库变量 `LUMAPIER_PUBLIC_PROFILE`，首次离线启动后逐项核对 ID 和中继地址、API 与公钥。写入测试地址后再分别检查便携与安装程序的版本、离线窗口及地址保留。静默安装后核对注册信息、文件和服务名。卸载后确认程序、产品注册和服务已移除。 |
 | [Linux](../../.github/scripts/verify_linux.sh) | 核对 DEB、两种 RPM 和 AppImage 架构。常规验收解开 DEB，在独立网络命名空间、临时用户目录和 Xvfb 显示器中检查版本及 `--no-server` 窗口。 |
 | [macOS](../../.github/scripts/verify_apple.sh) | 只读挂载 DMG，对照 ZIP 中的应用主程序和 Info.plist，核对版本与架构后卸载。 |
 | Android | 检查 APK 签名、包名、版本、各 ABI 下的 Rust 与 Flutter 原生库。 |

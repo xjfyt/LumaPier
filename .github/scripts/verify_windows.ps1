@@ -79,7 +79,24 @@ function Get-LumaPierProductCode([string]$Package) {
     return $properties.ProductCode
 }
 
-function Test-LumaPierLaunch([string]$Exe) {
+function Test-LumaPierProfile([string]$Path, [string]$Expected) {
+    # Compare parsed values without logging the generated config or device identity.
+    $Expected | python -c @'
+import json, pathlib, sys, tomllib
+profile = json.load(sys.stdin)
+options = tomllib.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8-sig")).get("options", {})
+for field, key in (("host", "custom-rendezvous-server"), ("relay", "relay-server"),
+                   ("api", "api-server"), ("key", "key")):
+    if field not in profile:
+        continue
+    value = profile[field].removesuffix("/") if field == "api" else profile[field]
+    if options.get(key) != value:
+        sys.exit("Unexpected connection setting: " + key)
+'@ $Path
+    if ($LASTEXITCODE) { throw 'Connection profile verification failed.' }
+}
+
+function Test-LumaPierLaunch([string]$Exe, [switch]$FirstLaunch) {
     $folder = Split-Path -Parent $Exe
     $info = (Get-Item -LiteralPath $Exe).VersionInfo
     if ($info.ProductName -cne 'LumaPier' -or $info.OriginalFilename -cne 'LumaPier.exe' -or
@@ -90,12 +107,14 @@ function Test-LumaPierLaunch([string]$Exe) {
     $err = Join-Path $env:RUNNER_TEMP 'version.err'
     $child = $null
     try {
-        $child = Start-Process -FilePath $Exe -ArgumentList '--version' -WorkingDirectory $folder -WindowStyle Hidden -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
-        if (-not $child.WaitForExit(20000) -or $child.ExitCode -ne 0 -or
-            (Get-Content -LiteralPath $out) -notcontains $env:ENGINE_VERSION) {
-            throw 'Version check failed.'
+        if (-not $FirstLaunch) {
+            $child = Start-Process -FilePath $Exe -ArgumentList '--version' -WorkingDirectory $folder -WindowStyle Hidden -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+            if (-not $child.WaitForExit(20000) -or $child.ExitCode -ne 0 -or
+                (Get-Content -LiteralPath $out) -notcontains $env:ENGINE_VERSION) {
+                throw 'Version check failed.'
+            }
+            Write-Output "Checked Windows $env:ENGINE_VERSION."
         }
-        Write-Output "Checked Windows $env:ENGINE_VERSION."
 
         $child = Start-Process -FilePath $Exe -ArgumentList '--no-server' -WorkingDirectory $folder -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
         $deadline = [DateTime]::UtcNow.AddSeconds(45)
@@ -143,15 +162,9 @@ if ((Get-Process -Name LumaPier -ErrorAction SilentlyContinue) -or
     (Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $config)) {
     throw 'Expected a fresh machine and profile.'
 }
-$null = New-Item -ItemType Directory -Path $config
-Set-Content -LiteralPath (Join-Path $config 'LumaPier2.toml') -Encoding utf8 -Value @"
-[options]
-custom-rendezvous-server = '127.0.0.1'
-"@
-Set-Content -LiteralPath (Join-Path $config 'LumaPier_local.toml') -Encoding utf8 -Value @"
-[options]
-enable-check-update = 'N'
-"@
+$settings = Join-Path $config 'LumaPier2.toml'
+$expected = $env:EXPECTED_SITE_PROFILE
+$env:EXPECTED_SITE_PROFILE = $null
 
 $rules = @()
 try {
@@ -170,7 +183,22 @@ try {
             }
         }
     }
+    if ($expected) {
+        Test-LumaPierLaunch $portable -FirstLaunch
+        Test-LumaPierProfile $settings $expected
+        Write-Output 'Verified the embedded public profile on first offline launch.'
+    }
+    $null = New-Item -ItemType Directory -Path $config -Force
+    Set-Content -LiteralPath $settings -Encoding utf8 -Value @"
+[options]
+custom-rendezvous-server = '127.0.0.1'
+"@
+    Set-Content -LiteralPath (Join-Path $config 'LumaPier_local.toml') -Encoding utf8 -Value @"
+[options]
+enable-check-update = 'N'
+"@
     Test-LumaPierLaunch $portable
+    Test-LumaPierProfile $settings '{"host":"127.0.0.1"}'
 
     try {
         Invoke-LumaPierSetup $setup '/quiet /norestart'
@@ -183,6 +211,7 @@ try {
             throw 'Unexpected LumaPier service registration.'
         }
         Test-LumaPierLaunch $installed
+        Test-LumaPierProfile $settings '{"host":"127.0.0.1"}'
     } finally {
         if (Test-Path -LiteralPath $registration) {
             Invoke-LumaPierSetup (Join-Path $env:SystemRoot 'System32\msiexec.exe') ('/x "{0}" /qn /norestart' -f $msi)

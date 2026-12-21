@@ -83,6 +83,7 @@ jobs:
         shell: pwsh
         env:
           WINDOWS_UI: ${{ matrix.job.windows_ui && 'true' || 'false' }}
+          EXPECTED_SITE_PROFILE: ${{ vars.LUMAPIER_PUBLIC_PROFILE }}
         run: ./.github/scripts/verify_windows.ps1
       - name: Linux versions and windows in private network namespaces
         if: matrix.job.platform == 'linux'
