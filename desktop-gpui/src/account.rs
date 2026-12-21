@@ -12,7 +12,11 @@ use std::{
     time::{Duration, Instant},
 };
 use url::Url;
-use uuid::Uuid;
+
+mod identity;
+mod login_devices;
+pub use identity::{local_name, local_platform};
+pub use login_devices::LoginDevice;
 
 #[cfg(test)]
 mod tests;
@@ -187,12 +191,14 @@ fn login_step(api: &Api, result: &Value) -> Result<LoginStep, String> {
     }
 }
 
-fn device_info() -> Value {
-    // A per-attempt label for the login audit, not a remote ID or ownership proof.
+fn device_info(api: &Api) -> Value {
+    // A login device is not a peer. Its name and random label are not proof
+    // of ownership and must never be used to select a remote control target.
+    let name = local_name();
     json!({
-        "id": "lumapier-desktop",
-        "uuid": Uuid::new_v4().to_string(),
-        "deviceInfo": {"type":"client", "name":"LumaPier Desktop", "os":std::env::consts::OS}
+        "id": format!("{}{name}", identity::PREFIX),
+        "uuid": identity::login_id(&api.origin),
+        "deviceInfo": {"type":"client", "name":name, "os":local_platform()}
     })
 }
 
@@ -205,7 +211,7 @@ pub fn login(site: &str, username: &str, password: &str) -> Result<LoginStep, St
 }
 
 fn login_with_api(api: Api, username: &str, password: &str) -> Result<LoginStep, String> {
-    let mut payload = device_info();
+    let mut payload = device_info(&api);
     payload["type"] = json!("account");
     payload["username"] = json!(username);
     payload["password"] = json!(password);
@@ -306,7 +312,7 @@ pub fn begin_sso(site: &str, provider: &str) -> Result<BrowserLogin, String> {
 }
 
 fn begin_sso_with_api(api: Api, provider: &str) -> Result<BrowserLogin, String> {
-    let mut payload = device_info();
+    let mut payload = device_info(&api);
     payload["op"] = json!(provider);
     payload["apiDomain"] = json!(api.origin);
     let result = request(api.post("oidc/auth", &payload), "暂时无法发起网页授权")?;
@@ -345,6 +351,7 @@ impl BrowserLogin {
 pub struct Device {
     pub id: String,
     pub name: String,
+    pub alias: String,
     pub platform: String,
     pub online: Option<bool>,
     pub row_id: Option<i32>,
@@ -369,6 +376,7 @@ pub fn fixture(id: &str, name: &str, platform: &str, online: Option<bool>) -> De
     Device {
         id: id.to_owned(),
         name: name.to_owned(),
+        alias: String::new(),
         platform: platform.to_owned(),
         online,
         row_id: Some(1),
@@ -427,6 +435,7 @@ impl Session {
         Ok(Some(Device {
             id: id.to_owned(),
             name: name.to_owned(),
+            alias: alias.unwrap_or_default().to_owned(),
             platform: row["info"]["os"].as_str().unwrap_or_default().to_owned(),
             online: row["online"].as_bool(),
             row_id,
@@ -493,17 +502,34 @@ impl Session {
     }
 
     pub fn set_favorite(&self, device: &Device, favorite: bool) -> Result<(), String> {
-        let version = device.preference_version.ok_or("该站点不支持同步收藏")?;
-        let body = json!({"id":device.id,"expected_version":version,"favorite":favorite});
+        self.save_preference(device, "favorite", json!(favorite))
+    }
+
+    pub fn set_alias(&self, device: &Device, alias: &str) -> Result<(), String> {
+        if alias.chars().any(char::is_control) || alias.chars().count() > 128 {
+            return Err("别名最多 128 个字符，不能包含控制字符".into());
+        }
+        self.save_preference(device, "alias", json!(alias.trim()))
+    }
+
+    // Send just the changed field. Editing an alias must not clear a star,
+    // tags or notes saved on another device.
+    fn save_preference(&self, device: &Device, field: &str, value: Value) -> Result<(), String> {
+        let version = device
+            .preference_version
+            .ok_or("该站点不支持同步设备偏好")?;
+        let body = json!({"id":device.id,"expected_version":version,(field):value});
         let result = request(
             self.api
                 .post("device-preferences", &body)
                 .bearer_auth(self.token.as_ref()),
-            "无法更新收藏，请刷新设备列表",
+            "无法更新设备偏好，请刷新设备列表",
         )?;
         if result["id"] != device.id
-            || result["favorite"] != favorite
-            || result["version"].as_u64().is_none_or(|n| n <= version)
+            || result[field] != value
+            || version
+                .checked_add(1)
+                .is_none_or(|n| result["version"] != n)
         {
             return Err(BAD_RESPONSE.into());
         }
@@ -521,5 +547,39 @@ impl Session {
             Err(reason) => Err(reason),
             _ => Err(BAD_RESPONSE.into()),
         }
+    }
+}
+
+// Old connection pages ignore unknown fragment parameters and could open
+// a normal interactive session. Check the public page before launching.
+fn supports_watch(html: &str) -> bool {
+    html.split_once("</head>").is_some_and(|(head, _)| {
+        head.contains(r#"<meta name="lumapier-watch" content="1">"#)
+            || head.contains(r#"<meta name="lumapier-watch" content="1" />"#)
+    })
+}
+
+impl Session {
+    pub fn check_watch(&self) -> Result<(), String> {
+        let unavailable = "无法确认站点支持观看模式，已取消连接";
+        let response = self
+            .api
+            .client
+            .get(format!("{}/webclient/", self.api.origin))
+            .header("Cache-Control", "no-cache")
+            .send()
+            .map_err(|_| unavailable)?;
+        if response.status() != StatusCode::OK {
+            return Err(unavailable.into());
+        }
+        let mut html = String::new();
+        response
+            .take(64 * 1024)
+            .read_to_string(&mut html)
+            .map_err(|_| unavailable)?;
+        if !supports_watch(&html) {
+            return Err("当前站点不支持观看模式，请先升级服务端".into());
+        }
+        Ok(())
     }
 }

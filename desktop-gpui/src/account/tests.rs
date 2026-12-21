@@ -132,6 +132,7 @@ fn password_login_and_both_verification_methods_use_native_fields() {
         );
         assert_eq!(requests[0].body["type"], "account");
         assert_eq!(requests[0].body["deviceInfo"]["type"], "client");
+        assert_login_label(&requests[0].body);
         assert_eq!(
             requests[1].body,
             json!({"secret":"ticket",(field):"012345"})
@@ -172,11 +173,117 @@ fn browser_authorization_polls_until_a_real_login_and_times_out() {
     assert_eq!(flow.poll().err().as_deref(), Some(SSO_TIMEOUT));
     let requests = worker.join().expect("requests");
     assert_eq!(requests[0].body["op"], "SSO");
+    assert_login_label(&requests[0].body);
     assert!(
         requests[1]
             .start
             .starts_with("GET /api/oidc/auth-query?code=fixture.code ")
     );
+}
+
+fn assert_login_label(payload: &Value) {
+    assert_eq!(payload["id"], "lumapier-desktop:本机工作站");
+    assert_eq!(payload["deviceInfo"]["name"], local_name());
+    assert_eq!(payload["deviceInfo"]["os"], local_platform());
+    assert!(uuid::Uuid::try_parse(payload["uuid"].as_str().unwrap()).is_ok());
+}
+
+#[test]
+fn renaming_uses_expected_version_and_changes_no_other_fields() {
+    let (api, worker) = mock(vec![
+        (200, json!({"id":"10000001","alias":"客厅","version":6})),
+        (200, json!({"id":"10000001","alias":"","version":7})),
+        (409, json!({"error":"preference_conflict"})),
+    ]);
+    let LoginStep::SignedIn(session) = login_step(&api, &signed_in()).unwrap() else {
+        panic!()
+    };
+    let mut d = session.owned_device(&peer(), true).unwrap().unwrap();
+    assert_eq!(d.alias, "个人电脑");
+    assert!(session.set_alias(&d, "bad\ntext").is_err());
+    assert!(session.set_alias(&d, &"字".repeat(129)).is_err());
+    session.set_alias(&d, " 客厅 ").unwrap();
+    d.preference_version = Some(6);
+    session.set_alias(&d, "").unwrap();
+    assert!(session.set_alias(&d, "new").is_err());
+    let requests = worker.join().unwrap();
+    assert_eq!(
+        requests[0].body,
+        json!({"id":"10000001","alias":"客厅","expected_version":5})
+    );
+    assert_eq!(
+        requests[1].body,
+        json!({"id":"10000001","alias":"","expected_version":6})
+    );
+}
+
+fn login_row(id: i32, current: bool) -> Value {
+    json!({"session_id":id,"name":"同名工作站","platform":"Windows","current":current,
+        "created_at":1_750_000_000,"expires_at":1_750_003_600})
+}
+
+#[test]
+fn account_login_rows_are_distinct_even_with_same_name_and_cannot_revoke_current() {
+    let mut prior = login_row(1, false);
+    prior["platform"] = json!("");
+    let (api, worker) = mock(vec![
+        (
+            200,
+            json!({"data":[login_row(2,true),prior],"truncated":false}),
+        ),
+        (200, json!({"revoked":true})),
+    ]);
+    let LoginStep::SignedIn(session) = login_step(&api, &signed_in()).unwrap() else {
+        panic!()
+    };
+    let devices: Vec<LoginDevice> = session.login_devices().unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(devices[0].name, devices[1].name);
+    assert_eq!(devices[0].platform, "Windows");
+    assert_eq!(devices[1].platform, "未知系统");
+    assert!(devices[0].expires_at > devices[0].created_at);
+    assert!(session.revoke_login(&devices[0]).is_err());
+    let stale = fixture_session().fixture_login(1, "旧站点", "Windows", false);
+    assert!(session.revoke_login(&stale).is_err());
+    session.clone().revoke_login(&devices[1]).unwrap();
+    let requests = worker.join().unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.headers.contains("authorization: bearer fixture"))
+    );
+    assert!(requests[0].start.starts_with("GET /api/login-devices "));
+    assert!(
+        requests[1]
+            .start
+            .starts_with("POST /api/login-devices/1/revoke ")
+    );
+}
+
+#[test]
+fn reject_conflicting_session_list_and_unconfirmed_revocation() {
+    let (api, worker) = mock(vec![
+        (200, json!({"data":[login_row(2,true),login_row(2,false)]})),
+        (200, json!({"data":[login_row(2,true),login_row(1,true)]})),
+        (200, json!({"data":[login_row(2,false)]})),
+        (200, json!({"revoked":false})),
+        (404, json!({"error":"old"})),
+        (401, json!({"error":"expired"})),
+    ]);
+    let LoginStep::SignedIn(session) = login_step(&api, &signed_in()).unwrap() else {
+        panic!()
+    };
+    for _ in 0..3 {
+        assert!(session.login_devices().is_err());
+    }
+    assert!(
+        session
+            .revoke_login(&session.fixture_login(2, "Desk", "Windows", false))
+            .is_err()
+    );
+    assert_ne!(session.login_devices().err().as_deref(), Some(EXPIRED));
+    assert_eq!(session.login_devices().err().as_deref(), Some(EXPIRED));
+    worker.join().unwrap();
 }
 
 fn peer() -> Value {
@@ -298,4 +405,20 @@ fn directory_rejects_partial_results_and_errors_never_echo_the_response() {
     assert_eq!(session.directory().err().as_deref(), Some(EXPIRED));
     session.logout().expect("already expired");
     worker.join().expect("requests");
+}
+
+#[test]
+fn watch_checks_public_page_without_session_and_never_falls_back() {
+    let marker = r#"<meta name="lumapier-watch" content="1">"#;
+    assert!(supports_watch(&format!("<head>{marker}</head>")));
+    assert!(!supports_watch(&format!("<head></head>{marker}")));
+    assert!(!supports_watch("<head></head>"));
+    let (api, worker) = mock(vec![(200, signed_in()), (200, Value::Null)]);
+    let LoginStep::SignedIn(session) = login_with_api(api, "Alex", "fixture").unwrap() else {
+        panic!("login");
+    };
+    assert!(session.check_watch().is_err());
+    let requests = worker.join().unwrap();
+    assert!(requests[1].start.starts_with("GET /webclient/ "));
+    assert!(!requests[1].headers.contains("authorization"));
 }
