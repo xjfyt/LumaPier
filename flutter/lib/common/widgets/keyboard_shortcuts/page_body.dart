@@ -35,6 +35,15 @@ import 'recording_dialog.dart';
 import 'shortcut_actions.dart';
 import 'shortcut_utils.dart';
 
+/// Custom layouts use the same platform filtering, conflict checks,
+/// persistence and matcher reloads as the full-page editor.
+typedef ShortcutEditorBuilder = Widget Function(
+  List<KeyboardShortcutActionGroup> groups,
+  ValueChanged<KeyboardShortcutActionEntry> edit,
+  ValueChanged<KeyboardShortcutActionEntry> clear,
+  VoidCallback reset,
+);
+
 /// The shared body widget. Render this inside a platform-styled Scaffold.
 ///
 /// [compact] toggles the desktop dense-row layout (`true`) versus the mobile
@@ -57,6 +66,7 @@ class KeyboardShortcutsPageBody extends StatefulWidget {
   /// nav tile in Settings, so this page is the only place the user can
   /// flip the master switches.
   final bool showMasterToggles;
+  final ShortcutEditorBuilder? editorBuilder;
 
   const KeyboardShortcutsPageBody({
     Key? key,
@@ -64,6 +74,7 @@ class KeyboardShortcutsPageBody extends StatefulWidget {
     this.editButtonHint,
     this.headerBanner,
     this.showMasterToggles = true,
+    this.editorBuilder,
   }) : super(key: key);
 
   @override
@@ -214,6 +225,11 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
   @override
   Widget build(BuildContext context) {
     final enabled = ShortcutModel.isEnabled();
+    final layout = widget.editorBuilder;
+    if (layout != null) {
+      return layout(enabled ? _groupsForCurrentPlatform() : const [], _onEdit,
+          _onClear, resetToDefaultsWithConfirm);
+    }
     final theme = Theme.of(context);
 
     return ListView(
@@ -309,8 +325,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
                 padding: const EdgeInsets.only(left: _kIndentStep),
                 child: _buildEntryRow(context, child),
               ),
-            KeyboardShortcutActionSubgroup() =>
-              _buildSubgroup(context, child),
+            KeyboardShortcutActionSubgroup() => _buildSubgroup(context, child),
           },
       ],
     );
