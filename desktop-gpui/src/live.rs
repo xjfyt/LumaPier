@@ -1,0 +1,509 @@
+//! Sign-in owns the connection. A distinct, accepted invitation owns each
+//! session. Nothing listens on a local port or survives a lock / logout.
+mod host;
+#[cfg(target_os = "macos")]
+mod macos;
+mod screen;
+mod transport;
+#[cfg(windows)]
+mod windows;
+
+use crate::{Desktop, Session, Target, account};
+use gpui_kit::{
+    Context, Div, RenderImage,
+    component::{
+        button::{Button, ButtonVariants},
+        h_flex,
+    },
+    div,
+    prelude::*,
+    rgb,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{sync::Arc, time::Duration};
+use transport::{Link, Outbound, Signal, Update};
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Input {
+    Move {
+        x: u16,
+        y: u16,
+    },
+    Button {
+        x: u16,
+        y: u16,
+        button: u8,
+        down: bool,
+    },
+    Scroll {
+        x: u16,
+        y: u16,
+        delta: i16,
+    },
+    Key {
+        key: String,
+        down: bool,
+    },
+    Release,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Idle,
+    Calling,
+    Waiting,
+    Offered,
+    Accepted,
+    Sharing,
+    Viewing,
+}
+
+#[derive(Default)]
+pub(super) struct Live {
+    pub(super) ready: bool,
+    pub(super) id: String,
+    pub(super) status: String,
+    pub(super) allow: bool,
+    generation: u64,
+    link: Option<Link>,
+    phase: Phase,
+    sid: String,
+    peer: String,
+    target: String,
+    watch: bool,
+    same: bool,
+    controls: screen::Controls,
+    image: Option<Arc<RenderImage>>,
+    sharing: Option<host::Grant>,
+}
+
+impl Live {
+    pub(super) fn engaged(&self) -> bool {
+        self.phase != Phase::Idle
+    }
+    pub(super) fn viewing(&self) -> bool {
+        self.phase == Phase::Viewing
+    }
+    fn signal(&self, v: serde_json::Value) -> bool {
+        if let Some(link) = &self.link {
+            if link.tx.try_send(Outbound::Signal(v)).is_ok() {
+                return true;
+            }
+            // Never drop the last key or button release on a congested link.
+            link.tx.close();
+        }
+        false
+    }
+    fn send_input(&self, event: Input) {
+        if self.viewing() && !self.watch {
+            self.signal(json!({"type":"input","sid":self.sid,"event":event}));
+        }
+    }
+    fn auto_accept(&self) -> bool {
+        self.phase == Phase::Offered
+            && self.same
+            && self.allow
+            && cfg!(any(windows, target_os = "macos"))
+    }
+    fn end(&mut self, cx: &mut Context<Desktop>) {
+        self.sharing = None;
+        self.phase = Phase::Idle;
+        self.sid.clear();
+        self.target.clear();
+        self.peer.clear();
+        self.same = false;
+        self.watch = false;
+        self.controls = Default::default();
+        if let Some(old) = self.image.take() {
+            cx.drop_image(old, None);
+        }
+    }
+}
+
+impl Desktop {
+    pub(super) fn reset_live(&mut self, cx: &mut Context<Self>) {
+        self.live.end(cx);
+        self.live = Live {
+            generation: self.live.generation.wrapping_add(1),
+            ..Default::default()
+        };
+    }
+
+    pub(super) fn start_live(&mut self, session: Session, cx: &mut Context<Self>) {
+        let generation = self.live.generation;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let (link, events) = match Link::start(session.clone()) {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        let _ = this.update(cx, |v, cx| {
+                            if v.live.generation == generation {
+                                v.live.status = error;
+                                cx.notify();
+                            }
+                        });
+                        return;
+                    }
+                };
+                if !this
+                    .update(cx, |v, _| {
+                        if v.live.generation != generation {
+                            return false;
+                        }
+                        v.live.link = Some(link);
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                while let Ok(event) = events.recv().await {
+                    let failed = matches!(event, Update::Failed(_));
+                    if !this
+                        .update(cx, |v, cx| {
+                            if v.live.generation != generation {
+                                return false;
+                            }
+                            v.receive_live(event, cx);
+                            cx.notify();
+                            v.live.generation == generation
+                        })
+                        .unwrap_or(false)
+                    {
+                        return;
+                    }
+                    if failed {
+                        break;
+                    }
+                }
+                cx.background_executor().timer(Duration::from_secs(8)).await;
+                if !this
+                    .update(cx, |v, _| v.live.generation == generation)
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn receive_live(&mut self, event: Update, cx: &mut Context<Self>) {
+        match event {
+            Update::Failed(error) => {
+                if error == account::EXPIRED {
+                    self.clear_session(cx);
+                    self.notice = error;
+                    return;
+                }
+                self.live.end(cx);
+                self.live.link = None;
+                self.live.ready = false;
+                self.live.status = error.clone();
+                self.notice = error;
+                for device in &mut self.directory.devices {
+                    device.online = None;
+                }
+            }
+            Update::Registered(id) => {
+                self.live.id = id;
+                if self.local_peer.is_none() && !self.busy() {
+                    self.refresh(cx);
+                }
+            }
+            Update::Message(Signal::Ready { .. }) => {
+                if self.notice == self.live.status {
+                    self.notice.clear();
+                }
+                self.live.status.clear();
+                self.live.ready = true;
+                if !self.busy() {
+                    self.refresh(cx);
+                }
+            }
+            Update::Message(Signal::Waiting { sid }) => {
+                if self.live.phase == Phase::Calling {
+                    self.live.sid = sid;
+                    self.live.phase = Phase::Waiting;
+                } else {
+                    self.live.signal(json!({"type":"end","sid":sid}));
+                }
+            }
+            Update::Message(Signal::Offer {
+                sid,
+                id,
+                name,
+                same,
+                watch,
+            }) => {
+                if self.live.engaged()
+                    || id == self.live.id
+                    || !account::valid_id(&id)
+                    || !cfg!(any(windows, target_os = "macos"))
+                {
+                    self.live.signal(json!({"type":"end","sid":sid}));
+                    return;
+                }
+                self.chrome.dismiss();
+                self.live.peer = format!("{} · {}", name.chars().take(22).collect::<String>(), id);
+                self.live.sid = sid;
+                self.live.watch = watch;
+                self.live.same = same;
+                self.live.phase = Phase::Offered;
+                self.foreground(cx);
+                if self.live.auto_accept() {
+                    self.accept_live();
+                }
+            }
+            Update::Message(Signal::Started { sid }) if sid == self.live.sid => {
+                match self.live.phase {
+                    Phase::Waiting => {
+                        self.live.phase = Phase::Viewing;
+                        let id = self.live.target.clone();
+                        let row = self
+                            .directory
+                            .devices
+                            .iter()
+                            .find(|d| d.id == id)
+                            .and_then(|d| d.row_id);
+                        let mode = if self.live.watch {
+                            Target::Watch
+                        } else {
+                            Target::Web
+                        };
+                        self.note_opened(&id, row, mode);
+                        self.chrome.dismiss();
+                        self.foreground(cx);
+                    }
+                    Phase::Accepted => {
+                        if let Some(link) = &self.live.link {
+                            match host::Grant::start(sid, self.live.watch, link) {
+                                Ok(grant) => {
+                                    self.live.sharing = Some(grant);
+                                    self.live.phase = Phase::Sharing;
+                                }
+                                Err(e) => {
+                                    self.stop_live(cx);
+                                    self.notice = e;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Update::Message(Signal::Ended { sid, reason }) => {
+                if !self.live.engaged() || sid.as_deref().unwrap_or_default() != self.live.sid {
+                    return;
+                }
+                self.live.end(cx);
+                self.notice = match reason.as_str() {
+                    "busy" => "设备正在其他会话中，请稍后再试",
+                    "timeout" => "等待确认超时",
+                    "declined" => "对方未接受协助请求",
+                    "unavailable" => "设备不可用，请核对 ID、在线状态和客户端版本",
+                    _ => "远程连接已结束",
+                }
+                .into();
+            }
+            Update::Message(Signal::Input { sid, event })
+                if self.live.sid == sid && !self.live.watch =>
+            {
+                if let Some(host) = &self.live.sharing
+                    && !host.deliver(event)
+                {
+                    self.stop_live(cx);
+                    self.notice = "输入通道异常，共享已停止".into();
+                }
+            }
+            Update::HostFailure(sid, error) if self.live.sid == sid => {
+                self.stop_live(cx);
+                self.notice = error;
+            }
+            Update::Image(sid, image) if self.live.viewing() && self.live.sid == sid => {
+                if let Some(old) = self.live.image.replace(image) {
+                    cx.drop_image(old, None);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn foreground(&self, cx: &mut Context<Self>) {
+        let focus = self.focus.clone();
+        let _ = self.window.update(cx, move |_, w, cx| {
+            #[cfg(windows)]
+            crate::resident::show(w, cx);
+            #[cfg(not(windows))]
+            {
+                cx.activate(true);
+                w.activate_window();
+            }
+            w.focus(&focus, cx);
+        });
+    }
+
+    pub(super) fn call_live(
+        &mut self,
+        id: String,
+        name: String,
+        watch: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.live.engaged() {
+            self.notice = "请先结束当前会话".into();
+        } else if !account::valid_id(&id) || self.is_local_id(&id, cx) {
+            self.notice = "请填写其他电脑的 10 位设备 ID".into();
+        } else if !self.live.ready
+            || !self
+                .live
+                .signal(json!({"type":"call","id":id,"watch":watch}))
+        {
+            self.notice = "实时通道尚未连接，请检查本机连接状态".into();
+        } else {
+            self.live.phase = Phase::Calling;
+            self.live.peer = name;
+            self.live.target = id;
+            self.live.watch = watch;
+            self.notice.clear();
+        }
+        cx.notify();
+    }
+
+    fn accept_live(&mut self) {
+        if self.live.phase == Phase::Offered
+            && self
+                .live
+                .signal(json!({"type":"accept","sid":self.live.sid}))
+        {
+            self.live.phase = Phase::Accepted;
+        }
+    }
+
+    fn stop_live(&mut self, cx: &mut Context<Self>) {
+        if self.live.engaged() {
+            self.release_live_input();
+            if !self.live.sid.is_empty() {
+                self.live.signal(json!({"type":"end","sid":self.live.sid}));
+            }
+            self.live.end(cx);
+            self.notice = "已断开远程连接".into();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn live_banner(&self, cx: &Context<Self>) -> Div {
+        let incoming = self.live.phase == Phase::Offered;
+        let mode = if self.live.watch {
+            "观看屏幕"
+        } else {
+            "查看并控制桌面"
+        };
+        let group = if self.live.same {
+            "同一账号"
+        } else {
+            "其他账号"
+        };
+        let label = match self.live.phase {
+            Phase::Offered => format!("{group} · {} 请求{mode}", self.live.peer),
+            Phase::Sharing | Phase::Accepted => format!("正在允许 {} {mode}", self.live.peer),
+            _ => format!("正在连接 {}，等待对方确认…", self.live.peer),
+        };
+        let sid = self.live.sid.clone();
+        h_flex()
+            .gap_3()
+            .py_2()
+            .px_4()
+            .bg(rgb(0xffefdc))
+            .text_color(rgb(0x813a0b))
+            .child(div().flex_1().min_w_0().child(label))
+            .when(incoming, |bar| {
+                bar.child(
+                    Button::new("grant-live")
+                        .primary()
+                        .label("允许本次连接")
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if v.live.sid == sid {
+                                v.accept_live();
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .child(
+                Button::new("end-live")
+                    .label(if incoming { "拒绝" } else { "断开" })
+                    .on_click(cx.listener(|v, _, _, cx| v.stop_live(cx))),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn desktop_flow_resets_authority_and_ignores_stale_signals() {
+        use gpui_kit::{AppContext, HeadlessAppContext, px, size};
+        let mut cx = HeadlessAppContext::with_asset_source(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_kit_assets::Assets),
+        );
+        cx.allow_parking();
+        cx.update(gpui_kit::init);
+        let window = cx
+            .open_window(size(px(920.), px(680.)), |w, cx| {
+                cx.new(|cx| Desktop::new(w, cx))
+            })
+            .unwrap();
+        window.update(&mut cx,|v,_,cx|{
+            let (link,actions)=transport::tests::test_link();
+            v.session=Some(account::fixture_session());
+            v.live.link=Some(link);
+            v.live.ready=true;
+            v.live.id="1234567890".into();
+            let other="2234567890";
+            v.call_live(v.live.id.clone(),"Local".into(),false,cx);
+            assert!(actions.is_empty());
+            v.call_live(other.into(),"Remote".into(),true,cx);
+            assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["watch"]==true));
+            let sid=uuid::Uuid::new_v4().to_string();
+            v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{sid:"stale".into()}),cx);
+            assert!(!v.live.viewing());
+            v.receive_live(Update::Message(Signal::Started{sid:sid.clone()}),cx);
+            assert!(v.live.viewing());
+            v.live.send_input(Input::Move{x:10,y:20});
+            assert!(actions.is_empty());
+            v.stop_live(cx);
+            assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="end"));
+            v.live.allow=true;
+            if cfg!(any(windows,target_os="macos")){
+                v.receive_live(Update::Message(Signal::Offer{sid:sid.clone(),id:other.into(),name:"Visitor".into(),same:false,watch:false}),cx);
+                assert!(actions.is_empty());
+                v.receive_live(Update::Message(Signal::Started{sid}),cx);
+                assert!(v.live.sharing.is_none());
+                v.stop_live(cx);
+            }
+            v.clear_session(cx);
+            assert!(!v.live.ready && !v.live.allow && !v.live.engaged() && v.live.id.is_empty());
+            assert!(actions.is_closed());
+        }).unwrap();
+    }
+
+    #[test]
+    fn only_an_explicit_same_account_grant_can_skip_confirmation() {
+        let mut live = Live {
+            phase: Phase::Offered,
+            same: true,
+            ..Default::default()
+        };
+        assert!(!live.auto_accept());
+        live.allow = true;
+        assert_eq!(live.auto_accept(), cfg!(any(windows, target_os = "macos")));
+        live.same = false;
+        assert!(!live.auto_accept());
+    }
+}
