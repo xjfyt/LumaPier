@@ -33,6 +33,10 @@ String _loginErrorKey(String message) {
   switch (message) {
     case 'timeout':
       return 'OauthExpired';
+    case 'TotpCodeInvalid':
+    case 'TotpCodeAlreadyUsed':
+      return 'The verification code is incorrect or has expired';
+    case 'OauthVerifyInConsole':
     case 'Use password sign-in or approve sign-in through the console':
       return 'OauthNativeVerification';
     default:
@@ -458,6 +462,13 @@ class _WidgetOPState extends State<WidgetOP> {
         if (authBody is! Map<String, dynamic>) {
           throw const FormatException('Invalid auth response');
         }
+        if (authBody['type'] == HttpType.kAuthResTypeEmailCheck) {
+          // The challenge is now local to the dialog. Stop polling and clear
+          // the native copy before accepting any verification input.
+          _url = '';
+          if (!await widget.cancelAuth(widget.config.op) ||
+              !_isCurrentAuthAttempt(authAttempt)) return;
+        }
         await widget.cbLogin(authBody);
         if (!_isCurrentAuthAttempt(authAttempt)) return;
         _invalidateAuthAttempt();
@@ -805,8 +816,11 @@ Future<bool?> _openLoginDialog() async {
 
   Future.delayed(Duration.zero, fetchLoginOptions);
 
+  LoginResponse? challenge;
   bool listening = false;
-  final res = await gFFI.dialogManager.show<bool>((setState, close, context) {
+  bool closed = false;
+  bool committing = false;
+  var res = await gFFI.dialogManager.show<bool>((setState, close, context) {
     if (!listening) {
       listening = true;
       username.addListener(() {
@@ -818,60 +832,32 @@ Future<bool?> _openLoginDialog() async {
     }
 
     onDialogCancel() {
-      isInProgress = false;
+      if (closed || committing) return;
+      closed = true;
       close(false);
     }
 
-    handleLoginResponse(LoginResponse resp, bool storeIfAccessToken,
-        void Function([dynamic])? close) async {
-      switch (resp.type) {
-        case HttpType.kAuthResTypeToken:
-          if (resp.access_token?.isNotEmpty ?? false) {
-            if (storeIfAccessToken) {
-              await bind.mainSetLocalOption(
-                  key: 'access_token', value: resp.access_token!);
-              await bind.mainSetLocalOption(
-                  key: 'user_info', value: jsonEncode(resp.user ?? {}));
-            }
-            if (close != null) {
-              close(true);
-            }
-            return;
-          }
-          break;
-        case HttpType.kAuthResTypeEmailCheck:
-          bool? isEmailVerification;
-          if ((resp.tfa_type?.isEmpty ?? true) ||
-              resp.tfa_type == HttpType.kAuthResTypeEmailCheck) {
-            isEmailVerification = true;
-          } else if (resp.tfa_type == HttpType.kAuthResTypeTfaCheck) {
-            isEmailVerification = false;
-          } else {
-            passwordMsg = "Failed, bad tfa type from server";
-          }
-          if (isEmailVerification != null) {
-            if (isMobile) {
-              if (close != null) close(null);
-              verificationCodeDialog(
-                  resp.user, resp.secret, isEmailVerification);
-            } else {
-              setState(() => isInProgress = false);
-              // Workaround for web, close the dialog first, then show the verification code dialog.
-              // Otherwise, the text field will keep selecting the text and we can't input the code.
-              // Not sure why this happens.
-              if (isWeb && close != null) close(null);
-              final res = await verificationCodeDialog(
-                  resp.user, resp.secret, isEmailVerification);
-              if (res == true) {
-                if (!isWeb && close != null) close(false);
-                return;
-              }
-            }
-          }
-          break;
-        default:
-          passwordMsg = "Failed, bad response from server";
-          break;
+    Future<void> handleLoginResponse(LoginResponse response,
+        {bool tokenStoredByBridge = false}) async {
+      if (closed) return;
+      if (response.type == HttpType.kAuthResTypeEmailCheck) {
+        // Close the first dialog and clear the bridge before showing the
+        // verification field. This also releases keyboard focus on mobile.
+        challenge = response;
+        closed = true;
+        close(null);
+        return;
+      }
+      committing = true;
+      try {
+        await gFFI.userModel
+            .completeLogin(response, tokenStoredByBridge: tokenStoredByBridge);
+        if (!closed) {
+          closed = true;
+          close(true);
+        }
+      } finally {
+        committing = false;
       }
     }
 
@@ -898,7 +884,7 @@ Future<bool?> _openLoginDialog() async {
             uuid: await bind.mainGetUuid(),
             autoLogin: true,
             type: HttpType.kAuthReqTypeAccount));
-        await handleLoginResponse(resp, true, close);
+        await handleLoginResponse(resp);
       } on RequestException catch (err) {
         passwordMsg = translate(err.cause);
       } on FormatException {
@@ -906,6 +892,7 @@ Future<bool?> _openLoginDialog() async {
       } catch (_) {
         passwordMsg = translate('network_error_tip');
       }
+      if (closed) return;
       curOP.value = '';
       setState(() => isInProgress = false);
     }
@@ -977,11 +964,7 @@ Future<bool?> _openLoginDialog() async {
                   // Native and web bridges store the token on redemption.
                   final resp =
                       gFFI.userModel.getLoginResponseFromAuthBody(authBody);
-                  if (resp.type != HttpType.kAuthResTypeToken &&
-                      resp.type != HttpType.kAuthResTypeEmailCheck) {
-                    throw const FormatException('Invalid auth response');
-                  }
-                  await handleLoginResponse(resp, false, close);
+                  await handleLoginResponse(resp, tokenStoredByBridge: true);
                 },
               ),
             ],
@@ -1041,58 +1024,82 @@ Future<bool?> _openLoginDialog() async {
       onCancel: onDialogCancel,
       onSubmit: hideAccountPasswordLogin ? null : onLogin,
     );
-  }).whenComplete(oidcAuth.close);
+  }).whenComplete(() async {
+    closed = true;
+    await oidcAuth.close();
+  });
 
-  if (res != null) {
-    await UserModel.updateOtherModels();
+  final pending = challenge;
+  if (pending != null) {
+    res = await verificationCodeDialog(
+      pending.user,
+      pending.secret!,
+      pending.tfa_type != HttpType.kAuthResTypeTfaCheck,
+    );
   }
-
+  if (res == true) await UserModel.updateOtherModels();
   return res;
 }
 
 Future<bool?> verificationCodeDialog(
-    UserPayload? user, String? secret, bool isEmailVerification) async {
-  var autoLogin = true;
+    UserPayload? user, String secret, bool isEmailVerification) async {
   var isInProgress = false;
+  var closed = false;
+  var committing = false;
   String? errorText;
-
   final code = TextEditingController();
 
-  final res = await gFFI.dialogManager.show<bool>((setState, close, context) {
+  return gFFI.dialogManager.show<bool>((setState, close, context) {
+    void cancel() {
+      if (closed || committing) return;
+      closed = true;
+      close(false);
+    }
+
     void onVerify() async {
-      setState(() => isInProgress = true);
-
+      if (closed || isInProgress) return;
+      final entered = code.text;
+      setState(() {
+        errorText = null;
+        isInProgress = true;
+      });
       try {
-        final resp = await gFFI.userModel.login(LoginRequest(
-            verificationCode: code.text,
-            tfaCode: isEmailVerification ? null : code.text,
-            secret: secret,
-            username: user?.name,
-            id: await bind.mainGetMyId(),
-            uuid: await bind.mainGetUuid(),
-            autoLogin: autoLogin,
-            type: HttpType.kAuthReqTypeEmailCode));
-
-        switch (resp.type) {
-          case HttpType.kAuthResTypeToken:
-            if (resp.access_token != null) {
-              await bind.mainSetLocalOption(
-                  key: 'access_token', value: resp.access_token!);
-              close(true);
-              return;
-            }
-            break;
-          default:
-            errorText = "Failed, bad response from server";
-            break;
+        final request = LoginRequest(
+          verificationCode: isEmailVerification ? entered : null,
+          tfaCode: isEmailVerification ? null : entered,
+          secret: secret,
+          username: user?.name,
+          id: await bind.mainGetMyId(),
+          uuid: await bind.mainGetUuid(),
+          autoLogin: true,
+          type: isEmailVerification
+              ? HttpType.kAuthReqTypeEmailCode
+              : HttpType.kAuthReqTypeTfaCode,
+        );
+        if (closed) return;
+        final response = await gFFI.userModel.login(request);
+        if (closed) return;
+        committing = true;
+        await gFFI.userModel.completeLogin(response);
+        if (!closed) {
+          closed = true;
+          close(true);
         }
+        return;
       } on RequestException catch (err) {
-        errorText = translate(err.cause);
-      } catch (err) {
-        errorText = "Unknown Error: $err";
+        errorText = translate(_loginErrorKey(err.cause));
+      } on FormatException {
+        errorText = translate('Invalid auth response');
+      } catch (_) {
+        errorText = translate('network_error_tip');
+      } finally {
+        committing = false;
       }
+      if (!closed) setState(() => isInProgress = false);
+    }
 
-      setState(() => isInProgress = false);
+    void clearError() {
+      if (errorText != null) setState(() => errorText = null);
     }
 
     final codeField = isEmailVerification
@@ -1100,65 +1107,44 @@ Future<bool?> verificationCodeDialog(
             controller: code,
             errorText: errorText,
             readyCallback: onVerify,
-            onChanged: () => errorText = null,
+            onChanged: clearError,
           )
         : Dialog2FaField(
             controller: code,
             errorText: errorText,
             readyCallback: onVerify,
-            onChanged: () => errorText = null,
+            onChanged: clearError,
           );
-
-    getOnSubmit() => codeField.isReady ? onVerify : null;
+    final submit = !isInProgress && codeField.isReady ? onVerify : null;
 
     return CustomAlertDialog(
-        title: Text(translate("Verification code")),
-        contentBoxConstraints: BoxConstraints(maxWidth: 300),
-        content: Column(
-          children: [
-            Offstage(
-                offstage: !isEmailVerification || user?.email == null,
-                child: TextField(
-                  decoration: InputDecoration(
-                      labelText: "Email", prefixIcon: Icon(Icons.email)),
-                  readOnly: true,
-                  controller: TextEditingController(text: user?.email),
-                ).workaroundFreezeLinuxMint()),
-            isEmailVerification ? const SizedBox(height: 8) : const Offstage(),
-            codeField,
-            /*
-            CheckboxListTile(
-              contentPadding: const EdgeInsets.all(0),
-              dense: true,
-              controlAffinity: ListTileControlAffinity.leading,
-              title: Row(children: [
-                Expanded(child: Text(translate("Trust this device")))
-              ]),
-              value: trustThisDevice,
-              onChanged: (v) {
-                if (v == null) return;
-                setState(() => trustThisDevice = !trustThisDevice);
-              },
+      title: Text(
+          translate(isEmailVerification ? 'Verification code' : '2FA code')),
+      contentBoxConstraints: const BoxConstraints(maxWidth: 320),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (isEmailVerification && (user?.email.isNotEmpty ?? false))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(user!.email),
             ),
-            */
-            // NOT use Offstage to wrap LinearProgressIndicator
-            if (isInProgress) const LinearProgressIndicator(),
-          ],
-        ),
-        onCancel: close,
-        onSubmit: getOnSubmit(),
-        actions: [
-          dialogButton("Cancel", onPressed: close, isOutline: true),
-          dialogButton("Verify", onPressed: getOnSubmit()),
-        ]);
+          codeField,
+          if (isInProgress) const LinearProgressIndicator(),
+        ],
+      ),
+      onCancel: cancel,
+      onSubmit: submit,
+      actions: [
+        dialogButton('Cancel', onPressed: cancel, isOutline: true),
+        dialogButton('Verify', onPressed: submit),
+      ],
+    );
+  }).whenComplete(() {
+    closed = true;
+    // The overlay detaches its text fields on the next frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) => code.dispose());
   });
-  // For verification code, desktop update other models in login dialog, mobile need to close login dialog first,
-  // otherwise the soft keyboard will jump out on each key press, so mobile update in verification code dialog.
-  if (isMobile && res == true) {
-    await UserModel.updateOtherModels();
-  }
-
-  return res;
 }
 
 void logOutConfirmDialog() {

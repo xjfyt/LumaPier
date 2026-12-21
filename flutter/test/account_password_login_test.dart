@@ -15,6 +15,21 @@ class _Binding extends Fake implements RustdeskImpl {
   String? authenticatedProvider;
   Future<String?>? loginOptionsResponse;
   String authResult = '';
+  final verificationRequests = <Map<String, dynamic>>[];
+  final savedOptions = <String, String>{};
+  Future<String?>? verificationResponse;
+
+  @override
+  Future<String> mainGetMyId({dynamic hint}) async => 'demo';
+  @override
+  Future<String> mainGetUuid({dynamic hint}) async => 'demo-device';
+  @override
+  String mainGetLoginDeviceInfo({dynamic hint}) => '{}';
+  @override
+  Future<void> mainSetLocalOption(
+      {required String key, required String value, dynamic hint}) async {
+    savedOptions[key] = value;
+  }
 
   @override
   String translate(
@@ -52,14 +67,21 @@ class _Binding extends Fake implements RustdeskImpl {
       String? body,
       required String header,
       dynamic hint}) async {
-    expectSync(Uri.parse(url).path, '/api/login-options');
+    if (Uri.parse(url).path == '/api/login') {
+      expectSync(method.toLowerCase(), 'post');
+      verificationRequests.add(jsonDecode(body!));
+    } else {
+      expectSync(Uri.parse(url).path, '/api/login-options');
+    }
   }
 
   @override
-  Future<String?> mainGetHttpStatus(
-          {required String url, dynamic hint}) async =>
-      await loginOptionsResponse ??
-      jsonEncode({'body': '["oidc/azure"]', 'headers': {}, 'status_code': 200});
+  Future<String?> mainGetHttpStatus({required String url, dynamic hint}) async {
+    if (Uri.parse(url).path == '/api/login') return await verificationResponse;
+    return await loginOptionsResponse ??
+        jsonEncode(
+            {'body': '["oidc/azure"]', 'headers': {}, 'status_code': 200});
+  }
 
   @override
   Future<void> mainAccountAuth(
@@ -81,6 +103,14 @@ void main() {
     isTest = true;
     platformFFI.setBindingForTesting(binding);
     await initGlobalFFI();
+  });
+
+  setUp(() {
+    binding.savedOptions.clear();
+    binding.verificationRequests.clear();
+    binding.verificationResponse = null;
+    binding.authResult = '';
+    binding.hidePasswordLogin = '';
   });
 
   Future<void> openLogin(WidgetTester tester) async {
@@ -252,5 +282,83 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(unavailable, findsOneWidget);
     expect(find.text('Retry'), findsNothing);
+  });
+
+  String verificationReply(Map<String, dynamic> body, [int status = 200]) =>
+      jsonEncode(
+          {'body': jsonEncode(body), 'headers': {}, 'status_code': status});
+
+  for (final kind in ['email_check', 'tfa_check']) {
+    testWidgets(
+        'SSO $kind waits for verification and ignores a cancelled reply',
+        (tester) async {
+      binding.hidePasswordLogin = 'Y';
+      binding.authResult = jsonEncode({
+        'state_msg': 'Login account auth',
+        'failed_msg': '',
+        'auth_body': {
+          'type': 'email_check',
+          'tfa_type': kind,
+          'access_token': '',
+          'secret': 'synthetic-challenge',
+          'user': {'name': 'demo', 'email': 'demo@example.com'},
+        }
+      });
+      final reply = Completer<String?>();
+      binding.verificationResponse = reply.future;
+      await openLogin(tester);
+      final result = loginDialog();
+      await tester.tap(find.text('Continue with Microsoft'));
+      await tester.pumpAndSettle();
+      expect(find.text('synthetic-challenge'), findsNothing);
+      expect(find.text('demo@example.com'),
+          kind == 'email_check' ? findsOneWidget : findsNothing);
+      expect(binding.savedOptions.containsKey('access_token'), isFalse);
+      await tester.enterText(find.byType(TextField).last, '123456');
+      await tester.pump();
+      final request = binding.verificationRequests.single;
+      expect(request['secret'], 'synthetic-challenge');
+      expect(
+          request['verificationCode'], kind == 'email_check' ? '123456' : null);
+      expect(request['tfaCode'], kind == 'tfa_check' ? '123456' : null);
+      expect(request.containsKey('password'), isFalse);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(await result, isFalse);
+      reply.complete(verificationReply({
+        'type': 'access_token',
+        'access_token': 'late',
+        'user': {'name': 'demo'}
+      }));
+      await tester.pumpAndSettle();
+      expect(binding.savedOptions.containsKey('access_token'), isFalse);
+      expect(binding.savedOptions.containsKey('user_info'), isFalse);
+    });
+  }
+
+  testWidgets('verification retries bad codes and only saves a final token',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: globalKey,
+      home: const Scaffold(),
+    ));
+    binding.verificationResponse =
+        Future.value(verificationReply({'error': 'TotpCodeInvalid'}, 400));
+    final result = verificationCodeDialog(null, 'synthetic-challenge', false);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '111111');
+    await tester.pumpAndSettle();
+    expect(find.text('The verification code is incorrect or has expired'),
+        findsOneWidget);
+    expect(binding.savedOptions.containsKey('access_token'), isFalse);
+    binding.verificationResponse = Future.value(verificationReply({
+      'type': 'access_token',
+      'access_token': 'synthetic-final-token',
+    }));
+    await tester.enterText(find.byType(TextField).last, '222222');
+    await tester.pumpAndSettle();
+    expect(await result, isTrue);
+    expect(binding.verificationRequests, hasLength(2));
+    expect(binding.savedOptions['access_token'], 'synthetic-final-token');
   });
 }

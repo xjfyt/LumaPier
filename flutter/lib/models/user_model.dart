@@ -191,7 +191,8 @@ class UserModel {
 
   /// throw [RequestException]
   Future<LoginResponse> login(LoginRequest loginRequest) async {
-    final url = await bind.mainGetApiServer();
+    final url =
+        (await bind.mainGetApiServer()).trim().replaceFirst(RegExp(r'/+$'), '');
     final resp = await http.post(Uri.parse('$url/api/login'),
         body: jsonEncode(loginRequest.toJson()));
 
@@ -217,17 +218,37 @@ class UserModel {
   }
 
   LoginResponse getLoginResponseFromAuthBody(Map<String, dynamic> body) {
-    final loginResponse = LoginResponse.fromJson(body);
-    final isLogInDone = loginResponse.type == HttpType.kAuthResTypeToken &&
-        (loginResponse.access_token?.trim().isNotEmpty ?? false);
-    if (loginResponse.type == HttpType.kAuthResTypeToken && !isLogInDone) {
+    final response = LoginResponse.fromJson(body);
+    final hasToken = response.access_token?.trim().isNotEmpty ?? false;
+    if (response.type == HttpType.kAuthResTypeToken && hasToken) {
+      return response;
+    }
+    if (response.type == HttpType.kAuthResTypeEmailCheck &&
+        !hasToken &&
+        (response.secret?.trim().isNotEmpty ?? false) &&
+        ((response.tfa_type?.isEmpty ?? true) ||
+            response.tfa_type == HttpType.kAuthResTypeEmailCheck ||
+            response.tfa_type == HttpType.kAuthResTypeTfaCheck)) {
+      return response;
+    }
+    throw const FormatException('Invalid auth response');
+  }
+
+  /// Only the still-active dialog may commit a response. Closing a challenge
+  /// while the request is in flight must leave the local account untouched.
+  Future<void> completeLogin(LoginResponse response,
+      {bool tokenStoredByBridge = false}) async {
+    if (response.type != HttpType.kAuthResTypeToken ||
+        (response.access_token?.trim().isEmpty ?? true)) {
       throw const FormatException('Invalid auth response');
     }
-    if (isLogInDone && loginResponse.user != null) {
-      _parseAndUpdateUser(loginResponse.user!);
+    if (!tokenStoredByBridge) {
+      await bind.mainSetLocalOption(
+          key: 'access_token', value: response.access_token!);
     }
-
-    return loginResponse;
+    if (response.user != null) {
+      _parseAndUpdateUser(response.user!);
+    }
   }
 
   /// Throws on network failures, non-success responses, and invalid response

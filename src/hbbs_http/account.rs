@@ -222,7 +222,13 @@ impl OidcSession {
                 "access_token" if !auth.access_token.trim().is_empty() => {
                     HbbHttpResponse::Data(auth)
                 }
-                "email_check" if !auth.secret.is_empty() => HbbHttpResponse::Data(auth),
+                "email_check"
+                    if auth.access_token.is_empty()
+                        && !auth.secret.trim().is_empty()
+                        && matches!(auth.tfa_type.as_str(), "" | "email_check" | "tfa_check") =>
+                {
+                    HbbHttpResponse::Data(auth)
+                }
                 _ => HbbHttpResponse::DataTypeFormat,
             },
             Ok(HbbHttpResponse::Error(message)) if !message.is_empty() => {
@@ -490,6 +496,32 @@ mod tests {
             ),
             HbbHttpResponse::Data(_)
         ));
+    }
+
+    #[test]
+    fn distinguishes_verification_challenges_from_sessions() {
+        for kind in ["email_check", "tfa_check"] {
+            let body = serde_json::json!({
+                "type":"email_check", "access_token":"", "secret":"sample",
+                "tfa_type":kind, "user":{"name":"demo","email":"demo@example.com"}
+            });
+            let HbbHttpResponse::Data(auth) = OidcSession::parse_query_response(&body.to_string())
+            else {
+                panic!("challenge was discarded");
+            };
+            assert_eq!(auth.tfa_type, kind);
+            assert_eq!(auth.r#type, "email_check");
+            assert!(auth.access_token.is_empty());
+        }
+        for body in [
+            r#"{"type":"email_check","secret":"sample","access_token":"mixed","user":{"name":"demo"}}"#,
+            r#"{"type":"email_check","secret":"sample","tfa_type":"unknown","user":{"name":"demo"}}"#,
+        ] {
+            assert!(matches!(
+                OidcSession::parse_query_response(body),
+                HbbHttpResponse::DataTypeFormat
+            ));
+        }
     }
 
     #[test]
