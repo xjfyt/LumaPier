@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import struct
@@ -57,6 +58,26 @@ class WindowsPackage(unittest.TestCase):
 
 
 class PackagePlan(unittest.TestCase):
+    def test_mobile_build_and_historical_verification_are_separate(self):
+        plan = lumapier_source.plan("mobile")
+        self.assertEqual(plan, lumapier_source.plan("all"))
+        self.assertEqual(set(plan), {"android", "ios", "universal"})
+        self.assertEqual(len(plan["android"]), 3)
+        self.assertTrue(plan["ios"] and plan["universal"])
+        self.assertEqual(lumapier_source.plan("ios")["android"], [])
+        self.assertEqual(len(lumapier_source.plan("android-arm64")["android"]), 1)
+        for target in ("android,windows", "linux", "macos-x64", "windows-x64", "mobile,full"):
+            with self.assertRaises(SystemExit):
+                lumapier_source.plan(target)
+        for target, files in (("windows-x64", []), ("linux-arm64", ["a.apk"]), ("android-arm64", ["a.exe"]),
+                              ("ios-arm64-unsigned", ["a.apk"]), ("android-x64", ["a.apk", "b.apk"])):
+            with self.assertRaises(SystemExit):
+                lumapier_source.package(target, files)
+        jobs = verify_source.targets("mobile")
+        self.assertEqual(jobs, [j for j in verify_source.targets("full") if j["platform"] in ("android", "ios")])
+        self.assertEqual(len(jobs), 5)
+        self.assertEqual({j["id"] for j in jobs if j.get("avd")}, {"android-x64", "android-universal"})
+
     def test_selection(self):
         regular = verify_source.targets("all")
         full = verify_source.targets("full")
@@ -77,13 +98,40 @@ class PackagePlan(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 verify_source.targets(invalid)
 
+    def test_mobile_verification_defaults_to_the_exact_five_artifacts(self):
+        repo = {"full_name": "example/client"}
+        run = {"repository": repo, "head_repository": repo, "head_sha": "a" * 40, "head_branch": "master",
+               "event": "push", "path": ".github/workflows/lumapier-source.yml", "status": "completed",
+               "conclusion": "success"}
+        names = ["android-arm64", "android-armv7", "android-x64", "android-universal", "ios-arm64-unsigned"]
+        items = [{"name": "LumaPier-" + name, "id": i, "workflow_run": {"id": 7, "head_sha": "a" * 40},
+                  "size_in_bytes": 1, "digest": "sha256:" + "b" * 64, "expired": False}
+                 for i, name in enumerate(names, 1)]
+        with TemporaryDirectory() as folder, redirect_stdout(StringIO()):
+            output = Path(folder) / "outputs.txt"
+            with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", SOURCE_RUN="7", TARGETS="",
+                            GITHUB_OUTPUT=str(output), GITHUB_REPOSITORY=repo["full_name"]):
+                for packages in (items, items[:-1], items + [{**items[0], "name": "LumaPier-windows-x64"}]):
+                    payload = {"total_count": len(packages), "artifacts": packages}
+                    with patch.object(verify_source, "get_json", side_effect=[run, payload]):
+                        if packages == items:
+                            verify_source.plan()
+                        else:
+                            with self.assertRaises(SystemExit):
+                                verify_source.plan()
+            records = dict(line.split("=", 1) for line in output.read_text(encoding="utf8").splitlines())
+            jobs = json.loads(records["jobs"])
+            self.assertEqual({j["label"] for j in jobs}, {"Mobile 7 / " + name for name in names})
+
     def test_full_requires_success(self):
         repo = {"full_name": "example/client"}
         run = {"repository": repo, "head_repository": repo, "head_sha": "a" * 40, "head_branch": "master",
                "event": "push", "path": ".github/workflows/lumapier-source.yml"}
         with patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", SOURCE_RUN="7", TARGETS="full",
                         GITHUB_REPOSITORY=repo["full_name"]):
-            for status, conclusion in (("in_progress", None), ("completed", "failure")):
+            for target, status, conclusion in (("full", "in_progress", None), ("full", "completed", "failure"),
+                                                ("mobile", "in_progress", None), ("mobile", "completed", "failure")):
+                os.environ["TARGETS"] = target
                 run.update(status=status, conclusion=conclusion)
                 with patch.object(verify_source, "get_json", side_effect=[run]), self.assertRaises(SystemExit):
                     verify_source.plan()

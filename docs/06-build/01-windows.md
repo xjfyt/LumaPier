@@ -1,9 +1,11 @@
 # Windows 构建与验证
 
-> **状态** — CURRENT · 现行本地构建和托管持续集成<br>
+> **状态** — CURRENT · 兼容启动器本地构建与离线测试<br>
 > **对应代码** — [构建脚本](../../tools/lumapier-windows/build.ps1)、[测试](../../tools/lumapier-windows/Tests.cs)、[专用 CI](../../.github/workflows/lumapier-windows.yml)<br>
 > **维护提示** — 更新工具链、上游版本、制品清单或工作流触发策略时重跑相关步骤。<br>
-> **最后验证** — 2026-12-20（本轮相关改动，历史验收按原日期）
+> **最后验证** — 2026-12-21（文档与工作流检查，历史验收按原日期）
+
+本页记录兼容启动器，供核对历史版本。构建当前 Windows 客户端请按[桌面应用指南](../../desktop-gpui/README.md)操作。
 
 ## 一、构建入口
 
@@ -49,18 +51,15 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
 
 ### 2、从构建任务中取件
 
-从 [Windows 启动器运行记录](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-windows.yml)选择对应提交且通过的主分支构建。下载「制品」（`Artifacts`）中的 `LumaPier-Launcher-Windows-x64`，先解开外层 ZIP。内层是 `LumaPier-Windows-x64.zip` 和 `.zip.sha256`。部署服务端下载源时请将两者原样交给管理员。在本机使用时，把第二节命令中的 `$archive` 改为内层 ZIP 的实际路径，再校验和解压。
+以下步骤只适用于仍有制品的历史任务。从 [Windows 启动器运行记录](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-windows.yml)选择对应提交且通过的主分支构建。下载「制品」（`Artifacts`）中的 `LumaPier-Launcher-Windows-x64`，先解开外层 ZIP。内层是 `LumaPier-Windows-x64.zip` 和 `.zip.sha256`。部署服务端下载源时请将两者原样交给管理员。在本机使用时，把第二节命令中的 `$archive` 改为内层 ZIP 的实际路径，再校验和解压。
 
 ## 四、自动化构建范围
 
 | 入口 | 触发与影响 |
 |---|---|
-| [LumaPier Windows 启动器](../../.github/workflows/lumapier-windows.yml) | 指定路径变更及手动执行时只读检出，先做文档严格检查。拉取请求执行离线测试。主分支或手动构建执行 `-Package` 并重新解压、验证摘要和文件指纹。只上传基础 ZIP 和摘要，保留 14 天 |
-| [多平台源码构建](02-source.md) | 从本仓编译原生程序，按平台输出安装包。Windows 源码构建物与含 LumaPier 启动器的基础 ZIP 使用各自的校验流程 |
-| [原版 Rust 检查](../../.github/workflows/ci.yml) 与 [Flutter 检查](../../.github/workflows/flutter-ci.yml) | 仅手动触发。修改原版功能时根据实际影响选择平台进行验证 |
-| [Flutter 每夜构建](../../.github/workflows/flutter-nightly.yml)、[标签构建](../../.github/workflows/flutter-tag.yml)、[F-Droid](../../.github/workflows/fdroid.yml) | 保留手动入口，可能使用签名材料或产生发行内容。普通推送、标签和定时事件均不会触发 |
-| [证书根列表更新](../../.github/workflows/update-webpki-roots.yml)、[缓存维护](../../.github/workflows/clear-cache.yml) | 仅手动触发。前者会写分支并申请合并，后者清理仓库缓存 |
-
-三个上游可复用流程仍由调用方选择。[原版拉取请求证据检查](../../.github/upstream/pr-evidence-check.yml)已原样移出工作流目录，不自动评论或贴标签。对照 [GitHub 工作流语法](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)维护触发器。
+| [LumaPier 桌面应用](../../.github/workflows/lumapier-gpui.yml) | 构建独立的 Windows、macOS 和 Linux 应用 |
+| [兼容启动器检查](../../.github/workflows/lumapier-windows.yml) | 指定路径变更及手动执行时，检查文档并运行 `-Test`。不下载、打包或上传官方桌面运行时 |
+| [移动端源码构建](02-source.md) | 生成 Android 和 iOS 制品 |
+| [原版 Rust 检查](../../.github/workflows/ci.yml) 与 [F-Droid](../../.github/workflows/fdroid.yml) | 保留独立手动入口 |
 
 [返回文档中心](../README.md)

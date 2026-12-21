@@ -1,13 +1,27 @@
 # 从下载到第一次打开 LumaPier 客户端
 
 > **状态** — CURRENT · 现行客户端试用和选包指南<br>
-> **对应代码** — [Windows 接入工具](../../tools/lumapier-windows/README.md) · [源码构建](../../.github/workflows/lumapier-source.yml) · [制品验收](../../.github/workflows/lumapier-verify.yml)<br>
+> **对应代码** — [桌面客户端](../../desktop-gpui/README.md) · [移动构建](../../.github/workflows/lumapier-source.yml) · [制品验收](../../.github/workflows/lumapier-verify.yml)<br>
 > **维护提示** — 下载入口、包名、签名、安装行为或平台验证范围变化时更新本页。<br>
 > **最后验证** — 2026-12-21
 
-**Windows 新版安装首选 EXE。** [beta.11 下载清单](../08-progress/06-beta11.md)按架构列出中文安装程序、便携版与校验文件。 请先确认版本。[beta.10](../08-progress/05-beta10.md) 的 EXE 是便携版，只有 MSI 才是安装程序。包含[新版安装向导](../08-progress/04-current.md)的源码构建将 EXE 和 MSI 统一为同一套中文安装流程。发行页没有新版时，按第二节选相应的测试制品。
-
 ## 一、选择适合设备的包
+
+### 1、当前桌面客户端
+
+从 [LumaPier 桌面构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-gpui.yml)选择可信的 `master` 提交，确认对应平台作业通过。在「制品」中下载对应条目，解开外层 ZIP，先对照 `SHA256SUMS` 核对准备使用的文件。
+
+| 平台 | 制品 | 选择方式 |
+|---|---|---|
+| Windows x64 | `LumaPier-Windows` | 双击 `LumaPierSetup.exe` 打开中文安装向导。只想试用可解压 `LumaPier-windows-x64.zip` |
+| macOS | `LumaPier-macOS` | 选适合本机架构的应用 ZIP |
+| Linux | `LumaPier-Linux` | 选适合本机架构的 `.tar.gz` |
+
+可用架构以实际构建为准。安装前先保存已有设置，核对安装目录和正在运行的服务。首次启动后核对服务地址，登录账号并选择设备。网页远程请在浏览器中核对登录状态和目标。依赖与会话支持范围见[桌面使用说明](../../desktop-gpui/README.md)。
+
+### 2、移动端与历史桌面包
+
+以下表格和后续旧桌面使用说明适用于 [beta.11](../08-progress/06-beta11.md) 等历史版本。beta.11 的 Windows EXE 是安装程序，[beta.10](../08-progress/05-beta10.md) 的 EXE 是便携版。新版移动包另见[移动构建与校验](../06-build/02-source.md)。
 
 先在[LumaPier 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.11)查找附件。除启动器外，从本仓源码生成的文件都在平台和架构后带有 12 位提交号。例如选择通用安卓包时，查找以 `LumaPier-android-universal-` 开头、以 `.apk` 结尾的文件。
 
@@ -32,19 +46,19 @@
 
 ### 2、从持续集成任务下载测试包
 
-1. 登录有仓库读取权限的 GitHub 账号。带启动器的包从 [Windows 启动器构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-windows.yml)下载，其余平台从[多平台源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)下载。
-2. 打开管理员指定的 `master` 构建，核对提交并确认目标作业通过。在运行页的「制品」（`Artifacts`）中，带启动器的包选 `LumaPier-Launcher-Windows-x64`，其余目标按上表的文件名前缀选择。旧版启动器的外层包名没有 `Launcher`，请按工作流区分。找不到下载按钮时检查[登录和读取权限](https://docs.github.com/zh/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)。测试制品通常保留 14 天，过期后应选新的已验证构建。
-3. 解开 GitHub 下载的外层 ZIP。带启动器的包里还有一个 ZIP 和 `.sha256` 文件，按 [Windows 校验步骤](../06-build/01-windows.md)核对。源码包里有 `build.json` 和 `SHA256SUMS`，按[各平台校验步骤](../06-build/02-source.md)核对。摘要不一致或文件缺失时停止使用。
+1. 登录有仓库读取权限的 GitHub 账号。桌面客户端使用第一节的独立构建。手机和平板请从[移动端源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)下载。
+2. 核对 `master` 提交并确认目标作业通过。移动端可按上表的文件名前缀选择。找不到下载按钮时检查[登录和读取权限](https://docs.github.com/zh/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)。过期后应选新的已验证构建。
+3. 解开 GitHub 下载的外层 ZIP。移动包里有 `build.json` 和 `SHA256SUMS`，按[移动端校验步骤](../06-build/02-source.md)核对。摘要不一致或文件缺失时停止使用。
 
-## 三、第一次启动
+## 三、历史桌面包和移动端的首次启动
 
 **操作前确认**　先退出正在使用的 RustDesk，保存原服务器设置，确认当前没有会话。试用源码包宜选单独的测试设备。原生程序可能自动使用已有或构建预设的站点，连接前先核对服务器地址和公钥。只想离线查看界面时，请在断网的测试环境打开。
 
 **便携版转安装版**　Windows 安装版以系统服务的站点配置为准。新建服务会使用包内预设，首次同步时可能覆盖便携版自选站点。使用其他站点时，请先在便携版「设置 → 网络 → ID/中继服务器」导出服务器配置，安装后在相同位置解锁并导入，核对地址和公钥。请勿复制整份账户配置到服务目录。
 
-**影响范围**　运行[新版 Windows 安装 EXE](../../res/setup/setup.cpp) 或安装 [Windows MSI](../../res/msi/Package/Components/RustDesk.wxs)、[Linux DEB](../../res/DEBIAN/postinst) 或 [RPM](../../res/rpm-flutter.spec) 可能创建并启动系统服务，影响整台设备。未经设备所有者同意不要安装，也不要接受不明连接请求。若系统提示无法验证发布者，请保留系统保护并向管理员核实来源和签名。
+**影响范围**　运行[新版 Windows 安装 EXE](../../res/setup/setup.cpp) 或安装 [Windows MSI](../../res/msi/Package/Components/RustDesk.wxs)、[Linux DEB](../../res/DEBIAN/postinst) 或 RPM 可能创建并启动系统服务，影响整台设备。未经设备所有者同意不要安装，也不要接受不明连接请求。若系统提示无法验证发布者，请保留系统保护并向管理员核实来源和签名。
 
-### 1、新版 Windows 原生客户端
+### 1、beta.11 Windows 原生客户端
 
 1. 在「设置 > 系统 > 关于」确认系统类型。普通 x64 电脑选 `LumaPier-windows-x64-installers-<提交号>.exe`，ARM64 选 `LumaPier-windows-arm64-installers-<提交号>.exe`。双击打开中文向导，确认安装目录和快捷方式。管理员也可单独分发同版 MSI。只运行一种即可。
 2. 默认目录是 `%ProgramFiles%\LumaPier`，程序名为 `LumaPier.exe`。在「已安装的应用」核对 LumaPier。若选择创建开始菜单快捷方式，从该入口打开。只想试用时，完整解压带提交号的原生 ZIP，双击 `LumaPier\LumaPier.exe`，保留同目录的运行文件。
@@ -91,7 +105,7 @@
 
 网页用户打开站点的 `/webclient/`，用客户端账号登录，核对目标后发起请求。若网页工具栏提供「本机输入法」，需要在主控电脑上选词时先打开它，再切换本机输入法并输入。关闭该选项可恢复按键透传。此功能随 LumaPierServer 的网页客户端部署。桌面、手机和网页均需具备相应授权。看到主窗口仅说明应用已启动，登录、设备在线和被控方同意需分别确认。
 
-## 四、更新、退出与卸载
+## 四、历史版本的更新、退出与卸载
 
 - **换版本前**先退出账户并保存要保留的设置。旧版 Windows 安装可能仍名为 RustDesk，卸载前核对应用路径、服务和版本。其他平台仍可能使用原应用标识。Android 各次构建的临时签名可能不同，出现无法覆盖安装时请换用独立测试设备，不要为安装测试包删除正在使用的版本。
 - **便携版**先从托盘或菜单完全退出程序，再移除本次解压目录或 AppImage。确认目录中没有需要保留的私有配置。移除这些文件不会一并清理原版的用户设置。

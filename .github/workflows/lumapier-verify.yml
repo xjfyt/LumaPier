@@ -11,10 +11,10 @@ on:
         required: true
         type: string
       targets:
-        description: full 完整离线验收，all 常规验收，或单项（见 docs/06-build/02-source.md）
+        description: mobile 验收移动端，历史包使用 full 或单项（见 docs/06-build/02-source.md）
         required: false
         type: string
-        default: full
+        default: mobile
 
 permissions:
   actions: read

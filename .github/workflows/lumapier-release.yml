@@ -1,4 +1,4 @@
-name: LumaPier 预发行版
+name: LumaPier 移动端预发行版
 
 on:
   push:

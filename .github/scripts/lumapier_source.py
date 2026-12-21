@@ -12,26 +12,8 @@ import subprocess
 import sys
 from zipfile import ZIP_DEFLATED, ZipFile
 
-# The target/toolchain pairs follow flutter-build.yml. Dispatch values never enter a shell.
+# Only mobile targets may enter the Flutter build graph.
 JOBS = {
-    "windows": [
-        {"id": "windows-x64", "os": "windows-2022", "arch": "x86_64", "target": "x86_64-pc-windows-msvc",
-         "flutter-arch": "x64", "vcpkg-triplet": "x64-windows-static", "build-args": "--vram"},
-        {"id": "windows-arm64", "os": "windows-11-arm", "arch": "aarch64", "target": "aarch64-pc-windows-msvc",
-         "flutter-arch": "arm64", "vcpkg-triplet": "arm64-windows-static", "build-args": ""},
-    ],
-    "macos": [
-        {"id": "macos-x64", "os": "macos-26-intel", "arch": "x86_64", "target": "x86_64-apple-darwin",
-         "vcpkg-triplet": "x64-osx", "extra-build-args": ""},
-        {"id": "macos-arm64", "os": "macos-26", "arch": "aarch64", "target": "aarch64-apple-darwin",
-         "vcpkg-triplet": "arm64-osx", "extra-build-args": "--screencapturekit"},
-    ],
-    "linux": [
-        {"id": "linux-x64", "os": "ubuntu-22.04", "arch": "x86_64", "target": "x86_64-unknown-linux-gnu",
-         "vcpkg-triplet": "x64-linux", "deb_arch": "amd64", "distro": "ubuntu18.04"},
-        {"id": "linux-arm64", "os": "ubuntu-22.04-arm", "arch": "aarch64", "target": "aarch64-unknown-linux-gnu",
-         "vcpkg-triplet": "arm64-linux", "deb_arch": "arm64", "distro": "ubuntu18.04"},
-    ],
     "android": [
         {"id": "android-arm64", "target": "aarch64-linux-android", "abi": "arm64-v8a", "script": "arm64",
          "ndk": "aarch64-linux-android", "flutter": "android-arm64", "machine": 183},
@@ -45,6 +27,9 @@ JOBS = {
 
 def plan(text):
     selected = set(re.split(r"[\s,]+", text.strip()))
+    if "mobile" in selected:
+        selected.remove("mobile")
+        selected.add("all")
     ios = {"ios", "ios-arm64", "ios-arm64-unsigned"}
     supported = {"all", *ios, "android-universal", *JOBS}
     supported.update(job["id"] for jobs in JOBS.values() for job in jobs)
@@ -132,33 +117,27 @@ def digest(path):
 
 
 def package(target, files):
+    formats = {job["id"]: ".apk" for job in JOBS["android"]}
+    formats.update({"android-universal": ".apk", "ios-arm64-unsigned": ".ipa"})
+    if target not in formats or len(files) != 1 or Path(files[0]).suffix != formats[target]:
+        raise SystemExit("Expected one matching mobile build output")
     commit = os.environ["GITHUB_SHA"]
     if subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != commit:
         raise SystemExit("Checked out revision differs from the workflow revision")
     root = Path("source-artifacts") / target
     root.mkdir(parents=True)
-    if target in ("windows-x64", "windows-arm64"):
-        files = [windows_zip(Path("rustdesk"), Path("windows-build.zip"))]
-        check_windows(files[0], target)
-    if target in ("windows-x64-installers", "windows-arm64-installers"):
-        check_windows_installers([Path(name) for name in files], target)
-    if not files:
-        raise SystemExit(f"No files provided for {target}")
-    for name in files:
-        src = Path(name)
-        if src.is_symlink() or not src.is_file() or not src.stat().st_size:
-            raise SystemExit(f"Invalid build output: {src}")
-        if src.suffix == ".apk":
-            check_android(src, target)
-        if src.suffix in (".zip", ".ipa", ".apk"):
-            with ZipFile(src) as archive:
-                if archive.testzip() is not None or not archive.namelist():
-                    raise SystemExit(f"Archive verification failed: {src}")
-        ext = "-suse.rpm" if src.name.endswith("-suse.rpm") else src.suffix
-        output = root / f"LumaPier-{target}-{commit[:12]}{ext}"
-        if output.exists():
-            raise SystemExit(f"Duplicate output: {output}")
-        shutil.copyfile(src, output)
+    src = Path(files[0])
+    if src.is_symlink() or not src.is_file() or not src.stat().st_size:
+        raise SystemExit(f"Invalid build output: {src}")
+    if src.suffix == ".apk":
+        check_android(src, target)
+    with ZipFile(src) as archive:
+        if archive.testzip() is not None or not archive.namelist():
+            raise SystemExit(f"Archive verification failed: {src}")
+    output = root / f"LumaPier-{target}-{commit[:12]}{src.suffix}"
+    if output.exists():
+        raise SystemExit(f"Duplicate output: {output}")
+    shutil.copyfile(src, output)
     metadata = {
         "source": os.environ["GITHUB_REPOSITORY"], "commit": commit, "target": target,
         "engine_version": os.environ["VERSION"], "run": os.environ["GITHUB_RUN_ID"],

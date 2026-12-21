@@ -10,6 +10,13 @@ from zipfile import ZipFile
 
 from lumapier_source import JOBS, check_android, check_windows, check_windows_installers, digest
 
+# Old desktop artifacts remain verifiable without enabling any new desktop builds.
+VERIFY_JOBS = {
+    "windows": [{"id": "windows-x64", "os": "windows-2022"}, {"id": "windows-arm64", "os": "windows-11-arm"}],
+    "macos": [{"id": "macos-x64", "os": "macos-26-intel"}, {"id": "macos-arm64", "os": "macos-26"}],
+    "linux": [{"id": "linux-x64", "os": "ubuntu-22.04"}, {"id": "linux-arm64", "os": "ubuntu-22.04-arm"}],
+    **JOBS,
+}
 EXTRA_TESTS = {
     "windows_ui": ("-ui", ("windows", "windows-x64", "windows-arm64")),
     "avd": ("-avd", ("android-x64", "android-universal")),
@@ -20,12 +27,14 @@ EXTRA_TESTS = {
 
 def targets(text):
     jobs = [{"id": job["id"], "os": job.get("os", "ubuntu-24.04"), "platform": platform}
-            for platform, rows in JOBS.items() for job in rows]
+            for platform, rows in VERIFY_JOBS.items() for job in rows]
     jobs += [{"id": "android-universal", "os": "ubuntu-24.04", "platform": "android"},
              {"id": "ios-arm64-unsigned", "os": "macos-26", "platform": "ios"}]
     # Keep "all" and regular platform selections independent of the extended smoke tests.
     mode = text.strip()
-    if mode == "full":
+    if mode == "mobile":
+        jobs = [job for job in jobs if job["platform"] in ("android", "ios")]
+    if mode in ("full", "mobile"):
         for job in jobs:
             job.update({flag: True for flag, (_, allowed) in EXTRA_TESTS.items() if job["id"] in allowed})
         return jobs
@@ -36,7 +45,7 @@ def targets(text):
     if "ios-arm64" in names:
         names.remove("ios-arm64")
         names.add("ios-arm64-unsigned")
-    if names - {"all", "ios", *JOBS, *(job["id"] for job in jobs)}:
+    if names - {"all", "ios", *VERIFY_JOBS, *(job["id"] for job in jobs)}:
         raise SystemExit("Unknown package selection")
     return [job for job in jobs if names & {"all", job["platform"], job["id"]}]
 
@@ -84,7 +93,7 @@ def plan():
         config = Path(".github/lumapier-verify.txt").read_text(encoding="utf8")
         run_id, selected = config.strip().split(maxsplit=1)
     else:
-        run_id, selected = os.environ["SOURCE_RUN"], os.environ.get("TARGETS") or "full"
+        run_id, selected = os.environ["SOURCE_RUN"], os.environ.get("TARGETS") or "mobile"
     if not re.fullmatch("[1-9][0-9]{0,19}", run_id):
         raise SystemExit("Expected a numeric run ID")
     jobs = targets(selected)
@@ -92,14 +101,14 @@ def plan():
     url = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}"
     run = get_json(url)
     commit = source_commit(run, repo)
-    full = selected.strip() == "full"
+    full = selected.strip() in ("full", "mobile")
     if full:
         if run["status"] != "completed" or run["conclusion"] != "success":
             raise SystemExit("Full verification requires a successful, completed source build")
         check_artifacts(get_json(url + "/artifacts?per_page=100"), jobs, run_id, commit)
     for job in jobs:
         if full:
-            job["label"] = f"Full {run_id} / {job['id']}"
+            job["label"] = f"{selected.strip().title()} {run_id} / {job['id']}"
         else:
             suffix = next((s for flag, (s, _) in EXTRA_TESTS.items() if job.get(flag)), "")
             job["label"] = f"Verify {job['id']}{suffix}"

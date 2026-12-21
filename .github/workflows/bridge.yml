@@ -1,11 +1,8 @@
-# This yaml shares the build bridge steps with ci and nightly.
-name: Build flutter-rust-bridge
-# 2023-11-23 18:00:00+00:00
+name: Generate mobile Flutter bindings
 
 on:
   workflow_call:
     inputs:
-      # false for builds that publish: see the note above `jobs:` in flutter-build.yml.
       use-cache:
         type: boolean
         default: true
@@ -31,16 +28,6 @@ jobs:
               extra-build-args: "",
               flutter-version: "3.22.3",
               artifact-name: "bridge-artifact",
-            }
-          # Dedicated bridge for the Flutter 3.44 builds (Windows/macOS arm64, Linux riscv64); runs in parallel.
-          # Its lock comes from .github/patches/flutter_3.44_pubspec.lock.diff (see the header of
-          # apply_flutter_3.44_source_patches.sh before changing flutter-version).
-          - {
-              target: x86_64-unknown-linux-gnu,
-              os: ubuntu-22.04,
-              extra-build-args: "",
-              flutter-version: "3.44.9",
-              artifact-name: "bridge-artifact-flutter-3.44",
             }
     steps:
       - name: Checkout source code
@@ -102,25 +89,18 @@ jobs:
         run: |
           cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
           cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
-          if [[ "${{ matrix.job.flutter-version }}" == "3.22.3" ]]; then
-            # Default Flutter 3.22.3: extended_text 14 needs a newer Dart, so downgrade for resolution.
-            sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
-            # The entries Flutter 3.22.3 with that downgrade resolves differently (mostly packages its
-            # SDK pins), as a diff against flutter/pubspec.lock so every other package keeps following
-            # it. To regenerate, with Flutter 3.22.3 on PATH: run the sed above and `flutter pub get`
-            # in flutter/, then save `git diff flutter/pubspec.lock` to it.
-            git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
-          else
-            # Flutter 3.44 bridge (Windows/macOS arm64, Linux riscv64): match those builds' source/pubspec state so
-            # the generated *.freezed.dart compiles against the same Flutter/freezed they resolve.
-            bash .github/patches/apply_flutter_3.44_source_patches.sh
-          fi
+          # Default Flutter 3.22.3: extended_text 14 needs a newer Dart, so downgrade for resolution.
+          sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          # The entries Flutter 3.22.3 with that downgrade resolves differently (mostly packages its
+          # SDK pins), as a diff against flutter/pubspec.lock so every other package keeps following
+          # it. To regenerate, with Flutter 3.22.3 on PATH: run the sed above and `flutter pub get`
+          # in flutter/, then save `git diff flutter/pubspec.lock` to it.
+          git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
           pushd flutter && flutter pub get --enforce-lockfile && popd
 
       - name: Run flutter rust bridge
         run: |
-          ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
-          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+          ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/ios/Runner/bridge_generated.h
 
       - name: Upload Artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -131,5 +111,4 @@ jobs:
             ./src/bridge_generated.io.rs
             ./flutter/lib/generated_bridge.dart
             ./flutter/lib/generated_bridge.freezed.dart
-            ./flutter/macos/Runner/bridge_generated.h
             ./flutter/ios/Runner/bridge_generated.h

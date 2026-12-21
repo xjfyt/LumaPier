@@ -27,6 +27,81 @@ class ReleaseChecks(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 release.release_notes("v0.1.0-beta.10")
 
+    def test_mobile_plan_cannot_publish_historical_desktop_packages(self):
+        names = {"LumaPier-android-" + name for name in ("arm64", "armv7", "x64", "universal")}
+        names.add("LumaPier-ios-arm64-unsigned")
+        native = {"id": 7, "commit": "a" * 40, "artifacts": dict.fromkeys(names, "sha256:" + "a" * 64)}
+        checks = {"id": 8, "commit": "b" * 40}
+        runs = {"mobile": checks, "native": native}
+        plan = {"version": "v0.1.0-beta.12", "runs": runs}
+        with patch.object(release, "release_notes", return_value="notes"):
+            self.assertEqual(release.release_inputs(plan), (runs, "notes"))
+            for bad in ({**runs, "launcher": native}, {**runs, "full": checks}, {"native": native},
+                        {**runs, "native": {**native, "artifacts": {}}},
+                        {**runs, "native": {**native, "artifacts": {**native["artifacts"], "LumaPier-windows-x64": ""}}}):
+                with self.assertRaises(SystemExit):
+                    release.release_inputs({**plan, "runs": bad})
+        old = {**plan, "runs": {"launcher": native, "full": checks, "native": native}}
+        with patch.object(Path, "read_text", return_value=json.dumps(old)), \
+                patch.object(release.sys, "argv", ["github-release.py", "publish"]), \
+                self.assertRaisesRegex(SystemExit, "read-only"):
+            release.main()
+
+    def test_mobile_checks_are_complete_and_bound_to_the_build(self):
+        native = {"id": 7, "commit": "a" * 40}
+        checks = {"id": 8, "commit": "b" * 40}
+        runs = {"native": native, "mobile": checks}
+        rows = ["plan"] + ["Mobile 7 / " + target for target in (
+            "android-armv7", "android-arm64", "android-x64", "android-universal", "ios-arm64-unsigned")]
+        jobs = [{"name": name, "status": "completed", "conclusion": "success",
+                 "run_id": 8, "head_sha": checks["commit"]} for name in rows]
+        data = {"total_count": len(rows), "jobs": jobs}
+        with patch.object(release, "api", return_value=data), patch.object(release.subprocess, "run"), \
+                patch.object(release.subprocess, "check_output", return_value="7 mobile"):
+            release.validate_sources(runs)
+            for change in ({"name": "Mobile 6 / ios-arm64-unsigned"}, {"conclusion": "skipped"}, {"run_id": 7},
+                           {"name": "Full 7 / ios-arm64-unsigned"}, {"name": "Mobile 7 / windows-x64"}):
+                data["jobs"] = jobs[:-1] + [{**jobs[-1], **change}]
+                with self.assertRaises(SystemExit):
+                    release.validate_sources(runs)
+        with patch.object(release.subprocess, "check_output", return_value="7 full"), self.assertRaises(SystemExit):
+            release.validate_sources(runs)
+
+    def test_mobile_stage_and_publish_file_list(self):
+        native = {"id": 7, "commit": "a" * 40, "artifacts": {
+            "LumaPier-" + target: "sha256:" + "a" * 64 for target in release.native_formats(True)}}
+        runs = {"native": native, "mobile": {"id": 8, "commit": "b" * 40}}
+        plan = {"version": "v0.1.0-beta.12", "runs": runs}
+        files = [f"LumaPier-{target}-aaaaaaaaaaaa{ext}" for target, exts in release.native_formats(True).items()
+                 for ext in exts]
+        prefix = f"https://github.com/{release.REPO}/releases/download/{plan['version']}/"
+        notes = "\n".join(f"[{name}]({prefix}{name})" for name in [*files, "BUILDINFO.json", "SHA256SUMS"])
+
+        def package_mock(source, output, runs):
+            for name in files:
+                (output / name).write_text(name, encoding="ascii")
+
+        with TemporaryDirectory() as folder, patch.object(release, "MANIFEST", Path(folder) / "release.json"), \
+                patch.object(release.os, "environ", dict(RUNNER_TEMP=folder, RUNNER_ENVIRONMENT="github-hosted",
+                           GITHUB_REPOSITORY=release.REPO, GITHUB_REF="refs/tags/" + plan["version"], GITHUB_SHA="c" * 40)), \
+                patch.object(release.subprocess, "check_output", return_value="c" * 40), \
+                patch.object(release, "release_notes", return_value=notes), \
+                patch.object(release, "run_info", return_value={"created_at": "2026-01-01T00:00:00Z"}), \
+                patch.object(release, "validate_sources"), patch.object(release, "fetch") as fetch, \
+                patch.object(release, "package", side_effect=package_mock), patch.object(release, "publish") as publish:
+            release.MANIFEST.write_text(json.dumps(plan), encoding="utf8")
+            with patch.object(release.sys, "argv", ["github-release.py", "stage"]):
+                release.main()
+            self.assertEqual(fetch.call_args.args[2], "2026-01-01T00:00:00Z")
+            output = Path(folder) / "lumapier-release" / "release"
+            with patch.object(release.sys, "argv", ["github-release.py", "publish"]):
+                release.main()
+                publish.assert_called_once_with(output, plan["version"])
+                (output / "desktop.exe").touch()
+                with self.assertRaises(SystemExit):
+                    release.main()
+                self.assertEqual(publish.call_count, 1)
+
     def test_reject_other_artifact_source(self):
         name, digest = "LumaPier-test", "sha256:" + "1" * 64
         build = {"id": 7, "commit": "a" * 40, "artifacts": {name: digest}}
