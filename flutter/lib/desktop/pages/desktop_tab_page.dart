@@ -3,6 +3,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
+import 'package:flutter_hbb/desktop/widgets/main_window.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -38,7 +39,10 @@ class DesktopTabPage extends StatefulWidget {
 }
 
 class _DesktopTabPageState extends State<DesktopTabPage> {
-  final tabController = DesktopTabController(tabType: DesktopTabType.main);
+  final tabController = DesktopTabController(
+    tabType: DesktopTabType.main,
+    useHomeShell: !bind.isIncomingOnly(),
+  );
 
   _DesktopTabPageState() {
     RemoteCountState.init();
@@ -89,23 +93,40 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
     super.dispose();
   }
 
+  Widget _homeActions() {
+    if (tabController.state.value.selected != 0) {
+      return const SizedBox.shrink();
+    }
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      if (!bind.isDisableAccount())
+        MainWindowButton(
+          label: translate('Account'),
+          icon: Icons.person_outline_rounded,
+          onPressed: () =>
+              DesktopSettingPage.switch2page(SettingsTabKey.account),
+        ),
+      MainWindowButton(
+        label: translate('Settings'),
+        icon: Icons.menu_rounded,
+        onPressed: DesktopTabPage.onAddSetting,
+      ),
+      if (!isMacOS && !kUseCompatibleUiMode)
+        const VerticalDivider(width: 8, indent: 14, endIndent: 14),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final tabWidget = Container(
-        child: Scaffold(
-            backgroundColor: Theme.of(context).colorScheme.background,
-            body: DesktopTab(
-              controller: tabController,
-              tail: Offstage(
-                offstage: bind.isIncomingOnly() || bind.isDisableSettings(),
-                child: ActionIcon(
-                  message: 'Settings',
-                  icon: IconFont.menu,
-                  onTap: DesktopTabPage.onAddSetting,
-                  isClose: false,
-                ),
-              ),
-            )));
+    final homeShell = tabController.useHomeShell;
+    final tabWidget = Scaffold(
+      backgroundColor: homeShell
+          ? mainWindowBackground(context)
+          : Theme.of(context).colorScheme.background,
+      body: DesktopTab(
+        controller: tabController,
+        tail: homeShell && !bind.isDisableSettings() ? Obx(_homeActions) : null,
+      ),
+    );
     return isMacOS || kUseCompatibleUiMode
         ? tabWidget
         : Obx(

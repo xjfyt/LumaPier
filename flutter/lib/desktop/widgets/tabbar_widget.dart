@@ -7,9 +7,11 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide TabBarTheme;
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/app_identity.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/pages/view_camera_page.dart';
+import 'package:flutter_hbb/desktop/widgets/main_window.dart';
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -95,6 +97,8 @@ CancelFunc showRightMenu(ToastBuilder builder,
 class DesktopTabController {
   final state = DesktopTabState().obs;
   final DesktopTabType tabType;
+  // The installer and compact incoming-only client also use DesktopTabType.main.
+  final bool useHomeShell;
   bool _remoteJumpPending = false;
 
   /// index, key
@@ -102,8 +106,12 @@ class DesktopTabController {
   Function(String)? onSelected;
   Future<void> Function()? onCloseWindow;
 
-  DesktopTabController(
-      {required this.tabType, this.onRemoved, this.onSelected});
+  DesktopTabController({
+    required this.tabType,
+    this.useHomeShell = false,
+    this.onRemoved,
+    this.onSelected,
+  }) : assert(!useHomeShell || tabType == DesktopTabType.main);
 
   int get length => state.value.tabs.length;
 
@@ -164,12 +172,15 @@ class DesktopTabController {
   bool jumpTo(int index, {bool callOnSelected = true}) {
     if (!isDesktop ||
         index < 0 ||
-        (tabType == DesktopTabType.remoteScreen && index >= length)) {
+        ((tabType == DesktopTabType.remoteScreen || useHomeShell) &&
+            index >= length)) {
       return false;
     }
     state.update((val) {
       if (val != null) {
         val.selected = index;
+        if (useHomeShell) return;
+
         void showPage(int index) {
           if (val.pageController.hasClients) {
             val.pageController.jumpToPage(index);
@@ -561,6 +572,9 @@ class _DesktopTabState extends State<DesktopTab>
       Obx(() {
         if (stateGlobal.showTabBar.isTrue &&
             !(kUseCompatibleUiMode && isHideSingleItem())) {
+          if (controller.useHomeShell) {
+            return SizedBox(height: mainWindowBarHeight, child: _buildBar());
+          }
           final showBottomDivider = _showTabBarBottomDivider(tabType);
           return SizedBox(
             height: _kTabBarHeight,
@@ -591,6 +605,12 @@ class _DesktopTabState extends State<DesktopTab>
 
   List<Widget> _tabWidgets = [];
   Widget _buildPageView() {
+    if (controller.useHomeShell) {
+      return Obx(() => MainWindowPages(
+            selected: state.value.selected,
+            pages: state.value.tabs.map((tab) => tab.page).toList(),
+          ));
+    }
     final child = Container(
         child: Obx(() => PageView(
             controller: state.value.pageController,
@@ -649,10 +669,14 @@ class _DesktopTabState extends State<DesktopTab>
 
   Widget _buildBar() {
     final isIncomingHomePage = bind.isIncomingOnly() && isInHomePage();
+    final selected = controller.useHomeShell ? state.value.selected : 0;
     return Row(
       children: [
         Expanded(
             child: GestureDetector(
+                behavior: controller.useHomeShell
+                    ? HitTestBehavior.opaque
+                    : HitTestBehavior.deferToChild,
                 // custom double tap handler
                 onTap: !isIncomingHomePage && showMaximize
                     ? () {
@@ -665,7 +689,9 @@ class _DesktopTabState extends State<DesktopTab>
                               .then((value) => stateGlobal.setMaximized(value));
                         }
                       }
-                    : (isIncomingHomePage ? () {} : null), // Keep tap recognizer for Windows touch.
+                    : (isIncomingHomePage
+                        ? () {}
+                        : null), // Keep tap recognizer for Windows touch.
                 onPanStart: (_) => startDragging(isMainWindow),
                 onPanCancel: () {
                   // We want to disable dragging of the tab area in the tab bar.
@@ -686,54 +712,66 @@ class _DesktopTabState extends State<DesktopTab>
                         child: const SizedBox(
                           width: 78,
                         )),
-                    Offstage(
-                      offstage: kUseCompatibleUiMode || isMacOS,
-                      child: Row(children: [
-                        Offstage(
-                          offstage: !showLogo,
-                          child: loadIcon(16),
+                    if (controller.useHomeShell)
+                      Expanded(
+                        child: MainWindowTitle(
+                          logo: loadIcon(18),
+                          title: clientDisplayName(appName),
+                          backLabel: translate('Home'),
+                          onBack: selected == 0
+                              ? null
+                              : () => controller.remove(selected),
                         ),
-                        Offstage(
-                            offstage: !showTitle,
-                            child: const Text(
-                              "RustDesk",
-                              style: TextStyle(fontSize: 13),
-                            ).marginOnly(left: 2))
-                      ]).marginOnly(
-                        left: 5,
-                        right: 10,
+                      )
+                    else ...[
+                      Offstage(
+                        offstage: kUseCompatibleUiMode || isMacOS,
+                        child: Row(children: [
+                          Offstage(
+                            offstage: !showLogo,
+                            child: loadIcon(16),
+                          ),
+                          if (showTitle)
+                            Text(
+                              clientDisplayName(appName),
+                              style: const TextStyle(fontSize: 13),
+                            ).marginOnly(left: 2)
+                        ]).marginOnly(
+                          left: 5,
+                          right: 10,
+                        ),
                       ),
-                    ),
-                    Expanded(
-                        child: Listener(
-                            // handle mouse wheel
-                            onPointerSignal: (e) {
-                              if (e is PointerScrollEvent) {
-                                final sc =
-                                    controller.state.value.scrollController;
-                                if (!sc.canScroll) return;
-                                _scrollDebounce.call(() {
-                                  double adjust = 2.5;
-                                  sc.animateTo(
-                                      sc.offset + e.scrollDelta.dy * adjust,
-                                      duration: Duration(milliseconds: 200),
-                                      curve: Curves.ease);
-                                });
-                              }
-                            },
-                            child: _ListView(
-                              controller: controller,
-                              invisibleTabKeys: invisibleTabKeys,
-                              tabBuilder: tabBuilder,
-                              tabMenuBuilder: tabMenuBuilder,
-                              labelGetter: labelGetter,
-                              maxLabelWidth: maxLabelWidth,
-                              selectedTabBackgroundColor:
-                                  selectedTabBackgroundColor,
-                              unSelectedTabBackgroundColor:
-                                  unSelectedTabBackgroundColor,
-                              selectedBorderColor: selectedBorderColor,
-                            ))),
+                      Expanded(
+                          child: Listener(
+                              // handle mouse wheel
+                              onPointerSignal: (e) {
+                                if (e is PointerScrollEvent) {
+                                  final sc =
+                                      controller.state.value.scrollController;
+                                  if (!sc.canScroll) return;
+                                  _scrollDebounce.call(() {
+                                    double adjust = 2.5;
+                                    sc.animateTo(
+                                        sc.offset + e.scrollDelta.dy * adjust,
+                                        duration: Duration(milliseconds: 200),
+                                        curve: Curves.ease);
+                                  });
+                                }
+                              },
+                              child: _ListView(
+                                controller: controller,
+                                invisibleTabKeys: invisibleTabKeys,
+                                tabBuilder: tabBuilder,
+                                tabMenuBuilder: tabMenuBuilder,
+                                labelGetter: labelGetter,
+                                maxLabelWidth: maxLabelWidth,
+                                selectedTabBackgroundColor:
+                                    selectedTabBackgroundColor,
+                                unSelectedTabBackgroundColor:
+                                    unSelectedTabBackgroundColor,
+                                selectedBorderColor: selectedBorderColor,
+                              ))),
+                    ],
                   ],
                 ))),
         // hide simulated action buttons when we in compatible ui mode, because of reusing system title bar.
@@ -789,6 +827,29 @@ class WindowActionPanel extends StatefulWidget {
 }
 
 class WindowActionPanelState extends State<WindowActionPanel> {
+  Widget _windowButton({
+    required String message,
+    required IconData icon,
+    required VoidCallback? onTap,
+    required bool isClose,
+  }) {
+    if (widget.tabController.useHomeShell) {
+      return MainWindowButton(
+        label: translate(message),
+        icon: icon,
+        iconSize: _kActionIconSize,
+        onPressed: onTap,
+        isClose: isClose,
+      );
+    }
+    return ActionIcon(
+      message: message,
+      icon: icon,
+      onTap: onTap,
+      isClose: isClose,
+    );
+  }
+
   bool showTabDowndown() {
     return widget.tabController.state.value.tabs.length > 1 &&
         (widget.tabController.tabType == DesktopTabType.remoteScreen ||
@@ -825,7 +886,7 @@ class WindowActionPanelState extends State<WindowActionPanel> {
           Row(
             children: [
               if (widget.showMinimize && !isMacOS)
-                ActionIcon(
+                _windowButton(
                   message: 'Minimize',
                   icon: IconFont.min,
                   onTap: () {
@@ -838,7 +899,7 @@ class WindowActionPanelState extends State<WindowActionPanel> {
                   isClose: false,
                 ),
               if (widget.showMaximize && !isMacOS)
-                Obx(() => ActionIcon(
+                Obx(() => _windowButton(
                       message: stateGlobal.isMaximized.isTrue
                           ? 'Restore'
                           : 'Maximize',
@@ -851,7 +912,7 @@ class WindowActionPanelState extends State<WindowActionPanel> {
                       isClose: false,
                     )),
               if (widget.showClose && !isMacOS)
-                ActionIcon(
+                _windowButton(
                   message: 'Close',
                   icon: IconFont.close,
                   onTap: () async {
