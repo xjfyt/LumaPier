@@ -166,7 +166,7 @@ class LumaPierDeviceDetail extends StatelessWidget {
       const SizedBox(width: 9),
       Flexible(
         child: Tooltip(
-          message: [name, formatID(peer.id)].toSet().join('\n'),
+          message: {name, formatID(peer.id)}.join('\n'),
           child: Text(name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,

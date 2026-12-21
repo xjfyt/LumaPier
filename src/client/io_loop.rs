@@ -77,7 +77,10 @@ use std::{
 fn viewer_allows(data: &Data) -> bool {
     use option_message::BoolOption::NotSet;
     match data {
-        Data::Close | Data::Login(_) | Data::ResetDecoder(_) | Data::RecordScreen(_)
+        Data::Close
+        | Data::Login(_)
+        | Data::ResetDecoder(_)
+        | Data::RecordScreen(_)
         | Data::TakeScreenshot(_) => true,
         Data::Message(msg) => match &msg.union {
             Some(message::Union::Auth2fa(_) | message::Union::LoginRequest(_)) => true,
@@ -90,7 +93,9 @@ fn viewer_allows(data: &Data) -> bool {
                     o.block_input,
                     o.privacy_mode,
                     o.show_my_cursor,
-                ].iter().all(|v| v.enum_value() == Ok(NotSet)),
+                ]
+                .iter()
+                .all(|v| v.enum_value() == Ok(NotSet)),
                 Some(
                     misc::Union::SwitchDisplay(_)
                     | misc::Union::CaptureDisplays(_)
@@ -103,7 +108,7 @@ fn viewer_allows(data: &Data) -> bool {
                     | misc::Union::MessageQuery(_)
                     | misc::Union::FollowCurrentDisplay(_)
                     | misc::Union::RequestCursorData(_)
-                    | misc::Union::CloseReason(_)
+                    | misc::Union::CloseReason(_),
                 ) => true,
                 _ => false,
             },
@@ -172,7 +177,11 @@ impl<T: InvokeUiSession> Remote<T> {
         receiver: mpsc::UnboundedReceiver<Data>,
         sender: mpsc::UnboundedSender<Data>,
     ) -> Self {
-        let view_only_session = handler.lc.read().map(|lc| lc.view_only_session).unwrap_or(true);
+        let view_only_session = handler
+            .lc
+            .read()
+            .map(|lc| lc.view_only_session)
+            .unwrap_or(true);
         Self {
             handler,
             view_only_session,

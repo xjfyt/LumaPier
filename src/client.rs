@@ -3075,7 +3075,9 @@ impl LoginConfigHandler {
     /// Check if the client should auto login.
     /// Return password if the client should auto login, otherwise return empty string.
     pub fn should_auto_login(&self) -> String {
-        if self.view_only_session || get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y" {
+        if self.view_only_session
+            || get_builtin_option(keys::OPTION_HIDE_TOOLBAR_OS_PASSWORD) == "Y"
+        {
             return String::new();
         }
         let l = self.lock_after_session_end.v;
@@ -5827,8 +5829,14 @@ mod auto_login_tests {
         viewer.config.show_my_cursor.v = true;
         viewer.config.lock_after_session_end.v = true;
         viewer.config.enable_file_copy_paste.v = true;
-        viewer.config.options.insert("auto-login".into(), "Y".into());
-        viewer.config.options.insert("os-password".into(), "saved".into());
+        viewer
+            .config
+            .options
+            .insert("auto-login".into(), "Y".into());
+        viewer
+            .config
+            .options
+            .insert("os-password".into(), "saved".into());
         viewer.view_only_session = true;
 
         assert!(viewer.is_view_only());

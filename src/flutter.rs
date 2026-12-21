@@ -1374,7 +1374,10 @@ pub fn session_add(
         Some(switch_uuid.to_string())
     };
 
-    let mut lc = session.lc.write().map_err(|_| anyhow!("session unavailable"))?;
+    let mut lc = session
+        .lc
+        .write()
+        .map_err(|_| anyhow!("session unavailable"))?;
     lc.view_only_session = is_view_only;
     lc.initialize(
         id.to_owned(),
@@ -2320,12 +2323,24 @@ pub mod sessions {
         session: FlutterSession,
     ) -> ResultType<()> {
         let key = (session.get_id(), conn_type);
-        let viewer = session.lc.read().map_err(|_| anyhow!("session unavailable"))?.view_only_session;
+        let viewer = session
+            .lc
+            .read()
+            .map_err(|_| anyhow!("session unavailable"))?
+            .view_only_session;
         {
             // Concurrent window creation must not merge a viewer into a controller.
-            let mut sessions = SESSIONS.write().map_err(|_| anyhow!("sessions unavailable"))?;
+            let mut sessions = SESSIONS
+                .write()
+                .map_err(|_| anyhow!("sessions unavailable"))?;
             let active = sessions.entry(key).or_insert(session);
-            if active.lc.read().map_err(|_| anyhow!("session unavailable"))?.view_only_session != viewer {
+            if active
+                .lc
+                .read()
+                .map_err(|_| anyhow!("session unavailable"))?
+                .view_only_session
+                != viewer
+            {
                 bail!("desktop session mode conflict");
             }
             active
@@ -2427,7 +2442,12 @@ pub mod sessions {
                 assert!(insert_session(conflict, kind, create(!viewer)).is_err());
                 assert!(get_session_by_session_id(&conflict).is_none());
                 assert_eq!(
-                    get_session_by_session_id(&current).unwrap().lc.read().unwrap().view_only_session,
+                    get_session_by_session_id(&current)
+                        .unwrap()
+                        .lc
+                        .read()
+                        .unwrap()
+                        .view_only_session,
                     viewer
                 );
                 remove_session_by_session_id(&current);
