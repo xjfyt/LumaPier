@@ -23,7 +23,7 @@
 		<CustomAction Id="BlockSelfInstalledApp" Error="!(loc.AnotherAppDialogDescription)" />
 
 		<!-- User Interface -->
-		<WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+		<WixVariable Id="WixUILicenseRtf" Value="Resources\License.rtf" />
 
 		<ui:WixUI Id="UI_MyInstallDialog" InstallDirectory="INSTALLFOLDER_INNER" />
 		<UIRef Id="WixUI_ErrorProgressText" />
@@ -36,10 +36,10 @@
 			<Custom Action="BlockSelfInstalledApp" After="AppSearch" Condition="NOT Installed AND (APP_WINDOWS_INSTALLER=&quot;#0&quot; OR APP_WINDOWS_INSTALLER32=&quot;#0&quot;)" />
 			<InstallExecute After="RemoveExistingProducts" />
 
-			<!--Only do InstallValidate if is not Uninstall-->
-			<!--<InstallValidate Condition="NOT (Installed AND REMOVE AND NOT UPGRADINGPRODUCTCODE )" />-->
-			<!--Only do InstallValidate if is Install-->
+			<!-- LumaPier uses the standard validation sequence for maintenance too. -->
+			<?if $(var.Product) != "LumaPier" ?>
 			<InstallValidate Condition="NOT Installed" />
+			<?endif?>
 
 		</InstallExecuteSequence>
 

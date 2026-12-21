@@ -1,0 +1,12 @@
+<WixLocalization Culture="zh-cn" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+	<String Id="msierrFirewallCannotConnect" Overridable="yes" Value="无法连接 Windows 防火墙。([2] [3] [4] [5])" />
+	<String Id="WixSchedFirewallExceptionsInstall" Overridable="yes" Value="正在配置 Windows 防火墙" />
+	<String Id="WixSchedFirewallExceptionsUninstall" Overridable="yes" Value="正在配置 Windows 防火墙" />
+	<String Id="WixRollbackFirewallExceptionsInstall" Overridable="yes" Value="正在还原 Windows 防火墙配置" />
+	<String Id="WixExecFirewallExceptionsInstall" Overridable="yes" Value="正在添加 Windows 防火墙规则" />
+	<String Id="WixRollbackFirewallExceptionsUninstall" Overridable="yes" Value="正在还原 Windows 防火墙配置" />
+	<String Id="WixExecFirewallExceptionsUninstall" Overridable="yes" Value="正在移除 Windows 防火墙规则" />
+	<String Id="msierrSecureObjectsFailedCreateSD" Overridable="yes" Value="无法为 [3]\[4] 创建安全描述符，错误代码为 [2]。" />
+	<String Id="msierrSecureObjectsFailedSet" Overridable="yes" Value="无法为 [3]\[4] 设置安全描述符，错误代码为 [2]。" />
+	<String Id="msierrSecureObjectsUnknownType" Overridable="yes" Value="未知的对象类型 [3]，错误代码为 [2]。" />
+</WixLocalization>

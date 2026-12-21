@@ -498,9 +498,7 @@ namespace RemotePrinter
     // Steps:
     // 1. Add the local port.
     // 2. Check if the driver is installed.
-    //    Uninstall the existing driver if it is installed.
-    //    We should not check the driver version because the driver is deployed with the application.
-    //    It's better to uninstall the existing driver and install the driver from the application.
+    //    LumaPier shares the upstream driver. It only owns its queue and port.
     // 3. Add the printer.
     VOID installUpdatePrinter(const std::wstring &installFolder, const std::wstring &appName)
     {
@@ -525,16 +523,22 @@ namespace RemotePrinter
             WcaLog(LOGMSG_STANDARD, "Local port added successfully\n");
         }
 
-        if (getInstalledDriverVersion(RD_PRINTER_DRIVER_NAME) > 0)
+        const bool installed = getInstalledDriverVersion(RD_PRINTER_DRIVER_NAME) > 0;
+        const bool reuseDriver = installed && appName == L"LumaPier";
+        if (installed)
         {
             deletePrinter(RD_PRINTER_NAME);
-            if (FALSE == uninstallDriver(RD_PRINTER_DRIVER_NAME))
+            if (!reuseDriver && FALSE == uninstallDriver(RD_PRINTER_DRIVER_NAME))
             {
                 WcaLog(LOGMSG_STANDARD, "Failed to uninstall previous printer driver, error (%d)\n", GetLastError());
             }
         }
 
-        if (FALSE == installDriver(RD_PRINTER_DRIVER_NAME, infFile.c_str()))
+        if (reuseDriver)
+        {
+            WcaLog(LOGMSG_STANDARD, "Reusing the shared printer driver\n");
+        }
+        else if (FALSE == installDriver(RD_PRINTER_DRIVER_NAME, infFile.c_str()))
         {
             WcaLog(LOGMSG_STANDARD, "Driver installation failed, still try to add the printer\n");
         }
@@ -559,8 +563,11 @@ namespace RemotePrinter
 
         deletePrinter(printerName.c_str());
         WcaLog(LOGMSG_STANDARD, "Deleted the printer\n");
-        uninstallDriver(RD_PRINTER_DRIVER_NAME);
-        WcaLog(LOGMSG_STANDARD, "Uninstalled the printer driver\n");
+        if (appName != L"LumaPier")
+        {
+            uninstallDriver(RD_PRINTER_DRIVER_NAME);
+            WcaLog(LOGMSG_STANDARD, "Uninstalled the printer driver\n");
+        }
         checkDeleteLocalPort(printerName.c_str());
         WcaLog(LOGMSG_STANDARD, "Deleted the local port\n");
     }

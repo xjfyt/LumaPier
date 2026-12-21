@@ -1,0 +1,22 @@
+<WixLocalization Culture="zh-cn" Codepage="936"
+	xmlns="http://wixtoolset.org/schemas/v4/wxl">
+	<String Id="SummaryCodepage" Value="936" />
+	<String Id="ProductLanguage" Value="2052" />
+	<String Id="UIFont" Value="Microsoft YaHei UI" />
+	<String Id="DowngradeError" Value="此计算机已安装较新版本的 [ProductName]。" />
+	<String Id="AR_Comment" Value="LumaPier 远程桌面" />
+	<String Id="F_App" Value="LumaPier" />
+	<String Id="F_App_Desc" Value="安装 LumaPier 远程桌面客户端。" />
+	<String Id="SC_Uninstall" Value="卸载 LumaPier" />
+	<String Id="SC_Uninstall_Desc" Value="从此计算机移除 LumaPier。" />
+	<String Id="SC_Client" Value="LumaPier" />
+	<String Id="SC_Client_Desc" Value="启动 LumaPier 远程桌面。" />
+	<!-- The service manages this shortcut by its exact filename. -->
+	<String Id="SC_Client_Tray" Value="LumaPier Tray" />
+	<String Id="SC_Client_Tray_Desc" Value="在系统托盘中启动 LumaPier。" />
+	<String Id="AnotherAppDialogTitle" Value="检测到已安装的 LumaPier" />
+	<String Id="AnotherAppDialogDescription" Value="此计算机上的 LumaPier 使用其他方式安装。请先在 Windows 设置的“应用”中卸载原有版本，然后重新运行此安装程序。" />
+	<String Id="MyInstallDirDlgDesktopShortcuts" Value="创建桌面快捷方式" />
+	<String Id="MyInstallDirDlgStartMenuShortcuts" Value="在开始菜单中创建快捷方式" />
+	<String Id="MyInstallDirDlgPrinter" Value="安装 LumaPier 虚拟打印机" />
+</WixLocalization>

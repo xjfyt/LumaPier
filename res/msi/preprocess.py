@@ -16,6 +16,7 @@ from xml.sax.saxutils import quoteattr
 g_indent_unit = "\t"
 g_version = ""
 g_build_date = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+LUMAPIER_REPO = "https://github.com/xjfyt/LumaPier"
 
 # Replace the following links with your own in the custom arp properties.
 # https://learn.microsoft.com/en-us/windows/win32/msi/property-reference
@@ -93,7 +94,6 @@ def make_parser():
         "-m",
         "--manufacturer",
         type=str,
-        default="Purslane Tech Pte. Ltd.",
         help="The app manufacturer.",
     )
     return parser
@@ -153,6 +153,8 @@ def read_lines_and_start_index(file_path, tag_start, tag_end):
     if index_end == -1:
         print(f'Error: end tag "{tag_end}" not found')
         return None, None
+    # Re-running the preprocessor must replace the previous payload and metadata.
+    del lines[index_start + 1:index_end]
     return lines, index_start
 
 
@@ -168,7 +170,7 @@ def insert_components_between_tags(lines, index_start, app_name, dist_dir, templ
             subdir = str(file_path.parent.relative_to(path))
             dir_attr = ""
             if subdir != ".":
-                dir_attr = f'Subdirectory="{subdir}"'
+                dir_attr = f'Subdirectory={quoteattr(subdir)}'
 
             relative = file_path.relative_to(path).as_posix()
             disk_attr = ""
@@ -184,9 +186,10 @@ def insert_components_between_tags(lines, index_start, app_name, dist_dir, templ
             # Don't generate Component Id and File Id like 'Component_{idx}' and 'File_{idx}'
             # because it will cause error
             # "Error WIX0130	The primary key 'xxxx' is duplicated in table 'Directory'"
+            guid = component_guid(app_name, "file:" + relative.lower())
             to_insert_lines = f"""
-{indent}<Component Guid="{uuid.uuid4()}" {dir_attr}{condition_attr}>
-{indent}{g_indent_unit}<File Source="{file_path.as_posix()}" KeyPath="yes" Checksum="yes"{disk_attr} />
+{indent}<Component Guid="{guid}" {dir_attr}{condition_attr}>
+{indent}{g_indent_unit}<File Source={quoteattr(file_path.as_posix())} KeyPath="yes" Checksum="yes"{disk_attr} />
 {indent}</Component>
 """
             lines.insert(index_start + 1, to_insert_lines[1:])
@@ -244,13 +247,14 @@ def put_app_exe_on_media2():
 def gen_pre_vars(args, dist_dir):
     def func(lines, index_start):
         upgrade_code = uuid.uuid5(uuid.NAMESPACE_OID, app_name + ".exe")
+        description = "LumaPier 安装程序" if app_name == "LumaPier" else f"{app_name} Installer"
 
         indent = g_indent_unit * 1
         to_insert_lines = [
             f'{indent}<?define Version="{g_version}" ?>\n',
             f'{indent}<?define Manufacturer="{args.manufacturer}" ?>\n',
             f'{indent}<?define Product="{args.app_name}" ?>\n',
-            f'{indent}<?define Description="{args.app_name} Installer" ?>\n',
+            f'{indent}<?define Description="{description}" ?>\n',
             f'{indent}<?define ProductLower="{args.app_name.lower()}" ?>\n',
             f'{indent}<?define RegKeyRoot=".$(var.ProductLower)" ?>\n',
             f'{indent}<?define RegKeyInstall="$(var.RegKeyRoot)\\Install" ?>\n',
@@ -270,15 +274,14 @@ def gen_pre_vars(args, dist_dir):
     )
 
 
-def replace_app_name_in_langs(app_name):
-    langs_dir = Path(sys.argv[0]).parent.joinpath("Package/Language")
-    for file_path in langs_dir.glob("*.wxl"):
-        with open(file_path, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-        for i, line in enumerate(lines):
-            lines[i] = line.replace("RustDesk", app_name)
-        with open(file_path, "w", encoding="utf-8") as f:
-            f.writelines(lines)
+def prepare_localization(app_name):
+    package = Path(__file__).resolve().parent / "Package"
+    resources = package / "Resources"
+    culture = "zh-cn" if app_name == "LumaPier" else "en-us"
+    for template, target in (("Package.", "Package.wxl"), ("WixExt_", "WixExt.wxl")):
+        source = package / "Language" / f"{template}{culture}.wxl"
+        content = source.read_text(encoding="utf-8").replace("RustDesk", app_name)
+        (resources / target).write_text(content, encoding="utf-8")
 
 def gen_upgrade_info():
     def func(lines, index_start):
@@ -406,6 +409,10 @@ def gen_custom_ARPSYSTEMCOMPONENT(args, _dist_dir):
         print("ARPSYSTEMCOMPONENT is not allowed; native MSI ARP registration must remain visible.")
         return False
 
+    if args.app_name == "LumaPier":
+        g_arpsystemcomponent["Contact"]["v"] = LUMAPIER_REPO
+        g_arpsystemcomponent["HelpLink"]["v"] = LUMAPIER_REPO + "/issues"
+        g_arpsystemcomponent["ReadMe"]["v"] = LUMAPIER_REPO + "#readme"
     g_arpsystemcomponent.update(custom_arp)
 
     if not gen_native_arp_properties():
@@ -463,15 +470,10 @@ def prepare_resources():
 def init_global_vars(dist_dir, app_name, args):
     dist_app = dist_dir.joinpath(app_name + ".exe")
 
-    def read_process_output(args):
-        process = subprocess.Popen(
-            f"{dist_app} {args}",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            shell=True,
-        )
-        output, _ = process.communicate()
-        return output.decode("utf-8").strip()
+    def read_process_output(option):
+        return subprocess.check_output(
+            [str(dist_app), option], encoding="utf-8", timeout=30
+        ).strip()
 
     global g_version
     global g_build_date
@@ -498,16 +500,40 @@ def init_global_vars(dist_dir, app_name, args):
 
 
 def update_license_file(app_name):
-    if app_name == "RustDesk":
+    package = Path(__file__).resolve().parent / "Package"
+    license_file = package / "Resources" / "License.rtf"
+    if app_name == "LumaPier":
+        # The upstream RTF is a different service provider's privacy policy.
+        # Include the repository's license verbatim after a Chinese introduction.
+        notice = (package / "Language" / "License.zh-cn.txt").read_text(encoding="utf-8")
+        license_text = (package.parents[2] / "LICENCE").read_text(encoding="utf-8")
+        text = notice.strip() + "\n\n" + license_text
+        body = text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
+        body = body.replace("\n", "\\par\n")
+        # RichEdit expects signed 16-bit Unicode escapes followed by a fallback.
+        body = re.sub(r"[^\x00-\x7f]", lambda m: r"\u%d?" %
+                      int.from_bytes(m[0].encode("utf-16le"), "little", signed=True), body)
+        license_file.write_text(
+            r"{\rtf1\ansi\ansicpg936\uc1\deff0{\fonttbl{\f0\fnil\fcharset134 Microsoft YaHei UI;}}"
+            r"\f0\fs18 " + body + "}", encoding="ascii"
+        )
         return
-    license_file = Path(sys.argv[0]).parent.joinpath("Package/License.rtf")
-    with open(license_file, "r", encoding="utf-8") as f:
-        license_content = f.read()
+    license_content = (package / "License.rtf").read_text(encoding="utf-8")
+    if app_name == "RustDesk":
+        license_file.write_text(license_content, encoding="utf-8")
+        return
     license_content = license_content.replace("website rustdesk.com and other ", "")
     license_content = license_content.replace("RustDesk", app_name)
     license_content = re.sub(r"Purslane(?: Tech Pte\.)? Ltd", app_name, license_content, flags=re.IGNORECASE)
     with open(license_file, "w", encoding="utf-8") as f:
         f.write(license_content)
+
+
+def component_guid(product, key):
+    if product == "LumaPier":
+        # Keep the same component identity across upgrades, isolated from stock builds.
+        return uuid.uuid5(uuid.NAMESPACE_OID, f"{product}.exe/{key}")
+    return uuid.uuid4()
 
 
 def replace_component_guids_in_wxs():
@@ -518,9 +544,10 @@ def replace_component_guids_in_wxs():
 
         # <Component Id="Product.Registry.DefaultIcon" Guid="6DBF2690-0955-4C6A-940F-634DDA503F49">
         for i, line in enumerate(lines):
-            match = re.search(r'Component.+Guid="([^"]+)"', line)
+            match = re.search(r'<Component Id="([^"]+)"[^>]* Guid="[^"]+"', line)
             if match:
-                lines[i] = re.sub(r'Guid="[^"]+"', f'Guid="{uuid.uuid4()}"', line)
+                guid = component_guid(app_name, "component:" + match[1])
+                lines[i] = re.sub(r'Guid="[^"]+"', f'Guid="{guid}"', line)
 
         with open(file_path, "w", encoding="utf-8") as f:
             f.writelines(lines)
@@ -531,6 +558,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     app_name = args.app_name
+    if args.manufacturer is None:
+        args.manufacturer = "LumaPier" if app_name == "LumaPier" else "Purslane Tech Pte. Ltd."
     dist_dir = Path(sys.argv[0]).parent.joinpath(args.dist_dir).resolve()
 
     if not prepare_resources():
@@ -568,4 +597,4 @@ if __name__ == "__main__":
     if not gen_custom_dialog_bitmaps():
         sys.exit(-1)
 
-    replace_app_name_in_langs(args.app_name)
+    prepare_localization(args.app_name)

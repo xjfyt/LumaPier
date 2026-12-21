@@ -4,8 +4,11 @@
     </IncludeSearchPaths>
     <Configurations>Release</Configurations>
     <Platforms>x64;ARM64</Platforms>
+    <!-- preprocess.py selects the product language before MSBuild runs. -->
+    <EnableDefaultEmbeddedResourceItems>false</EnableDefaultEmbeddedResourceItems>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Resources\Package.wxl;Resources\WixExt.wxl" />
     <Content Include="Includes.wxi" />
     <Content Include="Resources\icon.ico" />
   </ItemGroup>

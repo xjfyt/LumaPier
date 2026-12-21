@@ -6,6 +6,7 @@ This file contains the declaration of all the localizable strings.
 
 	<String Id="SummaryCodepage" Value="1252" />
 	<String Id="ProductLanguage" Value="1033" />
+	<String Id="UIFont" Value="Tahoma" />
 
 	<!-- General strings -->
 	<String Id="DowngradeError" Value="A newer version of [ProductName] is already installed." />
