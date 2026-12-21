@@ -40,6 +40,8 @@ cfg_if! {
 
 pub mod codec;
 pub mod convert;
+#[cfg(any(feature = "hwcodec", test))]
+mod decoded_batch;
 #[cfg(feature = "hwcodec")]
 pub mod hwcodec;
 #[cfg(feature = "mediacodec")]

@@ -77,6 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           for module in src/client/connection_route.rs src/client/video_playback.rs \
+                        libs/scrap/src/common/decoded_batch.rs \
                         src/server/video_service/frame_receipts.rs src/hbbs_http/sync/heartbeat.rs; do
             runner="$RUNNER_TEMP/$(basename "$module" .rs)"
             rustc --edition=2021 --test "$module" -o "$runner"

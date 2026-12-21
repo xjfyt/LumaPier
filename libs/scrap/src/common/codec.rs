@@ -770,16 +770,7 @@ impl Decoder {
         rgb: &mut ImageRgb,
         i420: &mut Vec<u8>,
     ) -> ResultType<bool> {
-        let mut ret = false;
-        for h264 in frames.frames.iter() {
-            for image in decoder.decode(&h264.data)? {
-                // TODO: just process the last frame
-                if image.to_fmt(rgb, i420).is_ok() {
-                    ret = true;
-                }
-            }
-        }
-        return Ok(ret);
+        decoder.decode_to_rgb(frames, rgb, i420)
     }
 
     #[cfg(feature = "vram")]

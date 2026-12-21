@@ -377,6 +377,24 @@ impl HwRamDecoder {
             Err(e) => Err(anyhow!(e)),
         }
     }
+
+    pub(super) fn decode_to_rgb(
+        &mut self,
+        frames: &EncodedVideoFrames,
+        rgb: &mut ImageRgb,
+        i420: &mut Vec<u8>,
+    ) -> ResultType<bool> {
+        // The FFmpeg RAM callback owns copies of the planes. Its Vec is cleared on
+        // every decode, so only moved DecodeFrames may survive the next call.
+        super::decoded_batch::convert_latest(
+            &mut self.decoder,
+            &frames.frames,
+            |decoder, packet| decoder.decode(&packet.data),
+            |frame| frame.data.iter().map(Vec::capacity).sum(),
+            |frame| HwRamDecoderImage { frame }.to_fmt(rgb, i420).is_ok(),
+        )
+        .map_err(|e| anyhow!(e))
+    }
 }
 
 pub struct HwRamDecoderImage<'a> {
