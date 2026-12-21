@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
@@ -10,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
 class _OutgoingClient extends Fake implements RustdeskImpl {
+  final previousId = Completer<String>();
   @override
   bool isOutgoingOnly({dynamic hint}) => true;
   @override
@@ -36,7 +39,7 @@ class _OutgoingClient extends Fake implements RustdeskImpl {
   }
 
   @override
-  Future<String> mainGetLastRemoteId({dynamic hint}) async => '';
+  Future<String> mainGetLastRemoteId({dynamic hint}) => previousId.future;
   @override
   Future<void> mainLoadRecentPeers({dynamic hint}) async {}
   @override
@@ -47,7 +50,8 @@ void main() {
   testWidgets('remote ID keeps its caret across peer refresh and window resize',
       (tester) async {
     isTest = true;
-    platformFFI.setBindingForTesting(_OutgoingClient());
+    final client = _OutgoingClient();
+    platformFFI.setBindingForTesting(client);
     await initGlobalFFI();
     Widget page(ThemeData theme) => MaterialApp(
           theme: theme,
@@ -64,6 +68,10 @@ void main() {
     await tester.showKeyboard(field);
     await tester.pumpAndSettle();
     await tester.enterText(field, 'lhb');
+    // A slow restore must never replace a freshly entered destination.
+    client.previousId.complete('998877');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, 'lhb');
     await platformFFI.tryHandle({'name': LoadEvent.recent, 'peers': '[]'});
     await tester.pumpAndSettle();
 

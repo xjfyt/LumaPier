@@ -2,7 +2,6 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
@@ -189,7 +188,11 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
 
 /// Connection page for connecting to a remote peer.
 class ConnectionPage extends StatefulWidget {
-  const ConnectionPage({Key? key}) : super(key: key);
+  const ConnectionPage({Key? key, this.localDevice}) : super(key: key);
+
+  // When the desktop workspace owns the peer directory, the local device
+  // panel replaces the tab list under the remote ID editor.
+  final Widget? localDevice;
 
   @override
   State<ConnectionPage> createState() => _ConnectionPageState();
@@ -224,7 +227,8 @@ class _ConnectionPageState extends State<ConnectionPage>
     if (_idController.text.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final lastRemoteId = await bind.mainGetLastRemoteId();
-        if (lastRemoteId != _idController.id) {
+        if (mounted && !_idFocusNode.hasFocus &&
+            _idController.text.isEmpty && lastRemoteId.isNotEmpty) {
           setState(() {
             _idController.id = lastRemoteId;
           });
@@ -307,15 +311,26 @@ class _ConnectionPageState extends State<ConnectionPage>
     return Column(
       children: [
         Expanded(
-            child: Column(
-          children: [
-            Align(
-              alignment: AlignmentDirectional.centerStart,
-              child: _buildRemoteIDTextField(context),
-            ).marginOnly(top: 16, right: 12, bottom: 16),
-            Expanded(child: PeerTabPage()),
-          ],
-        ).paddingOnly(left: 12.0)),
+          child: widget.localDevice == null
+              ? Column(
+                  children: [
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: _buildRemoteIDTextField(context),
+                    ).marginOnly(top: 16, right: 12, bottom: 16),
+                    const Expanded(child: PeerTabPage()),
+                  ],
+                ).paddingOnly(left: 12.0)
+              : SingleChildScrollView(
+                  primary: false,
+                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+                  child: Column(children: [
+                    _buildRemoteIDTextField(context),
+                    const SizedBox(height: 16),
+                    widget.localDevice!,
+                  ]),
+                ),
+        ),
         if (!isOutgoingOnly) const Divider(height: 1),
         if (!isOutgoingOnly) OnlineStatusWidget()
       ],
@@ -619,9 +634,8 @@ class _ConnectionPageState extends State<ConnectionPage>
             message: translate('More'),
             child: Semantics(
               button: true,
-              child: StatefulBuilder(
-                builder: (context, setState) {
-                  var offset = Offset(0, 0);
+              child: Builder(
+                builder: (context) {
                   return Obx(() => Material(
                         color: _menuOpen.value
                             ? accent.withOpacity(0.12)
@@ -635,22 +649,27 @@ class _ConnectionPageState extends State<ConnectionPage>
                               hoverColor: accent.withOpacity(0.10),
                               focusColor: accent.withOpacity(0.16),
                               highlightColor: accent.withOpacity(0.22),
-                              child: Transform.rotate(
-                                angle: _menuOpen.value ? pi : 0,
+                              child: AnimatedRotation(
+                                duration: MediaQuery.disableAnimationsOf(context)
+                                    ? Duration.zero : const Duration(milliseconds: 180),
+                                curve: Curves.easeOutCubic,
+                                turns: _menuOpen.value ? .5 : 0,
                                 child: Icon(IconFont.more,
                                     size: 18, color: accent),
                               ),
-                              onTapDown: (e) {
-                                offset = e.globalPosition;
-                              },
                               onTap: () async {
+                                final button = context.findRenderObject() as RenderBox;
+                                final overlay = Navigator.of(context).overlay!
+                                    .context.findRenderObject() as RenderBox;
+                                final origin = button.localToGlobal(
+                                    Offset(0, button.size.height), ancestor: overlay);
                                 _menuOpen.value = true;
-                                final x = offset.dx;
-                                final y = offset.dy;
                                 await mod_menu
                                     .showMenu(
                                   context: context,
-                                  position: RelativeRect.fromLTRB(x, y, x, y),
+                                  position: RelativeRect.fromRect(
+                                      origin & Size(button.size.width, 0),
+                                      Offset.zero & overlay.size),
                                   items: [
                                     (
                                       'Transfer file',

@@ -25,6 +25,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 import '../widgets/button.dart';
+import '../widgets/lumapier_device_workspace.dart';
 
 class DesktopHomePage extends StatefulWidget {
   const DesktopHomePage({Key? key}) : super(key: key);
@@ -51,7 +52,6 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Timer? _updateTimer;
   bool isCardClosed = false;
 
-  final RxBool _editHover = false.obs;
   final RxBool _block = false.obs;
 
   final GlobalKey _childKey = GlobalKey();
@@ -60,15 +60,50 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget build(BuildContext context) {
     super.build(context);
     final isIncomingOnly = bind.isIncomingOnly();
-    return _buildBlock(
-        child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        buildLeftPane(context),
-        if (!isIncomingOnly) const VerticalDivider(width: 1),
-        if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
-      ],
-    ));
+    if (!isIncomingOnly) {
+      final outgoing = bind.isOutgoingOnly();
+      return _buildBlock(
+        child: LumaPierDeviceWorkspace(
+          notices: Column(children: [
+            if (!outgoing) buildPresetPasswordWarning(),
+            Obx(() => buildHelpCards(stateGlobal.updateUrl.value)),
+          ]),
+          assistance: ConnectionPage(
+            localDevice: _localDevice(context, outgoing),
+          ),
+        ),
+      );
+    }
+    return _buildBlock(child: _incomingPane(context));
+  }
+
+  Widget _localDevice(BuildContext context, bool outgoing) {
+    final theme = Theme.of(context);
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 720),
+      decoration: BoxDecoration(
+        color: theme.brightness == Brightness.light
+            ? Colors.white
+            : const Color(0xff19222d),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: theme.colorScheme.onSurface.withOpacity(.1)),
+      ),
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(children: [
+        buildTip(context),
+        if (!outgoing)
+          LayoutBuilder(builder: (context, box) {
+            final width = box.maxWidth >= 450 ? box.maxWidth / 2 : box.maxWidth;
+            return Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SizedBox(width: width, child: buildIDBoard(context)),
+                SizedBox(width: width, child: buildPasswordBoard(context)),
+              ],
+            );
+          }),
+      ]),
+    );
   }
 
   Widget _buildBlock({required Widget child}) {
@@ -76,113 +111,38 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         block: _block, mask: true, use: canBeBlocked, child: child);
   }
 
-  Widget buildLeftPane(BuildContext context) {
-    final isIncomingOnly = bind.isIncomingOnly();
-    final isOutgoingOnly = bind.isOutgoingOnly();
-    final children = <Widget>[
-      if (!isOutgoingOnly) buildPresetPasswordWarning(),
-      if (bind.isCustomClient())
-        Align(
-          alignment: Alignment.center,
-          child: loadPowered(context),
-        ),
-      Align(
-        alignment: Alignment.center,
-        child: loadLogo(),
-      ),
-      buildTip(context),
-      if (!isOutgoingOnly) buildIDBoard(context),
-      if (!isOutgoingOnly) buildPasswordBoard(context),
-      FutureBuilder<Widget>(
-        future: Future.value(
-            Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
-        builder: (_, data) {
-          if (data.hasData) {
-            if (isIncomingOnly) {
-              if (isInHomePage()) {
-                Future.delayed(Duration(milliseconds: 300), () {
-                  _updateWindowSize();
-                });
-              }
-            }
-            return data.data!;
-          } else {
-            return const Offstage();
-          }
-        },
-      ),
-    ];
-    if (isIncomingOnly) {
-      children.addAll([
-        Divider(),
-        OnlineStatusWidget(
-          onSvcStatusChanged: () {
-            if (isInHomePage()) {
-              Future.delayed(Duration(milliseconds: 300), () {
-                _updateWindowSize();
-              });
-            }
-          },
-        ).marginOnly(bottom: 6, right: 6)
-      ]);
+  Widget _incomingPane(BuildContext context) {
+    void resize() {
+      if (isInHomePage()) {
+        Future.delayed(const Duration(milliseconds: 300), _updateWindowSize);
+      }
     }
-    final textColor = Theme.of(context).textTheme.titleLarge?.color;
+
     return ChangeNotifierProvider.value(
       value: gFFI.serverModel,
       child: Container(
-        width: isIncomingOnly ? 280.0 : 200.0,
+        width: 280,
         color: Theme.of(context).colorScheme.background,
-        child: Stack(
-          children: [
-            Column(
-              children: [
-                SingleChildScrollView(
-                  controller: _leftPaneScrollController,
-                  child: Column(
-                    key: _childKey,
-                    children: children,
-                  ),
-                ),
-                Expanded(child: Container())
-              ],
-            ),
-            if (isOutgoingOnly)
-              Positioned(
-                bottom: 6,
-                left: 12,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: InkWell(
-                    child: Obx(
-                      () => Icon(
-                        Icons.settings,
-                        color: _editHover.value
-                            ? textColor
-                            : Colors.grey.withOpacity(0.5),
-                        size: 22,
-                      ),
-                    ),
-                    onTap: () => {
-                      if (DesktopSettingPage.tabKeys.isNotEmpty)
-                        {
-                          DesktopSettingPage.switch2page(
-                              DesktopSettingPage.tabKeys[0])
-                        }
-                    },
-                    onHover: (value) => _editHover.value = value,
-                  ),
-                ),
-              )
-          ],
+        child: SingleChildScrollView(
+          controller: _leftPaneScrollController,
+          child: Column(key: _childKey, children: [
+            buildPresetPasswordWarning(),
+            if (bind.isCustomClient()) Center(child: loadPowered(context)),
+            Center(child: loadLogo()),
+            buildTip(context),
+            buildIDBoard(context),
+            buildPasswordBoard(context),
+            Obx(() {
+              final cards = buildHelpCards(stateGlobal.updateUrl.value);
+              resize();
+              return cards;
+            }),
+            const Divider(),
+            OnlineStatusWidget(onSvcStatusChanged: resize)
+                .marginOnly(bottom: 6, right: 6),
+          ]),
         ),
       ),
-    );
-  }
-
-  buildRightPane(BuildContext context) {
-    return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
-      child: ConnectionPage(),
     );
   }
 
@@ -221,7 +181,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                   ?.color
                                   ?.withOpacity(0.5)),
                         ).marginOnly(top: 5),
-                        buildPopupMenu(context)
+                        if (!bind.isDisableSettings()) buildPopupMenu(context)
                       ],
                     ),
                   ),
@@ -352,7 +312,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                   Icons.refresh,
                                   color: refreshHover.value
                                       ? textColor
-                                      : Color(0xFFDDDDDD),
+                                      : textColor?.withOpacity(.55),
                                   size: 22,
                                 ))),
                           ),
@@ -367,7 +327,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                 Icons.edit,
                                 color: editHover.value
                                     ? textColor
-                                    : Color(0xFFDDDDDD),
+                                    : textColor?.withOpacity(.55),
                                 size: 22,
                               ).marginOnly(right: 8, top: 4),
                             ),
@@ -630,8 +590,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 begin: Alignment.centerLeft,
                 end: Alignment.centerRight,
                 colors: [
-                  Color.fromARGB(255, 226, 66, 188),
-                  Color.fromARGB(255, 244, 114, 124),
+                  Color(0xff1754b5),
+                  Color(0xff3877d5),
                 ],
               )),
               padding: EdgeInsets.all(20),
@@ -663,10 +623,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                       ] +
                       (btnText.isNotEmpty
                           ? <Widget>[
-                              Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    FixedWidthButton(
+                              Center(
+                                  child: FixedWidthButton(
                                       width: 150,
                                       padding: 8,
                                       isOutline: true,
@@ -676,8 +634,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                       textSize: 20,
                                       radius: 10,
                                       onTap: onPressed,
-                                    )
-                                  ])
+                                    ))
                             ]
                           : <Widget>[]) +
                       (help != null
@@ -874,7 +831,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     WidgetsBinding.instance.addObserver(this);
   }
 
-  _updateWindowSize() {
+  void _updateWindowSize() {
+    if (!mounted) return;
     RenderObject? renderObject = _childKey.currentContext?.findRenderObject();
     if (renderObject == null) {
       return;
@@ -890,6 +848,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   @override
   void dispose() {
+    _leftPaneScrollController.dispose();
     _uniLinksSubscription?.cancel();
     Get.delete<RxBool>(tag: 'stop-service');
     _updateTimer?.cancel();
