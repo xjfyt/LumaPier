@@ -1,37 +1,37 @@
 {
-  "version": "v0.1.0-beta.10",
+  "version": "v0.1.0-beta.11",
   "runs": {
     "native": {
-      "id": 50506705898,
-      "commit": "30cd5e2edb5726c119c20fbdc804a4830739c06d",
+      "id": 50715994806,
+      "commit": "39539b3d63182a446cc353edc10331352b20cdc1",
       "artifacts": {
-        "LumaPier-android-arm64": "sha256:e2908e16ad2893bdb2dcf2b43d06e5c71dc06a399aefa1afd2bd9d7a817d2ae6",
-        "LumaPier-android-armv7": "sha256:274121bc8c44f712660c03d06e31f6e6910ff856f2d71330cb81dcf688cf7614",
-        "LumaPier-android-universal": "sha256:6ce1a1b7849d559f37879356a7bbb3a277943ea659e4fce33b4465ac414e6696",
-        "LumaPier-android-x64": "sha256:e944ed730d781b593011ca0ec23aacfe62c81edba96d7f2ec79659163bb65f66",
-        "LumaPier-ios-arm64-unsigned": "sha256:07f0521fda0d69bd24b0c0cab89b52e22a4ffdf69a68a95b1972e5b8d3018905",
-        "LumaPier-linux-arm64": "sha256:d1c4f20c34e13d0793f9ebe21edb15e4c956c87128c8503d04f4e1d43c5fb3b3",
-        "LumaPier-linux-arm64-appimage": "sha256:7aa7b017ab6abe91093e5656ed25a6660457973223d98139009017ec3490147b",
-        "LumaPier-linux-x64": "sha256:58f5c74d0fd6d1408977fe578d262cef4d82f247c0ce5b682a757b7bce91ab24",
-        "LumaPier-linux-x64-appimage": "sha256:43bf52f014de7243fc04f1f87081c5aa63780866e1ab5522bd532599b39ae641",
-        "LumaPier-macos-arm64": "sha256:fbf2c8b79dc0dc022aa957704f9152dfd4cb896963a4de8ef4d0337634657e54",
-        "LumaPier-macos-x64": "sha256:f4a857cb6941e3f7739dadef66d3e570b93f9f7e4dca6e2bdc52d5b6fd25d711",
-        "LumaPier-windows-arm64": "sha256:892fce37309ef0c2f0fe342a602272eb03b385aca680bf9efe045d5c7fbf2ad6",
-        "LumaPier-windows-arm64-installers": "sha256:3c89dd2395efc585a6676faa4ed4afcf8fbb491f00458d560e72bcefa97045e5",
-        "LumaPier-windows-x64": "sha256:33a58e090a486812bda42bd3457de335cf37ae91eed9324453e85c01de2300bf",
-        "LumaPier-windows-x64-installers": "sha256:34b3f14a32dac339f5646411dabc0a08e945b14c83023ad5412730d2698f1ccf"
+        "LumaPier-android-arm64": "sha256:318015026422a9cebdafd6468a2aabc551a4af8452b06304c613a4f01d4eacba",
+        "LumaPier-android-armv7": "sha256:6065115423367e76fbc8dab8dba0062595d3fdc4602939ee3e2e5750cd16880d",
+        "LumaPier-android-universal": "sha256:8d223fa7d6c77de58ab250f079d5881bf9196df514280659551908abebe15fb8",
+        "LumaPier-android-x64": "sha256:0b73cd13f2901b339e015f28168627e5e635be4a7a6cfe4bdafa33b42045a45e",
+        "LumaPier-ios-arm64-unsigned": "sha256:79b21e0f463d73bf5d216f68e11a9bbf07195ff6e3c060859960f6fbfb1b9891",
+        "LumaPier-linux-arm64": "sha256:6d84c4c133d0166c7faf795fea311647b74921b094165a597349712a90dc389d",
+        "LumaPier-linux-arm64-appimage": "sha256:ab7b27d797a80110b41f2a52302e636a4d476df4094724f3a3794b521cda9f5a",
+        "LumaPier-linux-x64": "sha256:ca85afb355d267f7ee262258a68c12ff548527469c3851f4180d68b91cdc16f6",
+        "LumaPier-linux-x64-appimage": "sha256:e71daa288f9cbc9f40891649676d6413e7a2e9b57a0dadd90444709373c2b0d4",
+        "LumaPier-macos-arm64": "sha256:79f0e3bf5b2923f0c3b5fefe294654c3dfee243cc0e9c013a0ec710c090c9c76",
+        "LumaPier-macos-x64": "sha256:02264a95ea08cf92afbd2c7b330db5a6a3972b500260ecd4e240993ad89ebc4b",
+        "LumaPier-windows-arm64": "sha256:e22cf5e5775cda39f6710e610623d79140df3eaedaad76e3ccd840bf2f294900",
+        "LumaPier-windows-arm64-installers": "sha256:89a2f53c0b0a58161786f21b2bfcc7e8c1664d655282a7242cf45193f91a3134",
+        "LumaPier-windows-x64": "sha256:991db45bd5508cd82b4829b6d98af09bb76128378d4bc094b4691274c1d1afd6",
+        "LumaPier-windows-x64-installers": "sha256:9e3ba264856b679da0aecb61aa813dbed93c082e1c91587e9004e9ae36f00fc3"
       }
     },
     "launcher": {
-      "id": 50510111179,
-      "commit": "4a24106a469814be09f201b1a00abb2fb94bc3eb",
+      "id": 50715994881,
+      "commit": "39539b3d63182a446cc353edc10331352b20cdc1",
       "artifacts": {
-        "LumaPier-Launcher-Windows-x64": "sha256:1b16649fa2b8756c18aec48a6a6399262e2ca2d48cb8cbcef94714a3c48f497d"
+        "LumaPier-Launcher-Windows-x64": "sha256:202f47f1e0ad912fddbb1b6788fbb0f9103ef2f1d43a83a9727ba10f70594b14"
       }
     },
     "full": {
-      "id": 50514154908,
-      "commit": "4082410009a128c8cb916f694dd4bf4edcc0323e"
+      "id": 50722517196,
+      "commit": "89875bd3e599dc2c5d1bad078b613f1672aea1e5"
     }
   }
 }

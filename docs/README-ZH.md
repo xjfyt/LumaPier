@@ -13,7 +13,7 @@
 
 ## 一、第一次使用
 
-1. 在[LumaPier 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)查找 `LumaPier-Windows-x64.zip` 与 `LumaPier-Windows-x64.zip.sha256`。按[下载说明](02-getting-started/01-download.md)核对文件，或从[构建页](06-build/01-windows.md)取得测试包。完整解压 ZIP，保持 `LumaPier.exe` 和 `runtime` 同级。使用普通用户双击 `LumaPier.exe`。
+1. 在[LumaPier 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.11)查找 `LumaPier-Windows-x64.zip` 与 `LumaPier-Windows-x64.zip.sha256`。按[下载说明](02-getting-started/01-download.md)核对文件，或从[构建页](06-build/01-windows.md)取得测试包。完整解压 ZIP，保持 `LumaPier.exe` 和 `runtime` 同级。使用普通用户双击 `LumaPier.exe`。
 2. 点击「打开文件」选择管理员提供的 JSON 或 TXT，也可以点击「粘贴配置串」，或手动填写。请通过可信渠道核对 ID 服务器、API 根地址和公钥。
 3. 如果 API 指向本机，先启动对应本地服务或建立管理员提供的转发。点击「检测 API」，正常时会看到服务和数据库状态及本次检测总耗时。新版优先访问 `/api/client-health`，仅在返回 404 时尝试同一站点的 `/health`。旧站若未开放健康检查，可由管理员在服务端核对。
 4. 点击「启动 RustDesk」，再次核对地址并确认。在原版窗口打开「地址簿」，完成账户登录。管理员添加联系人后，可点击刷新图标查看更新。
@@ -23,7 +23,7 @@
 
 图中的域名与公钥只用于展示布局。连接时使用自己管理员提供的配置。
 
-核对版本时，`v0.1.0-beta.10` 表示 LumaPier 预发布批次，诊断中的 `0.1.0` 表示独立启动器版本。官方 RustDesk 1.5.5 的签名仅覆盖其原始便携程序。下载 LumaPier ZIP 时还要检查来源和对应摘要。
+核对版本时，`v0.1.0-beta.11` 表示 LumaPier 预发布批次，诊断中的 `0.1.0` 表示独立启动器版本。官方 RustDesk 1.5.5 的签名仅覆盖其原始便携程序。下载 LumaPier ZIP 时还要检查来源和对应摘要。
 
 ## 二、根据用途选择启动方式
 

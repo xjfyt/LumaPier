@@ -5,11 +5,11 @@
 > **维护提示** — 下载入口、包名、签名、安装行为或平台验证范围变化时更新本页。<br>
 > **最后验证** — 2026-12-21
 
-**Windows 新版安装首选 EXE。** 请先确认版本。[beta.10](../08-progress/05-beta10.md) 的 EXE 是便携版，只有 MSI 才是安装程序。包含[新版安装向导](../08-progress/04-current.md)的源码构建将 EXE 和 MSI 统一为同一套中文安装流程。发行页没有新版时，按第二节选相应的测试制品。
+**Windows 新版安装首选 EXE。** [beta.11 下载清单](../08-progress/06-beta11.md)按架构列出中文安装程序、便携版与校验文件。 请先确认版本。[beta.10](../08-progress/05-beta10.md) 的 EXE 是便携版，只有 MSI 才是安装程序。包含[新版安装向导](../08-progress/04-current.md)的源码构建将 EXE 和 MSI 统一为同一套中文安装流程。发行页没有新版时，按第二节选相应的测试制品。
 
 ## 一、选择适合设备的包
 
-先在[LumaPier 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)查找附件。除启动器外，从本仓源码生成的文件都在平台和架构后带有 12 位提交号。例如选择通用安卓包时，查找以 `LumaPier-android-universal-` 开头、以 `.apk` 结尾的文件。
+先在[LumaPier 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.11)查找附件。除启动器外，从本仓源码生成的文件都在平台和架构后带有 12 位提交号。例如选择通用安卓包时，查找以 `LumaPier-android-universal-` 开头、以 `.apk` 结尾的文件。
 
 | 设备 | 怎样看架构 | 在发行附件中选什么 |
 |---|---|---|
@@ -23,12 +23,12 @@
 
 ### 1、从发行页下载
 
-1. 确认[发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)所属仓库为 `xjfyt/LumaPier`，标签为 `v0.1.0-beta.10`。展开「附件」（`Assets`），阅读该版本的中文说明 `RELEASE.zh-CN.md`。GitHub 自动生成的「源代码」（`Source code`）压缩包用于开发，里面没有可直接启动的程序。
+1. 确认[发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.11)所属仓库为 `xjfyt/LumaPier`，标签为 `v0.1.0-beta.11`。展开「附件」（`Assets`），阅读该版本的中文说明 `RELEASE.zh-CN.md`。GitHub 自动生成的「源代码」（`Source code`）压缩包用于开发，里面没有可直接启动的程序。
 2. 选择上表中的文件。带启动器的 ZIP 同时下载 `LumaPier-Windows-x64.zip.sha256`。下载原生客户端时，同时取得 `SHA256SUMS` 和 `BUILDINFO.json`，对照所选文件名核实构建来源。暂未列出所需附件时，可改用下节的测试制品。
 3. 在下载目录核对所选文件的 SHA-256。Windows 用户在 PowerShell 中运行 `Get-FileHash -Algorithm SHA256 -LiteralPath '文件名'`，macOS 用户在终端运行 `shasum -a 256 '文件名'`，Linux 用户运行 `sha256sum '文件名'`。将命令中的“文件名”替换成下载文件的完整名称。手机用户可先在电脑核对 APK，再传到自己的测试设备。
 4. 将计算出的 64 位十六进制值与 `.sha256` 或 `SHA256SUMS` 中同名文件的值比较，忽略大小写。找不到对应文件名或数值不同时停止使用。校验通过后，直接按第三节操作。
 
-发行标签、启动器和远程桌面程序独立编号。这一批的标签为 `v0.1.0-beta.10`，启动器诊断中显示 `0.1.0`，随包的官方 RustDesk 显示 `1.5.5`。原版签名仅覆盖官方便携程序，LumaPier 启动器和重新打包的 ZIP 均无 LumaPier 发布者签名。摘要一致只能确认文件内容与清单相符。
+发行标签、启动器和远程桌面程序独立编号。这一批的标签为 `v0.1.0-beta.11`，启动器诊断中显示 `0.1.0`，随包的官方 RustDesk 显示 `1.5.5`。原版签名仅覆盖官方便携程序，LumaPier 启动器和重新打包的 ZIP 均无 LumaPier 发布者签名。摘要一致只能确认文件内容与清单相符。
 
 ### 2、从持续集成任务下载测试包
 
@@ -99,7 +99,7 @@
 
 ## 五、交给其他人使用之前
 
-[beta.10](../08-progress/05-beta10.md) 的 Windows、Linux 和 macOS 双架构主程序均已在托管运行器通过离线窗口检查。Android x64 已在 Android 14 模拟器中验证安装、启动和卸载。iOS 只检查未签名 IPA。以上测试不覆盖桌面安装或升级、手机真机和远程会话。新版 Windows 安装、服务注册和卸载需另行验收。各次构建与独立验收结果请看[验证记录](../06-build/02-source.md)。
+[beta.10](../08-progress/05-beta10.md) 的 Windows、Linux 和 macOS 双架构主程序均已在托管运行器通过离线窗口检查。Android x64 已在 Android 14 模拟器中验证安装、启动和卸载。iOS 只检查未签名 IPA。以上测试不覆盖桌面安装或升级、手机真机和远程会话。beta.11 增加 Windows 静默安装、服务注册和卸载检查，结果见[独立验收](https://github.com/xjfyt/LumaPier/actions/runs/50722517196)。各次构建与独立验收结果请看[验证记录](../06-build/02-source.md)。
 
 计划正式分发时，管理员还要按渠道准备发布身份和签名，并安排安装、升级和卸载测试。
 

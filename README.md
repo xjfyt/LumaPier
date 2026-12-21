@@ -1,10 +1,12 @@
 # LumaPier 客户端
 
-[下载预发布版](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10) · [首次使用](docs/02-getting-started/01-download.md) · [文档中心](docs/README.md) · [服务端和管理台](https://github.com/xjfyt/LumaPierServer) · [开源许可](LICENCE)
+[下载预发布版](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.11) · [首次使用](docs/02-getting-started/01-download.md) · [文档中心](docs/README.md) · [服务端和管理台](https://github.com/xjfyt/LumaPierServer) · [开源许可](LICENCE)
 
 LumaPier 是基于 RustDesk 的开源远程桌面项目。Windows 新版原生客户端将常用设备、协助和设置放到左侧导航栏。选择设备后可进入桌面、传输文件或使用观看模式。
 
-**安装 Windows 新版**　从[源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)选取包含[本轮改动](docs/08-progress/04-current.md)的成功任务，在对应架构的 `-installers` 制品内找到 EXE。[核对摘要](docs/02-getting-started/01-download.md)后双击，按中文向导安装。EXE 和 MSI 只需选一个。
+**Windows 推荐下载中文安装 EXE**　[普通 x64 电脑](https://github.com/xjfyt/LumaPier/releases/download/v0.1.0-beta.11/LumaPier-windows-x64-installers-39539b3d6318.exe) · [ARM64 电脑](https://github.com/xjfyt/LumaPier/releases/download/v0.1.0-beta.11/LumaPier-windows-arm64-installers-39539b3d6318.exe) · [其他平台与校验文件](docs/08-progress/06-beta11.md)
+
+[核对摘要](docs/02-getting-started/01-download.md)后双击 EXE，按中文向导安装。EXE 和 MSI 只需选一个。便携版自选站点请先导出服务器配置，安装后解锁并导入。安装版以系统服务的配置为准。
 
 [beta.10](docs/08-progress/05-beta10.md) 的 EXE 仍是便携程序。下图是配合官方 RustDesk 1.5.5 使用的独立 Windows 中文启动器。新版原生界面和安装方式仅适用于相应源码构建。
 
@@ -12,18 +14,19 @@ LumaPier 是基于 RustDesk 的开源远程桌面项目。Windows 新版原生�
 
 ## 一、选择下载包
 
-以下为 beta.10 的附件。 Windows x64 如需中文接入工具和官方签名运行时，可选 `LumaPier-Windows-x64.zip`。已安装 RustDesk 的用户也可以[导入服务器配置](docs/README-ZH.md)，无需重复安装。
+Windows x64 如需中文接入工具和官方签名运行时，可选 `LumaPier-Windows-x64.zip`。已安装 RustDesk 的用户也可以[导入服务器配置](docs/README-ZH.md)，无需重复安装。
 
-| 需要 | 在 [`v0.1.0-beta.10` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)查找 |
+| 需要 | 在 [`v0.1.0-beta.11` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.11)查找 |
 |---|---|
+| Windows 原生客户端 | 安装版选含 `-installers-` 的 EXE 或 MSI。便携版选带提交号的 ZIP |
 | Windows 中文启动器和官方 RustDesk 1.5.5 x64 | `LumaPier-Windows-x64.zip` 和 `LumaPier-Windows-x64.zip.sha256` |
-| 从本仓源码构建的 Windows、macOS 或 Linux 客户端 | 文件名含系统名、架构和 12 位提交号，按[系统选包说明](docs/02-getting-started/01-download.md)选择 |
+| macOS 或 Linux 原生客户端 | 文件名含系统名、架构和 12 位提交号，按[系统选包说明](docs/02-getting-started/01-download.md)选择 |
 | Android 客户端 | 不确定设备架构时，优先选文件名含 `android-universal` 的 APK |
 | iOS 开发检查 | 文件名含 `ios-arm64-unsigned` 的 IPA，未签名，无法直接装到真机 |
 
 附件以版本页实际列出的文件为准。选中平台后，按[下载与校验步骤](docs/02-getting-started/01-download.md)核对 `SHA256SUMS` 和 `BUILDINFO.json`。如果暂未提供所需附件，可查看 [Windows 启动器构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-windows.yml)或[多平台源码构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-source.yml)。
 
-`v0.1.0-beta.10` 是这批发行文件的标签。启动器单独版本为 `0.1.0`，随附的官方 RustDesk 为 `1.5.5`。官方发布者签名只覆盖原始便携程序。LumaPier 启动器和重新打包的 ZIP 没有 LumaPier 发布者签名。校验摘要可以核对文件内容，仍需确认下载来源。
+`v0.1.0-beta.11` 是这批发行文件的标签。启动器单独版本为 `0.1.0`，随附的官方 RustDesk 为 `1.5.5`。官方发布者签名只覆盖原始便携程序。LumaPier 启动器和重新打包的 ZIP 没有 LumaPier 发布者签名。校验摘要可以核对文件内容，仍需确认下载来源。
 
 ## 二、首次接入自建服务器
 

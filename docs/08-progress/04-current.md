@@ -178,4 +178,8 @@ Windows 被控端在桌面会话中遇到显示器断开时，暂停已失效的
 
 验证分两步。先运行 [QoS 模拟](../../src/server/video_qos/tests/low_bandwidth.rs)，再在相同分辨率、编码器和网络条件下对比打字、滚动、播放视频、停止操作后的实际流量与画面延迟。模拟中的排队时长、计划补帧次数均不能换算成真实网速或 RDP 性能结论。
 
-[历史变更记录](01-changelog.md) · [beta.10](05-beta10.md) · [历史 beta.9](03-beta9.md) · [返回文档中心](../README.md)
+### 4、beta.11 验收来源
+
+[原生构建](https://github.com/xjfyt/LumaPier/actions/runs/50715994806)和[启动器构建](https://github.com/xjfyt/LumaPier/actions/runs/50715994881)均基于 `39539b3d63182a446cc353edc10331352b20cdc1`，两项构建均已完成。[独立验收](https://github.com/xjfyt/LumaPier/actions/runs/50722517196)使用 `89875bd3e599dc2c5d1bad078b613f1672aea1e5`，覆盖 11 个目标，结果以各作业记录为准。Windows 验收分别核对便携账户和安装版服务使用的站点配置。便携版曾经自选站点时，请按[下载指南](../02-getting-started/01-download.md)先导出，安装后再导入。
+
+[beta.11](06-beta11.md) · [历史变更记录](01-changelog.md) · [beta.10](05-beta10.md) · [历史 beta.9](03-beta9.md) · [返回文档中心](../README.md)
