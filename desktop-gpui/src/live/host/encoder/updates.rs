@@ -110,12 +110,12 @@ mod tests {
             .unwrap()
         };
         let key = frame(canvas.clone(), 0);
-        let (_, source, ack) = rx.decode(&key[36..], true).unwrap().unwrap();
+        let (_, source, ack) = rx.decode(&key[36..], true, false).unwrap().unwrap();
         assert_eq!(source, Some((1920, 1080)));
         let waiting = frame(canvas.clone(), 33);
         assert!(waiting[36..].starts_with(&[255, 216]));
         assert!(
-            rx.decode(&waiting[36..], true)
+            rx.decode(&waiting[36..], true, false)
                 .unwrap()
                 .unwrap()
                 .2
@@ -134,7 +134,7 @@ mod tests {
             total += patch.len();
             assert_eq!(&patch[36..40], b"LPR1");
             if i % 4 == 0 {
-                let (result, source, ack) = rx.decode(&patch[36..], true).unwrap().unwrap();
+                let (result, source, ack) = rx.decode(&patch[36..], true, false).unwrap().unwrap();
                 assert_eq!(result.size(0).width.0, 1280);
                 assert_eq!(source, Some((1920, 1080)));
                 assert_eq!(ack, None);

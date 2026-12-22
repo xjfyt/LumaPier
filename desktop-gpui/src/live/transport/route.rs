@@ -100,7 +100,7 @@ impl Decoder {
                 let packet = rx.try_recv().unwrap_or(packet);
                 let start = Instant::now();
                 let result = tokio::task::spawn_blocking(move || {
-                    let frame = decoder.decode(&packet[36..], regions);
+                    let frame = decoder.decode(&packet[36..], regions, false);
                     (decoder, frame)
                 })
                 .await;
