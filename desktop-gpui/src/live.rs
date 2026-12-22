@@ -1,6 +1,7 @@
 //! Sign-in owns the connection. A distinct, accepted invitation owns each
-//! session. Nothing listens on a local port or survives a lock / logout.
+//! session. LAN endpoints exist only during accepted same-account sessions.
 mod host;
+mod lan;
 #[cfg(target_os = "macos")]
 mod macos;
 mod screen;
@@ -112,6 +113,9 @@ pub(super) struct Live {
     target: String,
     watch: bool,
     same: bool,
+    profile: Profile,
+    modern: bool,
+    stats: Stats,
     controls: screen::Controls,
     image: Option<Arc<RenderImage>>,
     sharing: Option<host::Grant>,
@@ -154,6 +158,9 @@ impl Live {
         self.same = false;
         self.watch = false;
         self.controls = Default::default();
+        self.stats = Stats::default();
+        self.modern = false;
+        self.profile = Profile::default();
         if let Some(old) = self.image.take() {
             cx.drop_image(old, None);
         }
@@ -204,8 +211,11 @@ impl Desktop {
                             if v.live.generation != generation {
                                 return false;
                             }
+                            let quiet = matches!(&event, Update::Message(Signal::Input { .. }));
                             v.receive_live(event, cx);
-                            cx.notify();
+                            if !quiet {
+                                cx.notify();
+                            }
                             v.live.generation == generation
                         })
                         .unwrap_or(false)
@@ -296,7 +306,8 @@ impl Desktop {
                     self.accept_live();
                 }
             }
-            Update::Message(Signal::Started { sid }) if sid == self.live.sid => {
+            Update::Message(Signal::Started { sid, v, .. }) if sid == self.live.sid => {
+                self.live.modern = v == 2;
                 match self.live.phase {
                     Phase::Waiting => {
                         self.live.phase = Phase::Viewing;
@@ -318,7 +329,13 @@ impl Desktop {
                     }
                     Phase::Accepted => {
                         if let Some(link) = &self.live.link {
-                            match host::Grant::start(sid, self.live.watch, link, Profile::default(), false) {
+                            match host::Grant::start(
+                                sid,
+                                self.live.watch,
+                                link,
+                                Profile::default(),
+                                self.live.modern,
+                            ) {
                                 Ok(grant) => {
                                     self.live.sharing = Some(grant);
                                     self.live.phase = Phase::Sharing;
@@ -355,6 +372,16 @@ impl Desktop {
                 {
                     self.stop_live(cx);
                     self.notice = "输入通道异常，共享已停止".into();
+                }
+            }
+            Update::Stats(sid, stats) if self.live.viewing() && self.live.sid == sid => {
+                self.live.stats = stats;
+            }
+            Update::Message(Signal::Profile { sid, settings })
+                if self.live.modern && self.live.sid == sid && settings.valid() =>
+            {
+                if let Some(host) = &self.live.sharing {
+                    host.configure(settings);
                 }
             }
             Update::HostFailure(sid, error) if self.live.sid == sid => {
@@ -409,6 +436,16 @@ impl Desktop {
             self.notice.clear();
         }
         cx.notify();
+    }
+
+    fn change_profile(&mut self, profile: Profile, cx: &mut Context<Self>) {
+        if !self.live.viewing() || !self.live.modern || !profile.valid() {
+            return;
+        }
+        if self.live.signal(json!({"type":"profile","sid":self.live.sid,"quality":profile.quality,"height":profile.height,"fps":profile.fps,"auto":profile.auto})){
+            self.live.profile=profile;
+            cx.notify();
+        }
     }
 
     fn accept_live(&mut self) {
@@ -509,9 +546,9 @@ mod tests {
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["watch"]==true));
             let sid=uuid::Uuid::new_v4().to_string();
             v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
-            v.receive_live(Update::Message(Signal::Started{sid:"stale".into()}),cx);
+            v.receive_live(Update::Message(Signal::Started{v:1,same:false,sid:"stale".into()}),cx);
             assert!(!v.live.viewing());
-            v.receive_live(Update::Message(Signal::Started{sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{v:1,same:false,sid:sid.clone()}),cx);
             assert!(v.live.viewing());
             v.live.send_input(Input::Move{x:10,y:20});
             assert!(actions.is_empty());
@@ -521,7 +558,7 @@ mod tests {
             if cfg!(any(windows,target_os="macos")){
                 v.receive_live(Update::Message(Signal::Offer{sid:sid.clone(),id:other.into(),name:"Visitor".into(),same:false,watch:false}),cx);
                 assert!(actions.is_empty());
-                v.receive_live(Update::Message(Signal::Started{sid}),cx);
+                v.receive_live(Update::Message(Signal::Started{v:1,same:false,sid}),cx);
                 assert!(v.live.sharing.is_none());
                 v.stop_live(cx);
             }

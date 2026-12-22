@@ -1,7 +1,9 @@
 //! One connection per registration. A closed connection never replays old
 //! invitations or queued inputs into a new session.
 use super::*;
+mod route;
 use futures_util::{SinkExt, StreamExt};
+use route::Route;
 use tokio::time::{Instant, interval, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -27,6 +29,31 @@ pub(super) enum Signal {
     },
     Started {
         sid: String,
+        #[serde(default)]
+        v: u8,
+        #[serde(default)]
+        same: bool,
+    },
+    Profile {
+        sid: String,
+        #[serde(flatten)]
+        settings: Profile,
+    },
+    Lan {
+        sid: String,
+        cert: String,
+        addrs: Vec<String>,
+    },
+    Relay {
+        sid: String,
+    },
+    Probe {
+        sid: String,
+        seq: u32,
+    },
+    Echo {
+        sid: String,
+        seq: u32,
     },
     Input {
         sid: String,
@@ -41,6 +68,7 @@ pub(super) enum Signal {
 
 pub(super) enum Update {
     Registered(String),
+    Stats(String, Stats),
     Message(Signal),
     Image(String, Arc<RenderImage>),
     HostFailure(String, String),
@@ -56,9 +84,9 @@ fn decode(jpeg: &[u8]) -> Result<Arc<RenderImage>, String> {
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(1600);
-    limits.max_image_height = Some(1000);
-    limits.max_alloc = Some(24 * 1024 * 1024);
+    limits.max_image_width = Some(3840);
+    limits.max_image_height = Some(2160);
+    limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
     let mut rgba = reader.decode().map_err(|_| INVALID)?.into_rgba8();
     for pixel in rgba.pixels_mut() {
@@ -135,54 +163,27 @@ async fn pump<T>(
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let mut beat = interval(LIMIT);
-    let mut last = Instant::now();
-    let mut ready = false;
-    let mut viewing = None;
-    let mut waiting = None;
-    beat.tick().await;
+    let mut timer = interval(Duration::from_secs(1));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    timer.tick().await;
+    let mut heartbeat = interval(Duration::from_secs(5));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    heartbeat.tick().await;
+    let mut route = Route::new(local, sink);
     loop {
         let outgoing = tokio::select! {
-            _=beat.tick()=>{
-                if last.elapsed()>Duration::from_secs(16){return Err(LOST.into());}
-                Message::text(r#"{"type":"ping"}"#)
-            }
-            cmd=rx.recv()=>match cmd.map_err(|_|LOST)?{
-                Outbound::Signal(value)=>Message::text(value.to_string()),
-                Outbound::Frame(bytes)=>Message::binary(bytes),
-            },
-            packet=ws.next()=>{
-                match packet.ok_or(LOST)?.map_err(|_|LOST)?{
-                    Message::Text(data) if data.len()<=4096=>{
-                        let msg:Signal=serde_json::from_str(&data).map_err(|_|INVALID)?;
-                        match &msg {
-                            Signal::Ready{id} if !ready && id==local=>ready=true,
-                            Signal::Ready{..}=>return Err(INVALID.into()),
-                            _ if !ready =>return Err(INVALID.into()),
-                            Signal::Pong=>{last=Instant::now();continue;}
-                            Signal::Waiting{sid}=>waiting=Some(sid.clone()),
-                            Signal::Started{sid} if waiting.as_ref()==Some(sid)=>viewing=waiting.take(),
-                            Signal::Ended{..}=>{viewing=None;waiting=None;}
-                            _=>{}
-                        }
-                        sink.try_send(Update::Message(msg)).map_err(|_|LOST)?;
-                    }
-                    Message::Binary(data) if data.len()>36=>{
-                        if let Some(ref sid)=viewing && sid.as_bytes()==&data[..36] {
-                            let image=decode(&data[36..])?;
-                            sink.try_send(Update::Image(sid.clone(),image)).map_err(|_|LOST)?;
-                        }
-                    }
-                    Message::Ping(_)|Message::Pong(_)=>{},
-                    _=>return Err(LOST.into())
-                }
-                continue;
-            }
+            _=timer.tick()=>route.tick()?,
+            _=heartbeat.tick()=>Some(Message::text(r#"{"type":"ping"}"#)),
+            cmd=rx.recv()=>route.outgoing(cmd.map_err(|_|LOST)?)?,
+            event=route.next_lan()=>route.on_lan(event)?,
+            packet=ws.next()=>route.incoming(packet.ok_or(LOST)?.map_err(|_|LOST)?)?,
         };
-        timeout(LIMIT, ws.send(outgoing))
-            .await
-            .map_err(|_| LOST)?
-            .map_err(|_| LOST)?;
+        if let Some(message) = outgoing {
+            timeout(LIMIT, ws.send(message))
+                .await
+                .map_err(|_| LOST)?
+                .map_err(|_| LOST)?;
+        }
     }
 }
 
@@ -241,12 +242,12 @@ pub(super) mod tests {
     #[test]
     fn decoder_guards_dimensions_and_jpeg_format() {
         let mut data = Vec::new();
-        for width in [128, 1601] {
+        for width in [128, 1920, 3841] {
             data.clear();
             image::codecs::jpeg::JpegEncoder::new(&mut data)
                 .encode_image(&image::RgbImage::new(width, 48))
                 .unwrap();
-            assert_eq!(decode(&data).is_ok(), width == 128);
+            assert_eq!(decode(&data).is_ok(), width <= 3840);
         }
         assert!(decode(b"broken").is_err());
     }
