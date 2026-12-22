@@ -126,4 +126,8 @@ Windows 接入工具在后台核验文件，复检期间阻止重复启动，关
 
 [硬件视频实验](../../desktop-gpui/tools/mf-probe/README.md)已在 Windows 上完成 H.264 合成帧编解码。会话尚未切换视频编码器。参照 [TailRemote 源码与反馈](../07-inspired/projects/tailremote.md)。
 
+### 7、2026-12-22 本地开发中的 H.264 混合编码
+
+[桌面会话](../../desktop-gpui/README.md)在双方和服务端协商成功时可从 JPEG 局部更新切换为 H.264。Windows 通过 Media Foundation 硬编并由系统解码。增加独立的解码线程、顺序检查、停止视频信令及静止补画。macOS 实现由实验编译开关隔离。未推送、发布或部署。
+
 [beta.9 说明](03-beta9.md) · [验证矩阵](../06-build/02-source.md) · [已有路径及变更原因](02-regression.md) · [返回文档中心](../README.md)

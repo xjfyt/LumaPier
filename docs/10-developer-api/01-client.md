@@ -159,6 +159,13 @@ Windows 和 macOS 默认通过[系统凭据库](../../desktop-gpui/src/account/r
 
 若任一端或服务端只支持上一层能力，继续使用已确认的功能。仅支持单矩形时，两个相距较远的变化点可能仍需发送整幅画面。协商结果不改变观看或控制权限。
 
+**独立视频协商**　双方 v2 客户端都声明 `X-LumaPier-AVC: 1`，且服务端返回 `started.avc=true` 时才允许 H.264。与上表的区域能力独立，不改变观看和控制授权。同账号局域网、Tailscale 及站点中转可复用同一格式。跨账号仍由站点中转。
+
+- [视频封装](../../desktop-gpui/src/live/avc.rs)在 36 字节会话编号后依次写入 `LPH1`、非零序号（大端 `u32`）、帧类型（`u8`，1 为 IDR、0 为预测帧）、传输宽高和原屏宽高（四个大端 `u16`）、一帧 Annex B。除会话编号外共用 1 MiB 上限。桌面编解码仅接受 64×64 到 3840×2160 的偶数宽高。解码端核对实际布局与传输尺寸。
+- [连续变化判定](../../desktop-gpui/src/live/avc/motion.rs)连续两次观察到滚动补丁或至少 12 KiB 的 JPEG 消息后，在下一张符合条件的画面启动硬编。初始化不阻塞 JPEG。编码目标受用户画质和可用预算限制，避免轻微预算波动导致频繁重建。帧间预测与 JPEG 底图独立，确认静止后回到 JPEG。
+- [接收队列](../../desktop-gpui/src/live/transport/route.rs)最多缓存四张已协商视频画面。允许合并编码前的原始画面或丢弃解码后的过渡画面，预测帧须按序解码。主控遇到缺帧、队列溢出或解码失败，通过 WSS 发送一次 `{"type":"avc_stop","sid":"…"}`。被控端停止本会话的视频编码并请求补画。服务端忽略停用后迟到的视频，保留 JPEG 和控制消息。
+- Windows 通过 [Media Foundation 硬件编码](../../desktop-gpui/src/live/avc/encode.cpp)与[系统解码](../../desktop-gpui/src/live/avc/decode.cpp)处理 NV12。macOS 的 [VideoToolbox 实现](../../desktop-gpui/src/live/avc/video.m)受 `macos-avc` 编译开关控制。已知验证范围见[开发记录](../08-progress/04-current.md)。
+
 ### 3、完整底图和局部更新
 
 | 消息 | 字段与处理 |

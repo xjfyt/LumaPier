@@ -1,6 +1,6 @@
 //! Comparable geometry to tools/mf-probe, using the actual RGB sender.
-//! Synthetic delivery acknowledges the base after one or four frames, without
-//! network loss or pacing. This measures payload demand, not remote FPS.
+//! The first test simulates one- and four-frame ACKs. The optional tests
+//! below also exercise actual decoding and wall-clock pacing.
 use super::*;
 
 #[test]
@@ -22,35 +22,14 @@ fn run(fixed_base: bool, delay: u32) -> usize {
     let mut sender = Sender::default();
     let mut pending = None;
     let (w, h) = (1920u32, 1080u32);
-    let page = RgbImage::from_fn(w, h, |x, y| {
-        let glyph = (x / 15 + y / 31 * 997).wrapping_mul(0x9e3779b9);
-        let ink = x % 15 < 12
-            && y % 31 < 20
-            && x % 660 < 600
-            && ((glyph >> ((x % 15 + y % 31) % 32)) & 1) != 0;
-        image::Rgb([if ink { 42 } else { 232 }; 3])
-    });
+    let page = document(w, h);
     let start = Instant::now();
     let mut bytes = 0;
     let mut scrolls = 0;
     let mut full = 0;
     let mut times = Vec::new();
     for i in 0..180 {
-        let mut frame = RgbImage::from_pixel(w, h, image::Rgb([194; 3]));
-        for y in 96..h - 64 {
-            let offset = (y * w + 256) as usize * 3;
-            let from = (((y + i * 5) % h) * w + 256) as usize * 3;
-            let n = (w - 320) as usize * 3;
-            frame.as_flat_samples_mut().samples[offset..offset + n]
-                .copy_from_slice(&page.as_raw()[from..from + n]);
-        }
-        let x = 260 + i * 10 % (w - 560);
-        image::imageops::replace(
-            &mut frame,
-            &RgbImage::from_pixel(224, 160, image::Rgb([19, 115, 236])),
-            x.into(),
-            400,
-        );
+        let frame = scroll(&page, i);
         if let Some((at, id)) = pending
             && i == at
         {
@@ -88,4 +67,230 @@ fn run(fixed_base: bool, delay: u32) -> usize {
     );
     assert!(scrolls > 90);
     bytes
+}
+
+fn document(w: u32, h: u32) -> RgbImage {
+    RgbImage::from_fn(w, h, |x, y| {
+        let glyph = (x / 15 + y / 31 * 997).wrapping_mul(0x9e3779b9);
+        let ink = x % 15 < 12
+            && y % 31 < 20
+            && x % 660 < 600
+            && ((glyph >> ((x % 15 + y % 31) % 32)) & 1) != 0;
+        image::Rgb([if ink { 42 } else { 232 }; 3])
+    })
+}
+fn scroll(page: &RgbImage, i: u32) -> RgbImage {
+    let (w, h) = page.dimensions();
+    let mut frame = RgbImage::from_pixel(w, h, image::Rgb([194; 3]));
+    for y in 96..h - 64 {
+        let offset = (y * w + 256) as usize * 3;
+        let from = (((y + i * 5) % h) * w + 256) as usize * 3;
+        let n = (w - 320) as usize * 3;
+        frame.as_flat_samples_mut().samples[offset..offset + n]
+            .copy_from_slice(&page.as_raw()[from..from + n]);
+    }
+    let x = 260 + i * 10 % (w - 560);
+    image::imageops::replace(
+        &mut frame,
+        &RgbImage::from_pixel(224, 160, image::Rgb([19, 115, 236])),
+        x.into(),
+        400,
+    );
+
+    frame
+}
+
+// Requires a real hardware encoder. Same source and application frame
+// interfaces as above, with sequential decoding and no transfer/pacing.
+#[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
+#[test]
+#[ignore = "requires a low-latency hardware encoder"]
+fn rolling_desktop_hybrid_roundtrip() {
+    use crate::live::{avc, transport};
+    let sid = "00000000-0000-0000-0000-000000000001";
+    let (w, h) = (1920, 1080);
+    let page = document(w, h);
+    for (enable, mbps) in [(false, 0), (true, 0), (true, 4)] {
+        let flow = Flow {
+            regions: true,
+            atlas: true,
+            ..Default::default()
+        };
+        flow.avc.store(enable, Ordering::Release);
+        let retry = AtomicBool::new(false);
+        let (_input, rx) = async_channel::bounded(1);
+        let (tx, frames) = async_channel::bounded(1);
+        let (out, packets) = async_channel::bounded(2);
+        let p = Profile {
+            fps: 60,
+            mbps,
+            ..Default::default()
+        };
+        let mut video = avc::Decoder::default();
+        let mut jpeg = transport::regions::Decoder::default();
+        let mut encoded = vec![];
+        let mut decoded = vec![];
+        let mut total = 0;
+        let mut n = 0;
+        let mut sent_video = 0;
+        let mut error = 0u64;
+        std::thread::scope(|scope| {
+            scope.spawn(|| super::super::run(sid, frames, out, rx, &retry, &flow).unwrap());
+            for i in 0..180 {
+                let frame = Arc::new(scroll(&page, i));
+                let tick = Instant::now();
+                tx.send_blocking((frame.clone(), 72, Some((w, h)), p, false))
+                    .unwrap();
+                let Outbound::Frame(packet) = packets.recv_blocking().unwrap() else {
+                    panic!()
+                };
+                let encode = tick.elapsed().as_micros();
+                let data = &packet[36..];
+                total += data.len();
+                let start = Instant::now();
+                let is_video = data.starts_with(b"LPH1");
+                let (render, source, ack) = if is_video {
+                    n += 1;
+                    sent_video += data.len();
+                    video.decode(data).unwrap()
+                } else {
+                    jpeg.decode(data, true, true).unwrap().unwrap()
+                };
+                if !enable || is_video {
+                    decoded.push(start.elapsed().as_micros());
+                    encoded.push(encode);
+                }
+                assert_eq!(source, Some((w, h)));
+                if let Some(base) = ack {
+                    flow.ack.store(base, Ordering::Release);
+                }
+                let pixels = render.as_bytes(0).unwrap();
+                assert_eq!(pixels.len(), (w * h * 4) as usize);
+                for (rgb, bgra) in frame
+                    .as_raw()
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(pixels.as_chunks::<4>().0)
+                {
+                    for k in 0..3 {
+                        error += (i32::from(rgb[k]) - i32::from(bgra[2 - k])).pow(2) as u64;
+                    }
+                }
+            }
+            if enable {
+                assert!(n > 80, "only {n} H264 pictures");
+                tx.send_blocking((Arc::new(scroll(&page, 179)), 72, Some((w, h)), p, true))
+                    .unwrap();
+                let Outbound::Frame(still) = packets.recv_blocking().unwrap() else {
+                    panic!()
+                };
+                assert!(jpeg.decode(&still[36..], true, true).unwrap().is_some());
+                flow.avc.store(false, Ordering::Release);
+                tx.send_blocking((Arc::new(scroll(&page, 180)), 72, Some((w, h)), p, false))
+                    .unwrap();
+                let Outbound::Frame(packet) = packets.recv_blocking().unwrap() else {
+                    panic!()
+                };
+                assert!(jpeg.decode(&packet[36..], true, true).unwrap().is_some());
+            }
+            drop(tx);
+        });
+        let psnr = 10. * (255. * 255. * f64::from(w * h) * 180. * 3. / error as f64).log10();
+        encoded.sort_unstable();
+        decoded.sort_unstable();
+        let rank = (encoded.len() * 95).div_ceil(100) - 1;
+        println!(
+            "1080p60 hybrid={enable} target={mbps} 180 pictures, H264={n}, all={total} bytes {:.3} Mbps, video-only {:.3} Mbps, RGB PSNR {psnr:.2} dB, p95 encode={} us, decode={} us",
+            total as f64 * 8. / 3e6,
+            sent_video as f64 * 480. / n.max(1) as f64 / 1e6,
+            encoded[rank],
+            decoded[rank]
+        );
+    }
+}
+
+// Time the real encode -> decode pipeline at a clocked source rate. A
+// single-slot raw queue drops obsolete work before prediction, just like
+// capture. The transport itself is in memory, with no injected latency.
+#[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
+#[test]
+#[ignore = "requires a low-latency hardware encoder"]
+fn rolling_desktop_paced() {
+    use crate::live::{avc, transport};
+    let sid = "00000000-0000-0000-0000-000000000001";
+    let page = document(1920, 1080);
+    for (enable, mbps) in [(false, 4), (true, 4), (true, 0)] {
+        let flow = Flow {
+            regions: true,
+            atlas: true,
+            ..Default::default()
+        };
+        flow.avc.store(enable, Ordering::Release);
+        let retry = AtomicBool::new(false);
+        let (_input, rx) = async_channel::bounded(1);
+        let (tx, frames) = async_channel::bounded(1);
+        let (out, packets) = async_channel::bounded(4);
+        let p = Profile {
+            fps: 60,
+            mbps,
+            ..Default::default()
+        };
+        let begin = Instant::now();
+        let mut totals = [(0usize, 0usize, 0usize); 2];
+        std::thread::scope(|scope| {
+            scope.spawn(|| super::super::run(sid, frames, out, rx, &retry, &flow).unwrap());
+            scope.spawn(|| {
+                let mut jpeg = transport::regions::Decoder::default();
+                let mut video = avc::Decoder::default();
+                while let Ok(Outbound::Frame(packet)) = packets.recv_blocking() {
+                    let data = &packet[36..];
+                    let predictive = data.starts_with(b"LPH1");
+                    let (_, src, ack) = if predictive {
+                        video.decode(data).unwrap()
+                    } else {
+                        jpeg.decode(data, true, true).unwrap().unwrap()
+                    };
+                    assert_eq!(src, Some((1920, 1080)));
+                    if let Some(base) = ack {
+                        flow.ack.store(base, Ordering::Release);
+                    }
+                    let at = begin.elapsed().as_secs();
+                    if at < 10 {
+                        let (count, bytes, video) = &mut totals[usize::from(at >= 4)];
+                        *count += 1;
+                        *bytes += data.len();
+                        *video += usize::from(predictive);
+                    }
+                }
+            });
+            let interval = Duration::from_secs_f64(1. / 60.);
+            let mut next = begin;
+            while begin.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                let now = Instant::now();
+                let (delay, quality, _) = flow.rate.lock().unwrap().plan(p, now, mbps == 0);
+                if !delay.is_zero() {
+                    next = now + delay;
+                    continue;
+                }
+                let i = (now.duration_since(begin).as_secs_f64() * 60.) as u32;
+                let frame = Arc::new(scroll(&page, i));
+                tx.force_send((frame, quality, Some((1920, 1080)), p, false))
+                    .unwrap();
+                next = (next + interval).max(now);
+            }
+            drop(tx);
+        });
+        for ((count, bytes, n), seconds) in totals.into_iter().zip([4., 6.]) {
+            println!(
+                "paced target={mbps} hybrid={enable} window={seconds}s: decoded={count}, H264={n}, {:.2} fps, {:.3} Mbps",
+                count as f64 / seconds,
+                bytes as f64 * 8. / 1e6 / seconds
+            );
+        }
+        if enable {
+            assert!(totals[1].2 > 10);
+        }
+    }
 }
