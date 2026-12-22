@@ -7,13 +7,15 @@ use crate::{Desktop, account};
 use gpui_kit::{
     Context, Div, PathPromptOptions,
     component::{
+        Icon,
         button::{Button, ButtonVariants},
         h_flex, v_flex,
     },
     div,
     prelude::*,
-    rgb,
+    px, rgb, white,
 };
+use gpui_kit_assets::IconName as Glyph;
 use serde_json::json;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -25,6 +27,7 @@ const BAD: &str = "文件传输异常，已取消";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Picking,
+    Review,
     Offering,
     Waiting,
     Sending,
@@ -41,6 +44,7 @@ struct Job {
     ticket: Uuid,
     sid: Option<String>,
     peer: String,
+    target: String,
     stage: Stage,
     name: String,
     total: usize,
@@ -56,6 +60,7 @@ impl Job {
             ticket: Uuid::new_v4(),
             sid: None,
             peer,
+            target: String::new(),
             stage,
             name: String::new(),
             total: 0,
@@ -64,6 +69,28 @@ impl Job {
             checksum: String::new(),
             path: None,
         }
+    }
+    fn size_label(&self) -> String {
+        if self.total < 1024 {
+            format!("{} B", self.total)
+        } else if self.total < 1024 * 1024 {
+            format!("{:.1} KB", self.total as f64 / 1024.)
+        } else {
+            format!("{:.1} MB", self.total as f64 / 1048576.)
+        }
+    }
+
+    // The destination and immutable snapshot both belong to the same review.
+    // A stale action must not send a subsequent selection to a different peer.
+    fn confirm(&mut self, ticket: Uuid) -> Option<serde_json::Value> {
+        if ticket != self.ticket || self.stage != Stage::Review {
+            return None;
+        }
+        self.stage = Stage::Offering;
+        Some(json!({
+            "type":"file_offer", "id":self.target, "name":self.name,
+            "size":self.total, "sha256":self.checksum
+        }))
     }
     fn finished(&self, reason: &str) -> &'static str {
         if self.stage == Stage::Saved {
@@ -114,6 +141,7 @@ impl Desktop {
             && self.live.ready
             && !self.live.engaged()
             && !self.power.busy()
+            && !self.catalog.busy()
     }
 
     pub(super) fn offer_file(&mut self, id: String, name: String, cx: &mut Context<Self>) {
@@ -130,9 +158,20 @@ impl Desktop {
             return;
         }
         self.notice.clear();
-        let job = Job::new(Stage::Picking, name);
-        let ticket = job.ticket;
+        let mut job = Job::new(Stage::Picking, name);
+        job.target = id;
         self.transfer.0 = Some(job);
+        self.pick_source(cx);
+    }
+
+    fn pick_source(&mut self, cx: &mut Context<Self>) {
+        let Some(job) = self.transfer.0.as_mut() else {
+            return;
+        };
+        job.stage = Stage::Picking;
+        job.ticket = Uuid::new_v4();
+        let ticket = job.ticket;
+        let id = job.target.clone();
         cx.notify();
         let choice = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -165,27 +204,56 @@ impl Desktop {
                     v.cancel_transfer(LOST, cx);
                     return;
                 }
+                let Some(job) = v.transfer.0.as_mut() else {
+                    return;
+                };
                 match result {
+                    Err(note) if !job.data.is_empty() => {
+                        job.stage = Stage::Review;
+                        v.notice = note.into();
+                        cx.notify();
+                    }
                     Err(note) => v.cancel_transfer(note, cx),
                     Ok((name, data, sha256)) => {
-                        let offer = json!({
-                            "type":"file_offer", "id":id, "name":name,
-                            "size":data.len(), "sha256":sha256
-                        });
-                        if !v.transfer_send(offer) {
-                            v.cancel_transfer(LOST, cx);
-                        } else if let Some(job) = &mut v.transfer.0 {
-                            job.name = name;
-                            job.total = data.len();
-                            job.data = data;
-                            job.stage = Stage::Offering;
-                            cx.notify();
-                        }
+                        job.name = name;
+                        job.total = data.len();
+                        job.data = data;
+                        job.checksum = sha256;
+                        job.stage = Stage::Review;
+                        v.notice.clear();
+                        cx.notify();
                     }
                 }
             });
         })
         .detach();
+    }
+
+    fn confirm_file(&mut self, ticket: Uuid, cx: &mut Context<Self>) {
+        let Some(job) = self.transfer.0.as_ref() else {
+            return;
+        };
+        if !self.transfer.pending(ticket, Stage::Review) {
+            return;
+        }
+        if !self.can_transfer(&job.target, cx)
+            || !self
+                .directory
+                .devices
+                .iter()
+                .any(|d| d.id == job.target && d.online == Some(true))
+        {
+            self.cancel_transfer("对方暂时无法接收，请确认设备在线", cx);
+            return;
+        }
+        if let Some(offer) = self.transfer.0.as_mut().and_then(|j| j.confirm(ticket)) {
+            if self.transfer_send(offer) {
+                self.notice.clear();
+                cx.notify();
+            } else {
+                self.cancel_transfer(LOST, cx);
+            }
+        }
     }
 
     fn choose_destination(&mut self, ticket: Uuid, cx: &mut Context<Self>) {
@@ -382,6 +450,104 @@ impl Desktop {
         cx.notify();
     }
 
+    fn file_review(&self, job: &Job, cx: &Context<Self>) -> Div {
+        let ticket = job.ticket;
+        let pane = |icon: Glyph, title: &'static str, text: &str, sub: String| {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .py_2()
+                .px_3()
+                .gap_1()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(0xdfe8f4))
+                .bg(white())
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_color(rgb(0x516887))
+                        .text_size(px(12.))
+                        .child(Icon::new(icon).size(px(16.)).text_color(rgb(0x3277f6)))
+                        .child(title)
+                        .child(div().flex_1())
+                        .child(sub),
+                )
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(rgb(0x141f2e))
+                        .truncate()
+                        .child(text.to_owned()),
+                )
+        };
+        v_flex()
+            .flex_none()
+            .px_4()
+            .py_3()
+            .gap_2()
+            .bg(rgb(0xf0f6fe))
+            .border_b_1()
+            .border_color(rgb(0xdce8f7))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(pane(
+                        Glyph::FileText,
+                        "本机文件",
+                        &job.name,
+                        job.size_label(),
+                    ))
+                    .child(
+                        Icon::new(Glyph::ArrowRight)
+                            .size(px(19.))
+                            .text_color(rgb(0x3277f6)),
+                    )
+                    .child(pane(
+                        Glyph::Monitor,
+                        "接收设备",
+                        &job.peer,
+                        format!("ID {}", job.target),
+                    )),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("pick-file-again")
+                            .ghost()
+                            .label("重新选择")
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if v.transfer.pending(ticket, Stage::Review) {
+                                    v.pick_source(cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(0x516887))
+                            .child("对方同意后开始传输"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("cancel-file-review")
+                            .label("取消")
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if v.transfer.pending(ticket, Stage::Review) {
+                                    v.cancel_transfer("", cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("confirm-file")
+                            .primary()
+                            .label("确认发送")
+                            .on_click(cx.listener(move |v, _, _, cx| v.confirm_file(ticket, cx))),
+                    ),
+            )
+    }
+
     pub(super) fn transfer_banner(&self, cx: &Context<Self>) -> Div {
         let Some(job) = &self.transfer.0 else {
             return div();
@@ -390,6 +556,7 @@ impl Desktop {
         let invited = job.stage == Stage::Invited;
         let action = match job.stage {
             Stage::Picking => "选择要发送的文件",
+            Stage::Review => return self.file_review(job, cx),
             Stage::Offering | Stage::Waiting => "等待对方接收",
             Stage::Sending => "正在发送",
             Stage::Invited => "想发送文件给你",
@@ -399,16 +566,9 @@ impl Desktop {
             Stage::Saved => "文件已保存",
         };
         let label = if job.name.is_empty() {
-            format!("{action} · 单个文件不超过 64 MB")
+            "单个文件不超过 64 MB".to_owned()
         } else {
-            let size = if job.total < 1024 {
-                format!("{} B", job.total)
-            } else if job.total < 1024 * 1024 {
-                format!("{:.1} KB", job.total as f64 / 1024.)
-            } else {
-                format!("{:.1} MB", job.total as f64 / 1048576.)
-            };
-            format!("{} · {size}", job.name)
+            format!("{} · {}", job.name, job.size_label())
         };
         let sending = matches!(job.stage, Stage::Sending | Stage::Receiving);
         let progress = job.offset as f32 / job.total.max(1) as f32;
@@ -417,13 +577,20 @@ impl Desktop {
             .flex_none()
             .px_4()
             .py_2()
-            .bg(rgb(0xe6f1ff))
+            .bg(rgb(0xf0f6fe))
+            .border_b_1()
+            .border_color(rgb(0xdce8f7))
+            .child(
+                Icon::new(Glyph::FileText)
+                    .size(px(20.))
+                    .text_color(rgb(0x3277f6)),
+            )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(div().truncate().child(format!("{} · {action}", job.peer)))
+                    .child(div().truncate().child(format!("{action} · {}", job.peer)))
                     .child(
                         div()
                             .text_size(gpui_kit::px(13.))
@@ -468,5 +635,33 @@ impl Desktop {
                     )
                 },
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Job, Stage, Uuid, storage};
+
+    #[test]
+    fn only_current_review_can_offer_the_chosen_snapshot_once() {
+        let mut job = Job::new(Stage::Picking, "收件电脑".into());
+        let first = job.ticket;
+        job.target = "1234567890".into();
+        assert!(job.confirm(first).is_none());
+        job.ticket = Uuid::new_v4();
+        job.name = "照片.jpg".into();
+        job.data = vec![23; 4096];
+        job.total = job.data.len();
+        job.checksum = storage::digest(&job.data);
+        job.stage = Stage::Review;
+        assert_eq!(job.size_label(), "4.0 KB");
+        assert!(job.confirm(first).is_none());
+        let message = job.confirm(job.ticket).unwrap();
+        assert_eq!(message["type"], "file_offer");
+        assert_eq!(message["name"], job.name);
+        assert_eq!(message["size"], job.total);
+        assert_eq!(message["id"], job.target);
+        assert_eq!(message["sha256"], job.checksum);
+        assert!(job.confirm(job.ticket).is_none());
     }
 }
