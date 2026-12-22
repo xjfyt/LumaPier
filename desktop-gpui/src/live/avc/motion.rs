@@ -12,14 +12,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-type Request = (Arc<RgbImage>, (u32, u32));
+type Request = (Arc<RgbImage>, (u32, u32), bool);
 
 struct Worker {
     size: (u32, u32),
     settings: Profile,
     bps: u32,
     since: Instant,
+    defer_until: Option<Instant>,
     ready: Arc<AtomicBool>,
+    startup: mpsc::Receiver<()>,
     tx: mpsc::SyncSender<Request>,
     rx: mpsc::Receiver<Vec<u8>>,
 }
@@ -35,6 +37,7 @@ impl Worker {
         let (packets, rx) = mpsc::sync_channel(1);
         let ready = Arc::new(AtomicBool::new(false));
         let active = ready.clone();
+        let (begun, startup) = mpsc::sync_channel(1);
         let id = sid.to_owned();
         std::thread::Builder::new()
             .name("desktop-avc".into())
@@ -43,8 +46,24 @@ impl Worker {
                     return;
                 };
                 active.store(true, Ordering::Release);
-                while let Ok((image, source)) = requests.recv() {
-                    let Some(packet) = encoder.encode(&image, source, &id) else {
+                let _ = begun.send(());
+                while let Ok((image, source, refresh)) = requests.recv() {
+                    let mut packet = if refresh && !encoder.request_idr() {
+                        None
+                    } else {
+                        encoder.encode(&image, source, &id)
+                    };
+                    // Drivers can silently ignore ForceKeyFrame. Never
+                    // resume a broken prediction chain with a P picture.
+                    if refresh && !packet.as_ref().is_some_and(|b| b[id.len() + 8] == 1) {
+                        drop(encoder);
+                        let Some(fresh) = Encoder::new(size, settings.fps, bps) else {
+                            break;
+                        };
+                        encoder = fresh;
+                        packet = encoder.encode(&image, source, &id);
+                    }
+                    let Some(packet) = packet else {
                         break;
                     };
                     if packets.send(packet).is_err() {
@@ -58,7 +77,9 @@ impl Worker {
             settings,
             bps,
             since,
+            defer_until: None,
             ready,
+            startup,
             tx,
             rx,
         })
@@ -71,6 +92,7 @@ pub(in crate::live) struct Motion {
     last: Option<Instant>,
     streak: u8,
     unavailable: bool,
+    refresh: bool,
     retry_after: Option<Instant>,
 }
 
@@ -85,6 +107,13 @@ fn target((w, h): (u32, u32), profile: Profile, budget: u32) -> u32 {
         .min(budget * 9 / 10)
 }
 
+fn coalesce_window(bytes: usize, budget: u32, debt: Duration) -> Duration {
+    if budget == 0 || budget > 12_000_000 || bytes as u64 * 40 < u64::from(budget) {
+        return Duration::ZERO;
+    }
+    debt.min(Duration::from_secs(1))
+}
+
 impl Motion {
     fn failed(&mut self, now: Instant) {
         self.worker = None;
@@ -95,6 +124,9 @@ impl Motion {
         } else {
             self.retry_after = Some(now + Duration::from_secs(2));
         }
+    }
+    pub(in crate::live) fn request_idr(&mut self) {
+        self.refresh = true;
     }
     pub(in crate::live) fn rest(&mut self) {
         self.last = None;
@@ -108,6 +140,58 @@ impl Motion {
             self.streak = 0;
         }
         self.last = Some(now);
+    }
+
+    // Do not enqueue another expensive JPEG behind a large outstanding key.
+    // While the link is busy, take the latest raw picture on each capture
+    // tick. No sleep on the encoder thread and no extra queue of pictures.
+    pub(in crate::live) fn coalescing(&self, now: Instant) -> bool {
+        self.worker.as_ref().is_some_and(|w| {
+            w.defer_until.is_some_and(|until| now < until) && !w.ready.load(Ordering::Acquire)
+        })
+    }
+
+    pub(in crate::live) fn defer_large(
+        &mut self,
+        bytes: usize,
+        budget: u32,
+        debt: Duration,
+        now: Instant,
+    ) -> bool {
+        let Some(worker) = self.worker.as_mut() else {
+            return false;
+        };
+        let delay = coalesce_window(bytes, budget, debt);
+        if self.streak < 2
+            || delay.is_zero()
+            || worker.defer_until.is_some()
+            || worker.ready.load(Ordering::Acquire)
+            || now >= worker.since + delay
+        {
+            return false;
+        }
+        worker.defer_until = Some(worker.since + delay);
+        true
+    }
+
+    pub(in crate::live) fn prepare(
+        &mut self,
+        sid: &str,
+        size: (u32, u32),
+        p: Profile,
+        budget: u32,
+        now: Instant,
+    ) {
+        if self.worker.is_none()
+            && !self.unavailable
+            && self.streak >= 2
+            && budget <= 12_000_000
+            && self.retry_after.is_none_or(|at| now >= at)
+            && valid(size.0, size.1)
+        {
+            self.worker = Worker::start(sid, size, p, target(size, p, budget), now);
+            self.unavailable = self.worker.is_none();
+        }
     }
 
     pub(in crate::live) fn next(
@@ -134,7 +218,11 @@ impl Motion {
         }) {
             self.worker = None;
         }
-        if self.last.is_none_or(|at| {
+        // Captures received while warming still count as activity, even
+        // when startup exceeds the 500 ms automatic motion idle limit.
+        if self.coalescing(now) {
+            self.last = Some(now);
+        } else if self.last.is_none_or(|at| {
             now.saturating_duration_since(at)
                 >= if p.mbps == 0 {
                     Duration::from_millis(500)
@@ -144,15 +232,20 @@ impl Motion {
         }) {
             self.streak = 0;
         }
-        if self.streak < 2 {
+        if self.streak < 2 && !self.refresh {
             return None;
         }
         if self.worker.is_none() {
             self.worker = Worker::start(sid, size, p, bps, now);
             self.unavailable = self.worker.is_none();
-            return None;
+            if !self.refresh {
+                return None;
+            }
         }
         let worker = self.worker.as_ref()?;
+        if self.refresh && !worker.ready.load(Ordering::Acquire) {
+            let _ = worker.startup.recv_timeout(Duration::from_millis(500));
+        }
         if !worker.ready.load(Ordering::Acquire) {
             if matches!(worker.rx.try_recv(), Err(mpsc::TryRecvError::Disconnected))
                 || now.saturating_duration_since(worker.since) > Duration::from_secs(4)
@@ -162,13 +255,19 @@ impl Motion {
             return None;
         }
         self.last = Some(now);
+        let refresh = std::mem::take(&mut self.refresh);
+        let timeout = if refresh {
+            Duration::from_millis(900)
+        } else {
+            Duration::from_millis(180)
+        };
         // A failed or timed-out native encoder never blocks account or input
         // traffic and never resumes a prediction chain after losing a frame.
         let result = worker
             .tx
-            .try_send((rgb.clone(), source))
+            .try_send((rgb.clone(), source, refresh))
             .ok()
-            .and_then(|_| worker.rx.recv_timeout(Duration::from_millis(180)).ok());
+            .and_then(|_| worker.rx.recv_timeout(timeout).ok());
         if result.is_none() {
             self.failed(now);
         }
@@ -179,6 +278,62 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cold_start_never_holds_a_free_link_or_a_small_patch() {
+        let debt = Duration::from_millis(320);
+        assert_eq!(coalesce_window(400_000, 32_000_000, debt), Duration::ZERO);
+        assert_eq!(coalesce_window(12_000, 4_000_000, debt), Duration::ZERO);
+        assert_eq!(
+            coalesce_window(200_000, 4_000_000, Duration::ZERO),
+            Duration::ZERO
+        );
+        assert_eq!(coalesce_window(200_000, 4_000_000, debt), debt);
+        assert_eq!(
+            coalesce_window(900_000, 2_000_000, Duration::from_secs(4)),
+            Duration::from_secs(1)
+        );
+    }
+    #[test]
+    fn deferred_captures_keep_motion_active_and_stop_waiting_when_ready() {
+        let now = Instant::now();
+        let p = Profile::default();
+        let (tx, _requests) = mpsc::sync_channel(1);
+        let (_packets, rx) = mpsc::sync_channel(1);
+        let ready = Arc::new(AtomicBool::new(false));
+        let mut state = Motion {
+            worker: Some(Worker {
+                size: (640, 480),
+                settings: p,
+                bps: 3_600_000,
+                since: now,
+                ready: ready.clone(),
+                defer_until: None,
+                tx,
+                rx,
+                startup: mpsc::sync_channel(1).1,
+            }),
+            ..Default::default()
+        };
+        let debt = Duration::from_millis(700);
+        state.observe(b"LPS1", now);
+        assert!(!state.defer_large(250_000, 4_000_000, debt, now));
+        state.observe(b"LPS1", now);
+        assert!(state.defer_large(250_000, 4_000_000, debt, now));
+        let during = now + Duration::from_millis(550);
+        assert!(state.coalescing(during));
+        let image = Arc::new(RgbImage::new(640, 480));
+        assert!(
+            state
+                .next("", &image, Some((640, 480)), p, 4_000_000, during)
+                .is_none()
+        );
+        assert_eq!(state.last, Some(during));
+        assert_eq!(state.streak, 2);
+        assert!(!state.coalescing(now + debt));
+        assert!(!state.defer_large(250_000, 4_000_000, debt, during));
+        ready.store(true, Ordering::Release);
+        assert!(!state.coalescing(during));
+    }
     #[test]
     fn device_failure_has_only_one_delayed_retry() {
         let mut state = Motion::default();

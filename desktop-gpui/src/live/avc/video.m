@@ -62,6 +62,7 @@ typedef struct {
     VTCompressionSessionRef session;
     uint32_t w, h, fps;
     int64_t index;
+    bool need_idr;
 } Encoder;
 
 void lp_enc_free(void *ctx) {
@@ -134,7 +135,7 @@ void *lp_enc_new(uint32_t w, uint32_t h, uint32_t fps, uint32_t bps) {
 
 // AVCC stores big-endian sizes. Prefix each IDR with the session parameter
 // sets so a receiver can start without any earlier out-of-band state.
-static int32_t annex_b(CMSampleBufferRef sample, bool first, uint8_t *out, size_t cap) {
+static int32_t annex_b(CMSampleBufferRef sample, bool need_idr, uint8_t *out, size_t cap) {
     if (!sample || !CMSampleBufferDataIsReady(sample)) return 0;
     CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample);
     CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
@@ -177,7 +178,14 @@ static int32_t annex_b(CMSampleBufferRef sample, bool first, uint8_t *out, size_
         written += 4 + n;
         pos += n;
     }
-    return picture && (!first || idr) ? (int32_t)written : 0;
+    return picture && (!need_idr || idr) ? (int32_t)written : 0;
+}
+
+int32_t lp_enc_request_idr(void *ctx) {
+    Encoder *e = ctx;
+    if (!e || !e->session) return 0;
+    e->need_idr = true;
+    return 1;
 }
 
 int32_t lp_enc_frame(void *ctx, const uint8_t *src, uint32_t size,
@@ -193,7 +201,9 @@ int32_t lp_enc_frame(void *ctx, const uint8_t *src, uint32_t size,
             return 0;
         }
         bool first = e->index == 0;
-        NSDictionary *options = first ? @{
+        bool need_idr = first || e->need_idr;
+        e->need_idr = false;
+        NSDictionary *options = need_idr ? @{
             (__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES
         } : nil;
         dispatch_semaphore_t ready = dispatch_semaphore_create(0);
@@ -210,7 +220,7 @@ int32_t lp_enc_frame(void *ctx, const uint8_t *src, uint32_t size,
         CVPixelBufferRelease(frame);
         if (status || dispatch_semaphore_wait(ready,
                 dispatch_time(DISPATCH_TIME_NOW, (first ? 750 : 200) * NSEC_PER_MSEC))) return 0;
-        return annex_b((__bridge CMSampleBufferRef)result, first, out, MIN(cap, LP_MAX_PACKET));
+        return annex_b((__bridge CMSampleBufferRef)result, need_idr, out, MIN(cap, LP_MAX_PACKET));
     }
 }
 

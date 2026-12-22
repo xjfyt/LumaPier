@@ -183,6 +183,7 @@ struct Encoder {
     UINT32 credit = 0;
     int64_t index = 0;
     bool failed = false;
+    bool need_idr = false;
     std::vector<uint8_t> sps, pps;
 
     ComPtr<IMFMediaType> format(const GUID& subtype) const {
@@ -276,7 +277,8 @@ struct Encoder {
             idr |= type == 5;
             slice |= type == 1;
         }
-        if (!idr && (!index || !slice)) throw E_FAIL;
+        if (!idr && (!index || need_idr || !slice)) throw E_FAIL;
+        need_idr = false;
         if (idr && flags != 3) {
             auto insert = [&](uint32_t pos, const std::vector<uint8_t>& set) {
                 if (set.empty() || set.size() > cap - n) throw E_FAIL;
@@ -330,6 +332,22 @@ extern "C" void* lp_enc_new(uint32_t w, uint32_t h, uint32_t fps, uint32_t bps) 
         !fps || fps > 120 || bps < 100000 || bps > 100000000) return nullptr;
     try { return new Encoder(w, h, fps, bps); }
     catch (...) { return nullptr; }
+}
+
+// The MFT clears the property after its next ProcessInput. Coalesce
+// duplicate requests and verify that the actual output is an IDR in publish.
+extern "C" int32_t lp_enc_request_idr(void* ctx) noexcept {
+    auto encoder = static_cast<Encoder*>(ctx);
+    if (!encoder || encoder->failed) return 0;
+    if (!encoder->index || encoder->need_idr) return 1;
+    ComPtr<ICodecAPI> api;
+    if (FAILED(encoder->hw->mft.As(&api))) return 0;
+    VARIANT value{};
+    value.vt = VT_UI4;
+    value.ulVal = 1;
+    if (api->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &value) != S_OK) return 0;
+    encoder->need_idr = true;
+    return 1;
 }
 
 extern "C" int32_t lp_enc_frame(void* ctx, const uint8_t* nv12, uint32_t size,

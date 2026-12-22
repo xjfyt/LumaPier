@@ -1,7 +1,9 @@
 //! WSS always owns the grant. Only an active, accepted same-account pair
 //! may switch its media and input to the ephemeral, authenticated LAN path.
+mod recovery;
 use super::*;
 use crate::live::lan::{self, Notice};
+use recovery::{Action, Chain, Recovery};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::sync::{mpsc, oneshot};
 
@@ -15,13 +17,13 @@ fn is_avc(packet: &[u8]) -> bool {
 }
 
 // Only independent images may replace a queued picture. For a full AVC
-// queue keep the valid prefix, reject the new picture, then request JPEG.
+// queue keep the valid prefix, reject the new picture, then request repair.
 // Returning false also covers a JPEG displacing an AVC dependency.
-fn queue_picture(
-    tx: &async_channel::Sender<Vec<u8>>,
-    packet: Vec<u8>,
+fn queue_picture<T: AsRef<[u8]>>(
+    tx: &async_channel::Sender<T>,
+    packet: T,
 ) -> Result<bool, &'static str> {
-    if is_avc(&packet) {
+    if is_avc(packet.as_ref()) {
         match tx.try_send(packet) {
             Ok(()) => Ok(true),
             Err(async_channel::TrySendError::Full(_)) => Ok(false),
@@ -29,7 +31,7 @@ fn queue_picture(
         }
     } else {
         let evicted = tx.force_send(packet).map_err(|_| LOST)?;
-        Ok(!evicted.as_deref().is_some_and(is_avc))
+        Ok(!evicted.is_some_and(|p| is_avc(p.as_ref())))
     }
 }
 
@@ -101,23 +103,43 @@ impl Drop for Direct {
     }
 }
 
+struct Picture {
+    bytes: Vec<u8>,
+    replacement: bool,
+}
+impl AsRef<[u8]> for Picture {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 // Keep native codecs on a single worker for their entire lifetime. Neither
 // decoding nor the UI backlog may suspend the socket or delay revocation.
 struct Decoder {
-    frames: async_channel::Sender<Vec<u8>>,
+    frames: async_channel::Sender<Picture>,
     micros: Arc<AtomicU32>,
     decoded: Arc<AtomicU32>,
     failed: Arc<AtomicBool>,
+    wake: Arc<tokio::sync::Notify>,
 }
 impl Decoder {
-    fn start(sid: String, sink: Events, regions: bool, atlas: bool, avc: bool) -> Self {
-        let (frames, rx) = async_channel::bounded::<Vec<u8>>(if avc { VIDEO_QUEUE } else { 1 });
+    fn start(
+        sid: String,
+        sink: Events,
+        regions: bool,
+        atlas: bool,
+        avc: bool,
+        chain: Option<Chain>,
+    ) -> Self {
+        let (frames, rx) = async_channel::bounded::<Picture>(if avc { VIDEO_QUEUE } else { 1 });
         let micros = Arc::new(AtomicU32::new(0));
         let decoded = Arc::new(AtomicU32::new(0));
         let failed = Arc::new(AtomicBool::new(false));
         let cost = micros.clone();
         let count = decoded.clone();
         let stop = failed.clone();
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let notify = wake.clone();
         tokio::task::spawn_blocking(move || {
             let mut decoder = super::regions::Decoder::default();
             #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
@@ -125,7 +147,7 @@ impl Decoder {
             while let Ok(mut packet) = rx.recv_blocking() {
                 // JPEGs can be coalesced. Never skip a predictive frame, even
                 // when switching from one encoding to the other mid-burst.
-                while !is_avc(&packet) {
+                while !is_avc(&packet.bytes) {
                     if sink.len() > 2 && rx.is_empty() && !sink.is_closed() && !rx.is_closed() {
                         std::thread::park_timeout(Duration::from_millis(4));
                         continue;
@@ -137,17 +159,33 @@ impl Decoder {
                     break;
                 }
                 let start = Instant::now();
+                let Picture {
+                    bytes: packet,
+                    replacement,
+                } = packet;
                 let predictive = is_avc(&packet);
                 let frame = if predictive {
                     if !avc || stop.load(Ordering::Acquire) {
                         continue;
                     }
                     #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
-                    let result = video.decode(&packet[36..]);
+                    let result = {
+                        if let Some(ref state) = chain
+                            && video.missing_reference(&packet[36..])
+                        {
+                            state.gap();
+                            notify.notify_one();
+                            continue;
+                        }
+                        video.decode(&packet[36..])
+                    };
                     #[cfg(not(any(windows, all(target_os = "macos", feature = "macos-avc"))))]
                     let result = None;
                     if result.is_none() {
                         stop.store(true, Ordering::Release);
+                        notify.notify_one();
+                    } else if replacement && let Some(ref state) = chain {
+                        state.repaired();
                     }
                     result
                 } else {
@@ -194,6 +232,7 @@ impl Decoder {
             micros,
             decoded,
             failed,
+            wake,
         }
     }
 }
@@ -206,6 +245,7 @@ impl Drop for Decoder {
 #[derive(Default)]
 struct Extensions {
     avc: bool,
+    avc_recovery: bool,
     regions: bool,
     atlas: bool,
     tailnet: bool,
@@ -214,6 +254,7 @@ struct Extensions {
 
 struct Active {
     avc: bool,
+    recovery: Option<Recovery>,
     feedback: bool,
     sid: String,
     modern: bool,
@@ -238,6 +279,7 @@ impl Active {
         sink: &Events,
     ) -> Self {
         let avc = modern && ext.avc;
+        let recovery = (avc && ext.avc_recovery).then(Recovery::default);
         let direct = (modern && same).then(|| Direct::start(viewer, ext.tailnet, avc));
         let stats = Stats {
             negotiating: direct.is_some(),
@@ -258,8 +300,10 @@ impl Active {
                     ext.regions && modern,
                     ext.atlas && ext.regions && modern,
                     avc,
+                    recovery.as_ref().map(|r| r.chain.clone()),
                 )
             }),
+            recovery,
             start: Instant::now(),
             sample: Instant::now(),
             bytes: 0,
@@ -286,25 +330,71 @@ impl Active {
             {
                 self.regions += 1;
             }
-            if (!predictive || !d.failed.load(Ordering::Acquire))
-                && !queue_picture(&d.frames, data)?
-            {
-                d.failed.store(true, Ordering::Release);
+            if !predictive || !d.failed.load(Ordering::Acquire) {
+                let admit = self
+                    .recovery
+                    .as_ref()
+                    .map_or(Some(false), |r| r.admit(&data));
+                if let Some(replacement) = admit
+                    && !queue_picture(
+                        &d.frames,
+                        Picture {
+                            bytes: data,
+                            replacement,
+                        },
+                    )?
+                {
+                    if let Some(r) = &self.recovery {
+                        r.overflow();
+                    } else {
+                        d.failed.store(true, Ordering::Release);
+                    }
+                }
             }
-            return Ok(self.request_jpeg());
+            return Ok(self.repair());
         }
         Ok(None)
     }
-    // The next media packet or the regular tick carries the request, even
-    // when the decoder rejected the last picture before a long idle period.
-    fn request_jpeg(&mut self) -> Option<Message> {
-        if self.avc && self.decoder.as_ref()?.failed.load(Ordering::Acquire) {
-            self.avc = false;
-            return Some(Message::text(
-                json!({"type":"avc_stop","sid":self.sid}).to_string(),
-            ));
+    // Also checked at each tick to enforce the deadline on a silent stream.
+    fn repair(&mut self) -> Option<Message> {
+        if !self.avc {
+            return None;
         }
-        None
+        let action = if self.decoder.as_ref()?.failed.load(Ordering::Acquire) {
+            Action::Stop
+        } else {
+            self.recovery.as_mut()?.poll(Instant::now())?
+        };
+        let kind = match action {
+            Action::Request => "avc_refresh",
+            Action::Stop => {
+                self.avc = false;
+                "avc_stop"
+            }
+        };
+        Some(Message::text(
+            json!({"type":kind,"sid":self.sid}).to_string(),
+        ))
+    }
+
+    fn host_repair(&mut self, sink: &Events) -> Reply {
+        if self.avc
+            && self.decoder.is_none()
+            && let Some(action) = self.recovery.as_mut().and_then(|r| r.poll(Instant::now()))
+        {
+            let sid = self.sid.clone();
+            return forward(
+                sink,
+                match action {
+                    Action::Request => Signal::AvcRefresh { sid },
+                    Action::Stop => {
+                        self.avc = false;
+                        Signal::AvcStop { sid }
+                    }
+                },
+            );
+        }
+        Ok(None)
     }
     fn reset_sample(&mut self) {
         self.bytes = 0;
@@ -361,7 +451,8 @@ impl Active {
         Ok(None)
     }
     fn tick(&mut self, sink: &Events, replies: &mut std::collections::VecDeque<Message>) -> Reply {
-        if let Some(request) = self.request_jpeg() {
+        self.host_repair(sink)?;
+        if let Some(request) = self.repair() {
             replies.push_back(request);
         }
         let Some(d) = &self.decoder else {
@@ -447,6 +538,24 @@ impl<'a> Route<'a> {
             .as_ref()
             .and_then(|a| a.direct.as_ref())
             .is_none_or(|d| d.pending_input.is_none())
+    }
+    // A gap may be detected only after the last packet has left the socket.
+    // Wake the pump even on an otherwise idle connection.
+    pub(super) async fn next_media(&mut self) -> Reply {
+        let Some(wake) = self
+            .active
+            .as_ref()
+            .filter(|a| a.avc)
+            .and_then(|a| a.decoder.as_ref())
+            .map(|d| d.wake.clone())
+        else {
+            let event = self.next_lan().await;
+            return self.on_lan(event);
+        };
+        tokio::select! {
+            _ = wake.notified() => Ok(self.active.as_mut().and_then(Active::repair)),
+            event = self.next_lan() => self.on_lan(event),
+        }
     }
     pub(super) async fn next_lan(&mut self) -> Option<Notice> {
         match self.active.as_mut().and_then(|a| a.direct.as_mut()) {
@@ -605,6 +714,16 @@ impl<'a> Route<'a> {
                 {
                     return Ok(None);
                 }
+                let replacement = if a.avc
+                    && let Some(r) = &a.recovery
+                {
+                    let Some(marked) = r.admit(&bytes) else {
+                        return Ok(None);
+                    };
+                    marked
+                } else {
+                    false
+                };
                 if let Some(d) = &a.direct
                     && d.active
                 {
@@ -612,10 +731,20 @@ impl<'a> Route<'a> {
                         return a.fallback(self.sink, true);
                     };
                     if a.avc && !intact {
+                        if let Some(r) = &a.recovery {
+                            r.overflow();
+                            return a.host_repair(self.sink);
+                        }
                         a.avc = false;
                         return forward(self.sink, Signal::AvcStop { sid: a.sid.clone() });
                     }
+                    if replacement && let Some(r) = &a.recovery {
+                        r.chain.repaired();
+                    }
                     return Ok(None);
+                }
+                if replacement && let Some(r) = &a.recovery {
+                    r.chain.repaired();
                 }
                 Ok(Some(Message::binary(bytes)))
             }
@@ -668,6 +797,7 @@ impl<'a> Route<'a> {
                     }
                     Signal::Started {
                         avc,
+                        avc_recovery,
                         tailnet,
                         feedback,
                         sid,
@@ -695,6 +825,7 @@ impl<'a> Route<'a> {
                             same,
                             Extensions {
                                 avc: *avc,
+                                avc_recovery: *avc_recovery,
                                 regions: *regions,
                                 atlas: *atlas,
                                 tailnet: *tailnet,
@@ -741,6 +872,18 @@ impl<'a> Route<'a> {
                         }) {
                             return Ok(None);
                         }
+                    }
+                    Signal::AvcRefresh { sid } => {
+                        if let Some(a) = &mut self.active
+                            && a.avc
+                            && a.decoder.is_none()
+                            && &a.sid == sid
+                            && let Some(r) = &mut a.recovery
+                            && r.request_from_viewer(Instant::now())
+                        {
+                            return forward(self.sink, msg);
+                        }
+                        return Ok(None);
                     }
                     Signal::AvcStop { sid } => {
                         if let Some(a) = &mut self.active
@@ -948,6 +1091,125 @@ mod tests {
         assert!(packets.is_empty());
     }
 
+    fn dependent(sid: &str) -> Vec<u8> {
+        let mut p = sid.as_bytes().to_vec();
+        p.extend_from_slice(b"LPH1\0\0\0\x02\0\x07\x80\x04\x38\x07\x80\x04\x38\0\0\x01\x41\xff");
+        p
+    }
+
+    #[tokio::test]
+    async fn refresh_requires_current_negotiated_host_and_is_coalesced() {
+        let (events, updates) = async_channel::bounded(8);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let refresh = json!({"type":"avc_refresh","sid":sid});
+        route.ready = true;
+        for (v, avc, can_repair, viewer) in [
+            (1, true, true, false),
+            (2, false, true, false),
+            (2, true, false, false),
+            (2, true, true, true),
+            (2, true, true, false),
+        ] {
+            route.active = None;
+            if viewer {
+                route.waiting = Some(sid.clone());
+            } else {
+                route.offered = Some((sid.clone(), false));
+                route.accepted = true;
+            }
+            receive(
+                &mut route,
+                json!({"type":"started","sid":sid,"v":v,"avc":avc,"avc_recovery":can_repair}),
+            );
+            assert!(matches!(
+                updates.try_recv(),
+                Ok(Update::Message(Signal::Started { .. }))
+            ));
+            receive(&mut route, json!({"type":"avc_refresh","sid":"other"}));
+            assert!(updates.is_empty());
+            receive(&mut route, refresh.clone());
+            receive(&mut route, refresh.clone());
+            if v == 2 && avc && can_repair && !viewer {
+                assert!(
+                    matches!(updates.try_recv(),Ok(Update::Message(Signal::AvcRefresh{sid:id})) if id==sid)
+                );
+            }
+            assert!(updates.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_overflow_suppresses_dependents_until_the_replacement() {
+        let (events, updates) = async_channel::bounded(8);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let packets = connected(&mut route, &sid, false); // one slot
+        let active = route.active.as_mut().unwrap();
+        active.avc = true;
+        active.recovery = Some(Recovery::default());
+        let p = dependent(&sid);
+        for _ in 0..3 {
+            route.outgoing(Outbound::Frame(p.clone())).unwrap();
+        }
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(Update::Message(Signal::AvcRefresh { .. }))
+        ));
+        assert_eq!(packets.try_recv().unwrap(), p);
+        route.outgoing(Outbound::Frame(p.clone())).unwrap();
+        assert!(packets.is_empty());
+        let mut key = p.clone();
+        key[44] = 1;
+        key[56] = 0x65;
+        route.outgoing(Outbound::Frame(key.clone())).unwrap();
+        assert_eq!(packets.try_recv().unwrap(), key);
+        route.outgoing(Outbound::Frame(p.clone())).unwrap();
+        assert_eq!(packets.try_recv().unwrap(), p);
+        assert!(updates.is_empty());
+    }
+
+    #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
+    #[tokio::test]
+    async fn missing_initial_reference_requests_one_wss_refresh() {
+        let (events, _updates) = async_channel::bounded(8);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        route.ready = true;
+        route.waiting = Some(sid.clone());
+        receive(
+            &mut route,
+            json!({"type":"started","sid":sid,"v":2,"avc":true,"avc_recovery":true}),
+        );
+        let request = route.incoming(Message::binary(dependent(&sid))).unwrap();
+        let msg = timeout(Duration::from_secs(2), async {
+            if let Some(request) = request {
+                return request;
+            }
+            loop {
+                let mut replies = std::collections::VecDeque::new();
+                route.tick(&mut replies).unwrap();
+                if let Some(reply) = replies.pop_front() {
+                    return reply;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(msg.to_text().unwrap()).unwrap(),
+            json!({"type":"avc_refresh","sid":sid})
+        );
+        assert!(
+            route
+                .incoming(Message::binary(dependent(&sid)))
+                .unwrap()
+                .is_none()
+        );
+        assert!(route.active.as_ref().unwrap().avc);
+    }
+
     #[tokio::test]
     async fn avc_stop_applies_only_to_current_negotiated_host() {
         let (events, updates) = async_channel::bounded(8);
@@ -1108,7 +1370,7 @@ mod tests {
     async fn busy_ui_preserves_control_messages_and_the_last_still_frame() {
         let (events, updates) = async_channel::bounded(3);
         let sid = uuid::Uuid::new_v4().to_string();
-        let decoder = Decoder::start(sid.clone(), events.clone(), false, false, false);
+        let decoder = Decoder::start(sid.clone(), events.clone(), false, false, false, None);
         let frame = |width| {
             let mut packet = sid.as_bytes().to_vec();
             image::codecs::jpeg::JpegEncoder::new(&mut packet)
@@ -1121,12 +1383,24 @@ mod tests {
                 for _ in 0..3 {
                     assert!(events.try_send(Update::Message(Signal::Pong)).is_ok());
                 }
-                decoder.frames.force_send(frame(32)).unwrap();
+                decoder
+                    .frames
+                    .force_send(Picture {
+                        bytes: frame(32),
+                        replacement: false,
+                    })
+                    .unwrap();
                 while !decoder.frames.is_empty() {
                     tokio::task::yield_now().await;
                 }
                 if newer {
-                    decoder.frames.force_send(frame(64)).unwrap();
+                    decoder
+                        .frames
+                        .force_send(Picture {
+                            bytes: frame(64),
+                            replacement: false,
+                        })
+                        .unwrap();
                 }
                 for _ in 0..3 {
                     assert!(matches!(
@@ -1423,3 +1697,10 @@ mod tests {
         assert!(route.outgoing(Outbound::Chunk(packet)).is_err());
     }
 }
+
+#[cfg(all(
+    test,
+    not(debug_assertions),
+    any(windows, all(target_os = "macos", feature = "macos-avc"))
+))]
+mod recovery_loopback;

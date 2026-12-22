@@ -104,6 +104,13 @@ impl Rate {
         self.profile == Some(profile) && self.next.is_some_and(|at| at > now)
     }
 
+    // Coalesce only while the previous picture is still using the link.
+    // Unlike next, this does not include an early follow-up allowance.
+    pub(super) fn outstanding(&self, now: Instant) -> Duration {
+        self.paid_at
+            .map_or(Duration::ZERO, |due| due.saturating_duration_since(now))
+    }
+
     pub(super) fn video_sent(&mut self, bytes: usize, now: Instant) {
         let Some(p) = self.profile else { return };
         let budget = self.delivery.budget(p, now);
@@ -133,9 +140,7 @@ impl Rate {
         let Some(p) = self.profile else { return };
         let budget = self.delivery.budget(p, now);
         let cost = Duration::from_secs_f64(bytes as f64 / budget);
-        let debt = self
-            .paid_at
-            .map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
+        let debt = self.outstanding(now);
         let interval = Duration::from_secs_f64(1. / f64::from(p.fps.max(1)));
 
         // Allow one immediate follow-up after an isolated large packet. Pay

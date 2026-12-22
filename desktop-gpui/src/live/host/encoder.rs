@@ -122,15 +122,18 @@ pub(super) fn run(
         #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
         let packet = {
             let enabled = flow.avc.load(Ordering::Acquire);
-            let budget = flow
-                .rate
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .video_budget(profile, now);
-            if still {
+            let (budget, debt) = {
+                let mut rate = flow.rate.lock().unwrap_or_else(|e| e.into_inner());
+                (rate.video_budget(profile, now), rate.outstanding(now))
+            };
+            let recover = enabled && flow.idr.swap(false, Ordering::AcqRel);
+            if recover {
+                video.request_idr();
+            }
+            if still && !recover {
                 video.rest();
             }
-            let video_packet = if enabled && !still {
+            let video_packet = if enabled && (!still || recover) {
                 video.next(sid, &rgb, source, profile, budget, now)
             } else {
                 None
@@ -142,11 +145,21 @@ pub(super) fn run(
                 if !enabled {
                     video = avc::Motion::default();
                 }
-                let bytes = updates.next(sid, rgb, quality, source, flow, now)?;
-                if enabled && !still {
-                    video.observe(&bytes[sid.len()..], now);
+                if enabled && !still && !recover && video.coalescing(now) {
+                    retry.store(true, Ordering::Release);
+                    continue;
                 }
-                bytes
+                let size = rgb.dimensions();
+                let jpeg = updates.next(sid, rgb, quality, source, flow, now)?;
+                if enabled && !still && source.is_some() {
+                    video.observe(&jpeg[sid.len()..], now);
+                    video.prepare(sid, size, profile, budget, now);
+                    if !recover && video.defer_large(jpeg.len(), budget, debt, now) {
+                        retry.store(true, Ordering::Release);
+                        continue;
+                    }
+                }
+                jpeg
             }
         };
         #[cfg(not(any(windows, all(target_os = "macos", feature = "macos-avc"))))]

@@ -246,6 +246,16 @@ fn rolling_desktop_paced() {
                 while let Ok(Outbound::Frame(packet)) = packets.recv_blocking() {
                     let data = &packet[36..];
                     let predictive = data.starts_with(b"LPH1");
+                    if totals[0].0 + totals[1].0 < 2
+                        || (predictive && totals[0].2 + totals[1].2 == 0)
+                    {
+                        println!(
+                            "t={}ms {} {} B",
+                            begin.elapsed().as_millis(),
+                            if predictive { "AVC" } else { "JPEG" },
+                            data.len()
+                        );
+                    }
                     let (_, src, ack) = if predictive {
                         video.decode(data).unwrap()
                     } else {

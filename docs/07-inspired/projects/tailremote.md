@@ -29,4 +29,10 @@
 | [#241 Safari 收到帧但未解码](https://github.com/LewisOrton/tailremote/issues/241) | 将接收与解码分开计数。解码停止、链路拥堵和静止画面需要分开判断。此处未复现 Safari 故障。 |
 | [#222 电视浏览器画面降级](https://github.com/LewisOrton/tailremote/issues/222) | 原屏、档位上限、实收尺寸和解码能力要分别记录，不能只看配置项。 |
 
+## 四、缺帧后恢复连续画面
+
+TailRemote 在 [会话回调](https://github.com/LewisOrton/tailremote/blob/f35f2523b973c085f096e1505306072e11428e99/windows/host/rtc/Session.cpp#L114)和[媒体路径](https://github.com/LewisOrton/tailremote/blob/f35f2523b973c085f096e1505306072e11428e99/windows/host/rtc/RtcMedia.cpp#L369)传递关键帧请求。对照 [PLI](https://www.rfc-editor.org/rfc/rfc4585#section-6.3.1) 的参考画面丢失反馈，以及 [RDP 的帧确认与队列深度](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpegfx/0241e258-77ef-4a58-b426-5039ed6296ce)，LumaPier 按解码端实际缺帧和排队情况触发恢复，沿用现有 WSS 控制通道。这里未实现 RTCP 或 RDP 协议。
+
+Windows 编码线程使用 [Media Foundation 强制关键帧](https://learn.microsoft.com/en-us/windows/win32/medfound/codecapi-avencvideoforcekeyframe)，检查实际输出。遇到驱动拒绝或忽略请求时重建编码器。收端确认新关键帧可解码后才结束本次恢复。
+
 [实际复验范围](../../08-progress/04-current.md) · [会话协议](../../10-developer-api/01-client.md) · [返回文档中心](../../README.md)

@@ -27,6 +27,7 @@ const TAILNET: u8 = 3;
 struct Flow {
     avc: std::sync::atomic::AtomicBool,
     refresh: std::sync::atomic::AtomicBool,
+    idr: std::sync::atomic::AtomicBool,
     #[cfg(any(windows, target_os = "macos", test))]
     motion: std::sync::atomic::AtomicBool,
     path: AtomicU8,
@@ -120,6 +121,13 @@ impl Grant {
         }
         #[cfg(not(any(windows, target_os = "macos", test)))]
         let _ = (kbps, received, decoded, decode_ms);
+    }
+    pub(super) fn refresh_avc(&self) {
+        if self.flow.avc.load(Order::Acquire) {
+            self.flow.idr.store(true, Order::Release);
+            self.flow.refresh.store(true, Order::Release);
+            self.worker.unpark();
+        }
     }
     pub(super) fn stop_avc(&self) {
         if self.flow.avc.swap(false, Order::AcqRel) {

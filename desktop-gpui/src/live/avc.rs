@@ -33,6 +33,7 @@ pub(crate) fn available() -> bool {
 unsafe extern "C" {
     fn lp_enc_new(w: u32, h: u32, fps: u32, bps: u32) -> *mut c_void;
     fn lp_enc_frame(ctx: *mut c_void, nv12: *const u8, size: u32, out: *mut u8, cap: u32) -> i32;
+    fn lp_enc_request_idr(ctx: *mut c_void) -> i32;
     fn lp_enc_free(ctx: *mut c_void);
     fn lp_dec_new(w: u32, h: u32) -> *mut c_void;
     fn lp_dec_frame(ctx: *mut c_void, data: *const u8, size: u32, out: *mut u8, cap: u32) -> i32;
@@ -93,6 +94,10 @@ impl Encoder {
             seq: 0,
         })
     }
+    fn request_idr(&mut self) -> bool {
+        // SAFETY: same worker and live encoder handle as encode().
+        self.seq == 0 || unsafe { lp_enc_request_idr(self.handle.as_ptr()) == 1 }
+    }
     fn encode(&mut self, rgb: &RgbImage, source: (u32, u32), sid: &str) -> Option<Vec<u8>> {
         let (w, h) = self.size;
         if rgb.dimensions() != self.size
@@ -146,8 +151,14 @@ impl Drop for Reader {
 }
 #[derive(Default)]
 pub(super) struct Decoder(Option<Reader>);
-impl Decoder {
-    pub(super) fn decode(&mut self, packet: &[u8]) -> Option<Decoded> {
+struct Header {
+    seq: u32,
+    key: bool,
+    size: (u32, u32),
+    source: (u32, u32),
+}
+impl Header {
+    fn parse(packet: &[u8]) -> Option<Self> {
         if packet.len() > LIMIT || !packet.starts_with(b"LPH1") {
             return None;
         }
@@ -159,6 +170,38 @@ impl Decoder {
         if seq == 0 || u8::from(key) != packet[8] || !valid(w, h) || sw == 0 || sh == 0 {
             return None;
         }
+        Some(Self {
+            seq,
+            key,
+            size: (w, h),
+            source: (sw, sh),
+        })
+    }
+}
+impl Decoder {
+    // Only a valid predictive picture with a missing dependency can ask
+    // for another key frame. Malformed input takes the JPEG fallback.
+    pub(super) fn missing_reference(&self, packet: &[u8]) -> bool {
+        if packet.get(8) != Some(&0) {
+            return false;
+        }
+        if let Some(reader) = &self.0
+            && packet[4..8] == reader.seq.wrapping_add(1).to_be_bytes()
+        {
+            return false;
+        }
+        Header::parse(packet)
+            .is_some_and(|header| self.0.as_ref().is_none_or(|r| r.size == header.size))
+    }
+
+    pub(super) fn decode(&mut self, packet: &[u8]) -> Option<Decoded> {
+        let Header {
+            seq,
+            key,
+            size: (w, h),
+            source: (sw, sh),
+        } = Header::parse(packet)?;
+        let unit = &packet[HEADER..];
         if key && (seq == 1 || self.0.as_ref().is_none_or(|r| r.size != (w, h))) {
             if !available() {
                 return None;
@@ -213,7 +256,9 @@ mod tests {
         for end in 0..=frame.len() {
             assert!(d.decode(&frame[..end]).is_none());
         }
+        assert!(d.missing_reference(&frame));
         frame[8] = 1;
+        assert!(!d.missing_reference(&frame));
         assert!(d.decode(&frame).is_none());
         frame[20] = 0x65;
         frame[9] = 255;

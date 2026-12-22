@@ -47,7 +47,12 @@ pub(super) enum Signal {
         #[serde(default)]
         avc: bool,
         #[serde(default)]
+        avc_recovery: bool,
+        #[serde(default)]
         same: bool,
+    },
+    AvcRefresh {
+        sid: String,
     },
     AvcStop {
         sid: String,
@@ -225,7 +230,7 @@ where
                 _=timer.tick()=>route.tick(&mut replies)?,
                 _=heartbeat.tick()=>Some(Message::text(r#"{"type":"ping"}"#)),
                 cmd=rx.recv(), if can_send=>route.outgoing(cmd.map_err(|_|LOST)?)?,
-                event=route.next_lan()=>route.on_lan(event)?,
+                event=route.next_media()=>event?,
                 packet=reader.next()=>route.incoming(packet.ok_or(LOST)?.map_err(|_|LOST)?)?,
             }
         };
