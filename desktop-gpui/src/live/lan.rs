@@ -35,6 +35,8 @@ pub(super) enum Notice {
         addrs: Vec<String>,
     },
     Connected,
+    // Local queue progress, never sent over the wire.
+    InputQueued,
     Data(Vec<u8>),
     Stats {
         rtt_ms: u32,
@@ -303,8 +305,8 @@ async fn start(
     connect(viewer, endpoint, addr, identity, &peer).await
 }
 
-async fn write(tx: &mut SendStream, mut outbound: mpsc::Receiver<Vec<u8>>) -> Result<()> {
-    while let Some(packet) = outbound.recv().await {
+async fn write(tx: &mut SendStream, outbound: async_channel::Receiver<Vec<u8>>) -> Result<()> {
+    while let Ok(packet) = outbound.recv().await {
         if !(1..=LIMIT).contains(&packet.len()) {
             return Err(CLOSED);
         }
@@ -356,7 +358,7 @@ async fn report(conn: &Connection, local: &mpsc::Sender<Notice>) {
 async fn pump(
     mut channel: Channel,
     local: &mpsc::Sender<Notice>,
-    outbound: mpsc::Receiver<Vec<u8>>,
+    outbound: async_channel::Receiver<Vec<u8>>,
 ) -> Result<()> {
     timeout(WAIT, local.send(Notice::Connected))
         .await
@@ -377,7 +379,7 @@ pub(super) async fn run(
     viewer: bool,
     local: mpsc::Sender<Notice>,
     remote: oneshot::Receiver<(String, Vec<String>)>,
-    outbound: mpsc::Receiver<Vec<u8>>,
+    outbound: async_channel::Receiver<Vec<u8>>,
 ) -> std::result::Result<(), String> {
     let channel = tokio::select! {
         _=local.closed()=>return Ok(()),
@@ -484,8 +486,8 @@ mod tests {
         let (host, viewer) = (a.unwrap(), b.unwrap());
         let (sender, mut recv) = mpsc::channel(5);
         let (sender2, mut recv2) = mpsc::channel(5);
-        let (to_viewer, host_rx) = mpsc::channel(2);
-        let (to_host, viewer_rx) = mpsc::channel(2);
+        let (to_viewer, host_rx) = async_channel::bounded(2);
+        let (to_host, viewer_rx) = async_channel::bounded(2);
         let first = tokio::spawn(async move { pump(host, &sender, host_rx).await });
         let second = tokio::spawn(async move { pump(viewer, &sender2, viewer_rx).await });
         timeout(Duration::from_secs(5), async {

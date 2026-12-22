@@ -87,7 +87,7 @@ pub(super) enum Update {
     Catalog(crate::catalog::Event),
     Stats(String, Stats),
     Message(Signal),
-    Image(String, Arc<RenderImage>),
+    Image(String, Arc<RenderImage>, Option<(u32, u32)>),
     HostFailure(String, String),
     Failed(String),
 }
@@ -189,10 +189,11 @@ where
     heartbeat.tick().await;
     let mut route = Route::new(local, sink);
     loop {
+        let can_send = route.can_send();
         let outgoing = tokio::select! {
             _=timer.tick()=>route.tick()?,
             _=heartbeat.tick()=>Some(Message::text(r#"{"type":"ping"}"#)),
-            cmd=rx.recv()=>route.outgoing(cmd.map_err(|_|LOST)?)?,
+            cmd=rx.recv(), if can_send=>route.outgoing(cmd.map_err(|_|LOST)?)?,
             event=route.next_lan()=>route.on_lan(event)?,
             packet=ws.next()=>route.incoming(packet.ok_or(LOST)?.map_err(|_|LOST)?)?,
         };
@@ -246,7 +247,7 @@ pub(super) mod tests {
             for _ in 0..3{
                 assert!(matches!(updates.recv().await,Ok(Update::Message(_))));
             }
-            assert!(matches!(updates.recv().await,Ok(Update::Image(actual,image)) if actual==sid && image.size(0).width.0==120));
+            assert!(matches!(updates.recv().await,Ok(Update::Image(actual,image,_)) if actual==sid && image.size(0).width.0==120));
             tx.send(Outbound::Signal(json!({"type":"input","sid":sid,"event":Input::Release}))).await.unwrap();
             let message=server.next().await.unwrap().unwrap().into_text().unwrap();
             let value:serde_json::Value=serde_json::from_str(&message).unwrap();

@@ -2,7 +2,10 @@
 //! waits behind JPEG encoding. At most one unencoded frame can be pending.
 use super::*;
 #[cfg(any(windows, target_os = "macos"))]
-use std::time::Instant;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 
 #[cfg(target_os = "macos")]
 use super::macos::Host;
@@ -97,19 +100,23 @@ fn stream(
         return Ok(());
     }
     let host = Host::new(watch, initial, profile.fps)?;
+    let retry = &AtomicBool::new(false);
     std::thread::scope(|scope| {
         let (tx, frames) = async_channel::bounded(1);
         let output = out.clone();
         let input = rx.clone();
         let worker = std::thread::Builder::new()
             .name("desktop-encoder".into())
-            .spawn_scoped(scope, move || encoder::run(sid, frames, output, input))
+            .spawn_scoped(scope, move || {
+                encoder::run(sid, frames, output, input, retry)
+            })
             .map_err(|_| "无法启动桌面编码")?;
         let capture = (move || {
             let mut host = host;
             let mut next = Instant::now();
             let mut last_frame = next;
             let mut last_activity = next;
+            let mut last_quality = None;
             let mut previous: Option<Arc<image::RgbImage>> = None;
             let mut adaptive = encoder::Pressure::default();
             while !rx.is_closed() && !out.is_closed() && !tx.is_closed() {
@@ -148,24 +155,29 @@ fn stream(
                     continue;
                 }
                 let size = encoder::ceiling(effective.height, modern);
-                let Some(rgb) = host.frame(size, effective.fps)? else {
-                    continue;
-                };
-                let unchanged = previous.as_deref() == Some(&rgb);
-                if unchanged {
-                    if last_activity.elapsed() > Duration::from_millis(750) {
+                // Bypass deduplication after settings changes, queue drops,
+                // or the periodic repair interval. Keep the request pending
+                // while ScreenCaptureKit drains old-sized samples.
+                if retry.swap(false, Ordering::Acquire)
+                    || last_frame.elapsed() >= Duration::from_secs(4)
+                    || last_quality != Some(effective.quality)
+                {
+                    previous = None;
+                }
+                let Some(rgb) = host.frame(size, effective.fps, previous.as_deref())? else {
+                    if previous.is_some() && last_activity.elapsed() > Duration::from_millis(750) {
                         next = next.max(now + Duration::from_millis(75));
                     }
-                    // Recover a final dropped frame without continuously
-                    // transmitting motionless desktops.
-                    if last_frame.elapsed() < Duration::from_secs(4) {
-                        continue;
-                    }
-                } else {
-                    last_activity = now;
-                }
+                    continue;
+                };
+                last_activity = now;
+                last_quality = Some(effective.quality);
                 let frame = Arc::new(rgb);
-                if tx.force_send((frame.clone(), effective.quality)).is_err() {
+                let source = if modern { host.source_size() } else { None };
+                if tx
+                    .force_send((frame.clone(), effective.quality, source))
+                    .is_err()
+                {
                     break;
                 }
                 previous = Some(frame);

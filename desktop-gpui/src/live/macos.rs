@@ -29,7 +29,7 @@ unsafe extern "C" {
     fn lp_mac_pixels(display: u32, width: *mut u32, height: *mut u32);
     fn lp_mac_open(display: u32, width: u32, height: u32, fps: u8) -> *mut c_void;
     fn lp_mac_configure(handle: *mut c_void, width: u32, height: u32, fps: u8) -> bool;
-    fn lp_mac_read(handle: *mut c_void, bytes: *mut u8, len: usize) -> i32;
+    fn lp_mac_read(handle: *mut c_void, bytes: *mut u8, len: usize, force: bool) -> i32;
     fn lp_mac_close(handle: *mut c_void);
     fn lp_mac_can_control(handle: *mut c_void) -> bool;
     fn lp_mac_key(key: u16, down: bool, flags: u64) -> bool;
@@ -78,6 +78,7 @@ pub(super) struct Host {
     pixels: Bounds,
     fps: u8,
     resizing: Option<Instant>,
+    scratch: Option<RgbImage>,
     point: (f64, f64),
     buttons: [bool; 3],
     keys: [bool; 128],
@@ -123,6 +124,7 @@ impl Host {
             pixels,
             fps,
             resizing: None,
+            scratch: None,
             point: (0., 0.),
             buttons: [false; 3],
             keys: [false; 128],
@@ -131,10 +133,15 @@ impl Host {
         })
     }
 
+    pub(super) fn source_size(&self) -> Option<(u32, u32)> {
+        Some((self.pixels.width as u32, self.pixels.height as u32))
+    }
+
     pub(super) fn frame(
         &mut self,
         ceiling: (u32, u32),
         fps: u8,
+        previous: Option<&RgbImage>,
     ) -> Result<Option<RgbImage>, String> {
         let size = self.pixels.frame_size(ceiling).ok_or(STOPPED)?;
         if self.size != size || self.fps != fps {
@@ -143,16 +150,32 @@ impl Host {
             if !unsafe { lp_mac_configure(self.handle.as_ptr(), size.0, size.1, fps) } {
                 return Err(STOPPED.into());
             }
-            self.size = size;
+            if self.size != size {
+                self.size = size;
+                self.scratch = None;
+                self.resizing = Some(Instant::now());
+            }
             self.fps = fps;
-            self.resizing = Some(Instant::now());
         }
-        let mut frame = RgbImage::new(size.0, size.1);
-        match unsafe { lp_mac_read(self.handle.as_ptr(), frame.as_mut_ptr(), frame.len()) } {
+        let frame = self
+            .scratch
+            .get_or_insert_with(|| RgbImage::new(size.0, size.1));
+        match unsafe {
+            lp_mac_read(
+                self.handle.as_ptr(),
+                frame.as_mut_ptr(),
+                frame.len(),
+                previous.is_none(),
+            )
+        } {
             1 => {
                 self.resizing = None;
-                Ok(Some(frame))
+                if previous == Some(&*frame) {
+                    return Ok(None);
+                }
+                Ok(self.scratch.take())
             }
+            2 => Ok(None),
             0 if self
                 .resizing
                 .is_some_and(|t| t.elapsed() < Duration::from_secs(3)) =>
@@ -359,6 +382,13 @@ mod tests {
             height: 1080.,
         };
         assert_eq!(bounds.frame_size((3840, 2160)), Some((1920, 1080)));
+        assert_eq!(bounds.frame_size((1920, 1080)), Some((1920, 1080)));
+        let retina = Bounds {
+            width: 3840.,
+            height: 2160.,
+            ..bounds
+        };
+        assert_eq!(retina.frame_size((1920, 1080)), Some((1920, 1080)));
         assert_eq!(bounds.frame_size((1600, 1000)), Some((1600, 900)));
         assert_eq!(bounds.point(0, 0), (0., 0.));
         assert_eq!(bounds.point(65535, 65535), (1919., 1079.));

@@ -12,16 +12,28 @@ struct Direct {
     task: tokio::task::JoinHandle<()>,
     peer: Option<oneshot::Sender<(String, Vec<String>)>>,
     events: mpsc::Receiver<Notice>,
-    send: mpsc::Sender<Vec<u8>>,
+    send: async_channel::Sender<Vec<u8>>,
+    pending_input: Option<(Instant, Vec<u8>)>,
     active: bool,
     previous: (u64, u64),
 }
 
 impl Direct {
+    fn queue(
+        viewer: bool,
+    ) -> (
+        async_channel::Sender<Vec<u8>>,
+        async_channel::Receiver<Vec<u8>>,
+    ) {
+        // A viewer only sends ordered input. The host sends independent JPEGs
+        // and keeps at most one waiting behind the packet being written.
+        async_channel::bounded(if viewer { 64 } else { 1 })
+    }
+
     fn start(viewer: bool) -> Self {
         let (notices, events) = mpsc::channel(16);
         let (peer, params) = oneshot::channel();
-        let (send, outbound) = mpsc::channel(if viewer { 64 } else { 2 });
+        let (send, outbound) = Self::queue(viewer);
         let task = tokio::spawn(async move {
             // The notice channel closes on failure. WSS stays connected.
             let _ = lan::run(viewer, notices, params, outbound).await;
@@ -31,8 +43,24 @@ impl Direct {
             peer: Some(peer),
             events,
             send,
+            pending_input: None,
             active: false,
             previous: (0, 0),
+        }
+    }
+
+    async fn next(&mut self) -> Option<Notice> {
+        let Some((deadline, packet)) = &self.pending_input else {
+            return self.events.recv().await;
+        };
+        // Retain the pending key/button across select cancellations. Continue
+        // polling both sockets, with a fixed deadline even under heavy traffic.
+        tokio::select! {
+            notice = self.events.recv() => notice,
+            sent = tokio::time::timeout_at(*deadline, self.send.send(packet.clone())) => {
+                sent.ok()?.ok()?;
+                Some(Notice::InputQueued)
+            }
         }
     }
 }
@@ -45,6 +73,7 @@ impl Drop for Direct {
 // Keep just the newest encoded frame. Decoding must not suspend mouse input,
 // heartbeats or a revocation event on the socket's single-threaded runtime.
 struct Decoder {
+    task: tokio::task::JoinHandle<()>,
     frames: async_channel::Sender<Vec<u8>>,
     micros: Arc<AtomicU32>,
     decoded: Arc<AtomicU32>,
@@ -56,12 +85,20 @@ impl Decoder {
         let decoded = Arc::new(AtomicU32::new(0));
         let cost = micros.clone();
         let count = decoded.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             while let Ok(packet) = rx.recv().await {
-                if rx.is_closed() {
+                // Back off before decoding when the UI is behind. Preserve a
+                // lone still frame and merge newer JPEGs in the one-slot queue.
+                // The shared sink also holds control events: never evict them.
+                while sink.len() > 2 && !sink.is_closed() {
+                    tokio::time::sleep(Duration::from_millis(8)).await;
+                }
+                if rx.is_closed() || sink.is_closed() {
                     break;
                 }
+                let packet = rx.try_recv().unwrap_or(packet);
                 let start = Instant::now();
+                let source = crate::live::dimensions::read(&packet[36..]);
                 let result = tokio::task::spawn_blocking(move || decode(&packet[36..])).await;
                 if rx.is_closed() {
                     break;
@@ -76,16 +113,18 @@ impl Decoder {
                     start.elapsed().as_micros().min(u32::MAX as u128) as u32,
                     Ordering::Relaxed,
                 );
-                if sink.len() > 2 {
-                    continue;
-                }
-                if sink.send(Update::Image(sid.clone(), image)).await.is_err() {
+                if sink
+                    .send(Update::Image(sid.clone(), image, source))
+                    .await
+                    .is_err()
+                {
                     break;
                 }
                 count.fetch_add(1, Ordering::Relaxed);
             }
         });
         Self {
+            task,
             frames,
             micros,
             decoded,
@@ -95,6 +134,7 @@ impl Decoder {
 impl Drop for Decoder {
     fn drop(&mut self) {
         self.frames.close();
+        self.task.abort();
     }
 }
 
@@ -216,9 +256,15 @@ impl<'a> Route<'a> {
         }
     }
 
+    pub(super) fn can_send(&self) -> bool {
+        self.active
+            .as_ref()
+            .and_then(|a| a.direct.as_ref())
+            .is_none_or(|d| d.pending_input.is_none())
+    }
     pub(super) async fn next_lan(&mut self) -> Option<Notice> {
         match self.active.as_mut().and_then(|a| a.direct.as_mut()) {
-            Some(lan) => lan.events.recv().await,
+            Some(lan) => lan.next().await,
             None => std::future::pending().await,
         }
     }
@@ -230,6 +276,7 @@ impl<'a> Route<'a> {
             return Ok(None);
         };
         match event {
+            Some(Notice::InputQueued) => d.pending_input = None,
             Some(Notice::Candidates { cert, addrs }) => {
                 return Ok(Some(Message::text(
                     json!({"type":"lan","sid":a.sid,"cert":cert,"addrs":addrs}).to_string(),
@@ -319,11 +366,18 @@ impl<'a> Route<'a> {
                         if Some(a.sid.as_str()) != sid || a.decoder.is_none() {
                             return Ok(None);
                         }
-                        if let Some(d) = &a.direct
+                        if let Some(d) = &mut a.direct
                             && d.active
                         {
-                            if d.send.try_send(value.to_string().into_bytes()).is_err() {
-                                return a.fallback(self.sink, true);
+                            match d.send.try_send(value.to_string().into_bytes()) {
+                                Ok(()) => {}
+                                Err(async_channel::TrySendError::Full(packet)) => {
+                                    d.pending_input =
+                                        Some((Instant::now() + Duration::from_millis(250), packet));
+                                }
+                                Err(async_channel::TrySendError::Closed(_)) => {
+                                    return a.fallback(self.sink, true);
+                                }
                             }
                             return Ok(None);
                         }
@@ -353,10 +407,10 @@ impl<'a> Route<'a> {
                 if let Some(d) = &a.direct
                     && d.active
                 {
-                    match d.send.try_send(bytes) {
-                        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => return Ok(None),
-                        Err(_) => return a.fallback(self.sink, true),
+                    if d.send.force_send(bytes).is_err() {
+                        return a.fallback(self.sink, true);
                     }
+                    return Ok(None);
                 }
                 Ok(Some(Message::binary(bytes)))
             }
@@ -522,6 +576,168 @@ mod tests {
 
     fn receive(route: &mut Route<'_>, signal: serde_json::Value) -> Option<Message> {
         route.incoming(Message::text(signal.to_string())).unwrap()
+    }
+
+    fn connected(
+        route: &mut Route<'_>,
+        sid: &str,
+        viewer: bool,
+    ) -> async_channel::Receiver<Vec<u8>> {
+        // Stand in for the QUIC writer without opening any network sockets.
+        let (send, rx) = Direct::queue(viewer);
+        let (notices, events) = mpsc::channel(1);
+        let mut active = Active::new(sid, viewer, true, false, route.sink);
+        active.direct = Some(Direct {
+            task: tokio::spawn(async move { notices.closed().await }),
+            peer: None,
+            events,
+            send,
+            pending_input: None,
+            active: true,
+            previous: (0, 0),
+        });
+        active.stats.lan = true;
+        route.active = Some(active);
+        route.ready = true;
+        rx
+    }
+
+    #[tokio::test]
+    async fn busy_lan_writer_keeps_only_the_newest_profile_frame() {
+        let (events, _updates) = async_channel::bounded(8);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let packets = connected(&mut route, &sid, false);
+        for label in ["old", "older-queued", "new-profile"] {
+            let packet = format!("{sid}{label}").into_bytes();
+            assert!(route.outgoing(Outbound::Frame(packet)).unwrap().is_none());
+        }
+        assert_eq!(
+            packets.try_recv().unwrap(),
+            format!("{sid}new-profile").into_bytes()
+        );
+        assert!(packets.is_empty() && route.can_send());
+    }
+
+    #[tokio::test]
+    async fn input_pressure_preserves_fifo_and_does_not_block_revocation() {
+        let (events, _updates) = async_channel::bounded(8);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let packets = connected(&mut route, &sid, true);
+        let input = |x| json!({"type":"input","sid":sid,"event":Input::Move{x,y:20}});
+        let release = json!({"type":"input","sid":sid,"event":Input::Release});
+        let fill = |route: &mut Route<'_>| {
+            for x in 0..64 {
+                assert!(
+                    route
+                        .outgoing(Outbound::Signal(input(x)))
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert!(
+                route
+                    .outgoing(Outbound::Signal(release.clone()))
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(!route.can_send());
+        };
+        fill(&mut route);
+        assert_eq!(
+            packets.try_recv().unwrap(),
+            input(0).to_string().into_bytes()
+        );
+        let next = route.next_lan().await;
+        assert!(matches!(next, Some(Notice::InputQueued)));
+        route.on_lan(next).unwrap();
+        assert!(route.can_send());
+        for x in 1..64 {
+            assert_eq!(
+                packets.try_recv().unwrap(),
+                input(x).to_string().into_bytes()
+            );
+        }
+        assert_eq!(
+            packets.try_recv().unwrap(),
+            release.to_string().into_bytes()
+        );
+        fill(&mut route);
+        receive(
+            &mut route,
+            json!({"type":"ended","sid":sid,"reason":"closed"}),
+        );
+        assert!(route.can_send() && route.active.is_none() && packets.is_closed());
+    }
+
+    #[tokio::test]
+    async fn stalled_input_times_out_to_relay_without_replaying_old_commands() {
+        let (events, _updates) = async_channel::bounded(8);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let packets = connected(&mut route, &sid, true);
+        let input = json!({"type":"input","sid":sid,"event":Input::Release});
+        for _ in 0..=64 {
+            assert!(
+                route
+                    .outgoing(Outbound::Signal(input.clone()))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(!route.can_send());
+        let next = timeout(Duration::from_secs(2), route.next_lan())
+            .await
+            .unwrap();
+        assert!(next.is_none());
+        let relay = route.on_lan(next).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(relay.to_text().unwrap()).unwrap(),
+            json!({"type":"relay","sid":sid})
+        );
+        assert!(route.can_send() && packets.is_closed());
+    }
+
+    #[tokio::test]
+    async fn busy_ui_preserves_control_messages_and_the_last_still_frame() {
+        let (events, updates) = async_channel::bounded(3);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let decoder = Decoder::start(sid.clone(), events.clone());
+        let frame = |width| {
+            let mut packet = sid.as_bytes().to_vec();
+            image::codecs::jpeg::JpegEncoder::new(&mut packet)
+                .encode_image(&image::RgbImage::new(width, 24))
+                .unwrap();
+            packet
+        };
+        timeout(Duration::from_secs(3), async {
+            for newer in [false, true] {
+                for _ in 0..3 {
+                    assert!(events.try_send(Update::Message(Signal::Pong)).is_ok());
+                }
+                decoder.frames.force_send(frame(32)).unwrap();
+                while !decoder.frames.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                if newer {
+                    decoder.frames.force_send(frame(64)).unwrap();
+                }
+                for _ in 0..3 {
+                    assert!(matches!(
+                        updates.try_recv(),
+                        Ok(Update::Message(Signal::Pong))
+                    ));
+                }
+                let expected = if newer { 64 } else { 32 };
+                assert!(
+                    matches!(updates.recv().await, Ok(Update::Image(id, image,_))
+                    if id == sid && image.size(0).width.0 == expected)
+                );
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

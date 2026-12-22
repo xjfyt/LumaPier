@@ -1,6 +1,7 @@
 //! Sign-in owns the connection. A distinct, accepted invitation owns each
 //! session. LAN endpoints exist only during accepted same-account sessions.
 mod desktop_tools;
+mod dimensions;
 mod host;
 mod lan;
 #[cfg(target_os = "macos")]
@@ -125,6 +126,7 @@ pub(super) struct Live {
     stats: Stats,
     controls: screen::Controls,
     image: Option<Arc<RenderImage>>,
+    source_size: Option<(u32, u32)>,
     sharing: Option<host::Grant>,
 }
 
@@ -172,6 +174,7 @@ impl Live {
         self.stats = Stats::default();
         self.modern = false;
         self.profile = Profile::default();
+        self.source_size = None;
         if let Some(old) = self.image.take() {
             cx.drop_image(old, None);
         }
@@ -427,7 +430,8 @@ impl Desktop {
             Update::Message(Signal::AppResult { sid, app, ok }) if self.live.sid == sid => {
                 self.app_result(app, ok, cx);
             }
-            Update::Image(sid, image) if self.live.viewing() && self.live.sid == sid => {
+            Update::Image(sid, image, source) if self.live.viewing() && self.live.sid == sid => {
+                self.live.source_size = source;
                 if let Some(app) = self.live.pending_app.take() {
                     self.start_pending_app(app, cx);
                 }
@@ -667,7 +671,7 @@ mod tests {
             assert!(actions.is_empty());
             for _ in 0..2 {
                 let frame=Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(8,8))]));
-                v.receive_live(Update::Image(sid.clone(),frame),cx);
+                v.receive_live(Update::Image(sid.clone(),frame,None),cx);
             }
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="app" && msg["app"]==app.id));
             assert!(actions.is_empty());

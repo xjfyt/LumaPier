@@ -16,7 +16,7 @@ API_AVAILABLE(macos(12.3))
 @property(nonatomic) size_t width, height;
 @property(nonatomic) CGDirectDisplayID display;
 @property(nonatomic) CGRect bounds;
-@property(nonatomic) BOOL ended;
+@property(nonatomic) BOOL ended, dirty;
 @end
 
 @implementation LPDesktopFrames
@@ -64,8 +64,9 @@ API_AVAILABLE(macos(12.3))
             if (!src.data || !dst.data || src.rowBytes < self.width * 4 ||
                 vImageConvert_BGRA8888toRGB888(&src, &dst, kvImageNoFlags) != kvImageNoError) {
                 [self finish];
-            } else if (first) {
-                dispatch_semaphore_signal(self.first);
+            } else {
+                self.dirty = YES;
+                if (first) dispatch_semaphore_signal(self.first);
             }
         }
     }
@@ -249,7 +250,7 @@ void lp_mac_close(void *handle) {
     }
 }
 
-int lp_mac_read(void *handle, uint8_t *bytes, size_t length) {
+int lp_mac_read(void *handle, uint8_t *bytes, size_t length, bool force) {
     @autoreleasepool {
         if (@available(macOS 12.3, *)) {
             LPDesktopFrames *output = (__bridge LPDesktopFrames *)handle;
@@ -260,7 +261,12 @@ int lp_mac_read(void *handle, uint8_t *bytes, size_t length) {
                 if (output.ended) return -1;
                 if (!output.rgb) return 0;
                 if (output.rgb.length != length) return -1;
+                // Idle samples don't need another full-size RGB copy. A
+                // quality change or lost packet can still request the latest
+                // complete frame without waiting for movement on screen.
+                if (!output.dirty && !force) return 2;
                 [output.rgb getBytes:bytes length:length];
+                output.dirty = NO;
                 return 1;
             }
         }

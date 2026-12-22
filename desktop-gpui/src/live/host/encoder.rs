@@ -3,10 +3,13 @@
 use super::*;
 use image::RgbImage;
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
-use std::time::Instant;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 
 const MAX_JPEG: usize = 1024 * 1024;
-type Frame = (Arc<RgbImage>, u8);
+type Frame = (Arc<RgbImage>, u8, Option<(u32, u32)>);
 
 pub(super) fn bounded(p: Profile, modern: bool) -> Profile {
     if !modern {
@@ -65,14 +68,15 @@ impl Pressure {
             self.stalls = 0;
             self.since = Some(now);
         }
-        let (height, fps, delta) = match self.level {
-            1 => (1080, 30, 8),
-            2 => (900, 24, 15),
-            3 => (720, 15, 22),
+        // Keep the negotiated resolution for all display profiles
+        // during bursts of movement. Adjust only detail and cadence.
+        let (fps, delta) = match self.level {
+            1 => (30, 8),
+            2 => (24, 15),
+            3 => (15, 22),
             _ => return p,
         };
         Profile {
-            height: p.height.min(height),
             fps: p.fps.min(fps),
             quality: p.quality.saturating_sub(delta).max(30),
             ..p
@@ -85,24 +89,27 @@ pub(super) fn run(
     frames: async_channel::Receiver<Frame>,
     out: async_channel::Sender<Outbound>,
     input: async_channel::Receiver<Input>,
+    retry: &AtomicBool,
 ) -> Result<(), String> {
     let mut budget = Budget::default();
-    while let Ok((rgb, quality)) = frames.recv_blocking() {
+    while let Ok((rgb, quality, source)) = frames.recv_blocking() {
         if input.is_closed() || out.is_closed() || frames.is_closed() {
             break;
         }
-        let packet = budget.encode(sid, &rgb, quality)?;
+        let packet = budget.encode(sid, &rgb, quality, source)?;
         if input.is_closed() || out.is_closed() || frames.is_closed() {
             break;
         }
-        // Sending a stale image after a backlog only increases latency.
-        if out.len() < 2
-            && matches!(
-                out.try_send(Outbound::Frame(packet)),
-                Err(async_channel::TrySendError::Closed(_))
-            )
-        {
-            break;
+        // A dropped final frame after a profile switch must not leave
+        // a stationary viewer stuck on the previous dimensions.
+        if out.len() >= 2 {
+            retry.store(true, Ordering::Release);
+            continue;
+        }
+        match out.try_send(Outbound::Frame(packet)) {
+            Ok(()) => {}
+            Err(async_channel::TrySendError::Closed(_)) => break,
+            Err(async_channel::TrySendError::Full(_)) => retry.store(true, Ordering::Release),
         }
     }
     Ok(())
@@ -116,14 +123,21 @@ struct Budget {
 }
 
 impl Budget {
-    fn encode(&mut self, sid: &str, rgb: &RgbImage, quality: u8) -> Result<Vec<u8>, String> {
+    fn encode(
+        &mut self,
+        sid: &str,
+        rgb: &RgbImage,
+        quality: u8,
+        source: Option<(u32, u32)>,
+    ) -> Result<Vec<u8>, String> {
+        let encode = |packet: &mut Vec<u8>, image: &RgbImage, q| encode(packet, image, q, source);
         let shape = Some((rgb.dimensions(), quality));
         if self.previous != shape {
             self.penalty = 0;
             self.fallback = None;
             self.previous = shape;
         }
-        let q = quality.saturating_sub(self.penalty).max(25);
+        let q = quality.saturating_sub(self.penalty).max(10);
         let mut packet = Vec::with_capacity(64 * 1024);
         packet.extend_from_slice(sid.as_bytes());
         // If even the lowest JPEG quality exceeded the wire limit, avoid
@@ -145,15 +159,25 @@ impl Budget {
             // An exceptionally detailed image must not tear down the session.
             // Back off before the next encode rather than retrying the same high
             // quality every frame. This hard limit also applies in manual mode.
-            let ratio = (MAX_JPEG as f64 * 0.90) / (packet.len() as f64);
-            let reduced = ((q as f64 * ratio * ratio) as u8).max(25);
-            self.penalty = quality.saturating_sub(reduced);
-            if reduced < q {
+            // A quadratic reduction can turn a slightly oversized Q95 frame
+            // into a blurrier picture than Q72. Start with a proportional
+            // step and remember the actual quality that met the budget.
+            let reduced = ((q as usize * (MAX_JPEG * 98 / 100) / packet.len()) as u8).max(25);
+            let mut tried = q;
+            for candidate in [reduced, 25, 10] {
+                // Reserve very low JPEG quality for the rare case where
+                // even Q25 won't fit at or below QHD. On larger screens
+                // a smaller, more legible frame is preferable.
+                if candidate >= tried || (candidate < 25 && !qhd_or_less(rgb)) {
+                    continue;
+                }
                 packet.truncate(sid.len());
-                encode(&mut packet, rgb, reduced)?;
+                encode(&mut packet, rgb, candidate)?;
+                self.penalty = quality.saturating_sub(candidate);
                 if packet.len() <= MAX_JPEG + sid.len() {
                     return Ok(packet);
                 }
+                tried = candidate;
             }
         }
         for height in [1440, 1080, 720, 540] {
@@ -167,6 +191,10 @@ impl Budget {
             let fallback = scale_down(rgb, w, h);
             packet.truncate(sid.len());
             encode(&mut packet, &fallback, quality.min(42))?;
+            if height == 1080 && packet.len() > MAX_JPEG + sid.len() {
+                packet.truncate(sid.len());
+                encode(&mut packet, &fallback, 20)?;
+            }
             if packet.len() <= MAX_JPEG + sid.len() {
                 if self.fallback.map(|(h, _)| h) != Some(height) {
                     self.fallback = Some((height, Instant::now()));
@@ -176,6 +204,10 @@ impl Budget {
         }
         Err("画面超出传输上限，请降低画质".into())
     }
+}
+
+fn qhd_or_less(image: &RgbImage) -> bool {
+    image.width() <= 2560 && image.height() <= 1440
 }
 
 // The hard byte cap is a last resort. Sample pixel centers without
@@ -197,8 +229,18 @@ fn fit_fallback((width, height): (u32, u32), max_height: u16) -> (u32, u32) {
     (fit(width), fit(height))
 }
 
-fn encode(packet: &mut Vec<u8>, rgb: &RgbImage, quality: u8) -> Result<(), String> {
+fn encode(
+    packet: &mut Vec<u8>,
+    rgb: &RgbImage,
+    quality: u8,
+    source: Option<(u32, u32)>,
+) -> Result<(), String> {
     let mut encoder = Encoder::new(packet, quality);
+    if let Some(data) = source.and_then(crate::live::dimensions::marker) {
+        encoder
+            .add_app_segment(15, data)
+            .map_err(|_| "无法写入画面尺寸")?;
+    }
     encoder.set_sampling_factor(SamplingFactor::R_4_2_0);
     encoder
         .encode(
@@ -255,7 +297,9 @@ mod tests {
             assert_eq!(pressure.tick(user, true, now), user);
         }
         let lower = pressure.tick(user, true, now + Duration::from_secs(1));
-        assert!(lower.height < user.height && lower.quality < user.quality && lower.fps < user.fps);
+        assert!(
+            lower.height == user.height && lower.quality < user.quality && lower.fps < user.fps
+        );
         let manual = Profile {
             auto: false,
             ..user
@@ -271,6 +315,64 @@ mod tests {
     }
 
     #[test]
+    fn sustained_pressure_preserves_the_selected_dimensions() {
+        for (width, height) in [(1920, 1080), (2560, 1440), (3840, 2160)] {
+            let initial = Profile {
+                height,
+                quality: 72,
+                fps: 30,
+                auto: true,
+            };
+            let start = Instant::now();
+            let mut adaptive = Pressure::default();
+            let mut effective = initial;
+            for i in 0..60 {
+                effective = adaptive.tick(initial, true, start + Duration::from_millis(i * 100));
+                assert_eq!(ceiling(effective.height, true), (width, u32::from(height)));
+            }
+            assert!(effective.quality < initial.quality && effective.fps < initial.fps);
+            assert_eq!(
+                adaptive
+                    .tick(
+                        Profile {
+                            height: 720,
+                            ..initial
+                        },
+                        true,
+                        start + Duration::from_secs(6)
+                    )
+                    .height,
+                720
+            );
+        }
+    }
+    #[test]
+    fn noisy_hd_and_qhd_keep_all_pixels_within_the_wire_budget() {
+        for (width, height) in [(1920, 1080), (2560, 1440)] {
+            let sid = "00000000-0000-0000-0000-000000000001";
+            let mut image = RgbImage::new(width, height);
+            let mut state = 1u32;
+            for byte in image.as_flat_samples_mut().samples.iter_mut() {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                *byte = (state >> 24) as u8;
+            }
+            let mut budget = Budget::default();
+            let packet = budget
+                .encode(sid, &image, 95, Some((width, height)))
+                .unwrap();
+            assert!(budget.penalty > 0, "fixture must exercise the retry path");
+            assert!(packet.len() <= sid.len() + MAX_JPEG);
+            assert_eq!(&packet[..sid.len()], sid.as_bytes());
+            let decoded = image::load_from_memory(&packet[sid.len()..]).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (width, height));
+            assert_eq!(
+                crate::live::dimensions::read(&packet[sid.len()..]),
+                Some((width, height))
+            );
+        }
+    }
+
+    #[test]
     fn hard_budget_never_stretches_portrait_or_four_by_three_screens() {
         assert_eq!(fit_fallback((1440, 1920), 720), (540, 720));
         assert_eq!(fit_fallback((1600, 1200), 720), (960, 720));
@@ -283,13 +385,36 @@ mod tests {
     }
 
     #[test]
+    fn full_output_requests_a_refresh_instead_of_losing_the_final_frame() {
+        let (_input, rx) = async_channel::bounded(1);
+        let (out, packets) = async_channel::bounded(1);
+        let (tx, frames) = async_channel::bounded(1);
+        let retry = AtomicBool::new(false);
+        assert!(out.try_send(Outbound::Frame(vec![1])).is_ok());
+        tx.try_send((Arc::new(RgbImage::new(80, 60)), 74, None))
+            .unwrap();
+        std::thread::scope(|scope| {
+            let encoder = scope.spawn(|| run("unroutable", frames, out, rx, &retry));
+            let start = Instant::now();
+            while !retry.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            tx.close();
+            encoder.join().unwrap().unwrap();
+        });
+        assert!(retry.load(Ordering::Acquire));
+        assert!(matches!(packets.try_recv(), Ok(Outbound::Frame(bytes)) if bytes == [1]));
+    }
+
+    #[test]
     fn canceled_encoder_discards_even_the_last_frame() {
         let (input, rx) = async_channel::bounded(1);
         let (out, packets) = async_channel::bounded(1);
         let (tx, frames) = async_channel::bounded(1);
-        tx.try_send((Arc::new(RgbImage::new(80, 60)), 74)).unwrap();
+        tx.try_send((Arc::new(RgbImage::new(80, 60)), 74, None))
+            .unwrap();
         input.close();
-        run("unroutable", frames, out, rx).unwrap();
+        run("unroutable", frames, out, rx, &AtomicBool::new(false)).unwrap();
         assert!(packets.is_empty());
     }
 
@@ -297,7 +422,7 @@ mod tests {
     fn encoded_packet_is_compatible_and_keeps_aspect_ratio() {
         let sid = "00000000-0000-0000-0000-000000000001";
         let image = RgbImage::new(129, 87);
-        let packet = Budget::default().encode(sid, &image, 74).unwrap();
+        let packet = Budget::default().encode(sid, &image, 74, None).unwrap();
         assert_eq!(&packet[..36], sid.as_bytes());
         let decoded = image::load_from_memory(&packet[36..]).unwrap();
         assert_eq!((decoded.width(), decoded.height()), image.dimensions());

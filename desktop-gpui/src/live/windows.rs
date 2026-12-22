@@ -2,6 +2,7 @@
 //! the user's grant. Capture never switches desktops or changes privileges.
 use super::Input;
 use image::RgbImage;
+use std::time::{Duration, Instant};
 use windows::Win32::{
     Graphics::Gdi::*,
     UI::{
@@ -25,21 +26,33 @@ pub(super) struct Host {
     watch: bool,
     pressed: Vec<VIRTUAL_KEY>,
     surface: Option<Surface>,
+    primary: Option<Primary>,
 }
 
 impl Host {
     pub(super) fn new(watch: bool, _: (u32, u32), _: u8) -> Result<Self, String> {
-        dimensions()?;
         Ok(Self {
             watch,
             pressed: Vec::new(),
             surface: None,
+            primary: None,
         })
     }
 
-    pub(super) fn frame(&mut self, ceiling: (u32, u32), _: u8) -> Result<Option<RgbImage>, String> {
+    pub(super) fn source_size(&self) -> Option<(u32, u32)> {
+        self.primary
+            .as_ref()
+            .map(|p| (p.physical.0 as u32, p.physical.1 as u32))
+    }
+
+    pub(super) fn frame(
+        &mut self,
+        ceiling: (u32, u32),
+        _: u8,
+        previous: Option<&RgbImage>,
+    ) -> Result<Option<RgbImage>, String> {
         let screen = Screen::acquire()?;
-        let (w, h) = dimensions()?;
+        let (w, h) = dimensions(&mut self.primary)?;
         let (width, height) = fit(w, h, ceiling);
         if self
             .surface
@@ -49,16 +62,16 @@ impl Host {
             self.surface = Some(Surface::new(screen.dc, width, height)?);
         }
         let surface = self.surface.as_mut().ok_or(CAPTURE_ERROR)?;
-        match surface.grab(screen.dc, w, h) {
-            Ok(frame) => Ok(Some(frame)),
+        match surface.grab(screen.dc, w, h, previous) {
+            Ok(frame) => Ok(frame),
             // A driver/display reset may invalidate the memory DC independently
             // of the logical dimensions. Recreate it once before reporting loss.
             Err(_) => {
                 self.surface = None;
                 let mut replacement = Surface::new(screen.dc, width, height)?;
-                let frame = replacement.grab(screen.dc, w, h)?;
+                let frame = replacement.grab(screen.dc, w, h, previous)?;
                 self.surface = Some(replacement);
-                Ok(Some(frame))
+                Ok(frame)
             }
         }
     }
@@ -136,12 +149,49 @@ impl Drop for Host {
     }
 }
 
-fn dimensions() -> Result<(i32, i32), String> {
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    if w <= 0 || h <= 0 {
+struct Primary {
+    metrics: (i32, i32),
+    physical: (i32, i32),
+    checked: Instant,
+}
+
+// EnumDisplaySettingsW returns physical display pixels even when the GUI
+// is scaled. Avoid enumerating modes on every frame. Refresh immediately
+// on a metrics change and periodically for a same-logical-size DPI switch.
+fn dimensions(cached: &mut Option<Primary>) -> Result<(i32, i32), String> {
+    let metrics = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    if let Some(last) = cached
+        && last.metrics == metrics
+        && last.checked.elapsed() < Duration::from_secs(1)
+    {
+        return Ok(last.physical);
+    }
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    let ok = unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode).as_bool() };
+    let physical = primary_size(metrics, ok.then_some((mode.dmPelsWidth, mode.dmPelsHeight)))?;
+    *cached = Some(Primary {
+        metrics,
+        physical,
+        checked: Instant::now(),
+    });
+    Ok(physical)
+}
+
+fn primary_size(metrics: (i32, i32), mode: Option<(u32, u32)>) -> Result<(i32, i32), String> {
+    if metrics.0 <= 0 || metrics.1 <= 0 {
         return Err(CAPTURE_ERROR.into());
     }
-    Ok((w, h))
+    if let Some((width, height)) = mode
+        && let (Ok(w), Ok(h)) = (i32::try_from(width), i32::try_from(height))
+        && w > 0
+        && h > 0
+    {
+        return Ok((w, h));
+    }
+    Ok(metrics)
 }
 
 fn fit(w: i32, h: i32, ceiling: (u32, u32)) -> (i32, i32) {
@@ -200,6 +250,7 @@ struct Surface {
     memory: HDC,
     bitmap: HBITMAP,
     bits: *mut std::ffi::c_void,
+    scratch: Option<RgbImage>,
 }
 
 impl Drop for Surface {
@@ -219,6 +270,7 @@ impl Surface {
     fn new(dc: HDC, width: i32, height: i32) -> Result<Self, String> {
         let mut target = Surface {
             size: (width, height),
+            scratch: None,
             ..Default::default()
         };
         let info = BITMAPINFO {
@@ -251,7 +303,13 @@ impl Surface {
         }
         Ok(target)
     }
-    fn grab(&mut self, dc: HDC, w: i32, h: i32) -> Result<RgbImage, String> {
+    fn grab(
+        &mut self,
+        dc: HDC,
+        w: i32,
+        h: i32,
+        previous: Option<&RgbImage>,
+    ) -> Result<Option<RgbImage>, String> {
         let (width, height) = self.size;
         let memory = self.memory;
         let bits = self.bits;
@@ -292,7 +350,11 @@ impl Surface {
             if !GdiFlush().as_bool() {
                 return Err(CAPTURE_ERROR.into());
             }
-            let mut rgb = RgbImage::new(width as u32, height as u32);
+            // Reuse the staging allocation across idle polls. Only a changed
+            // image needs its own buffer for the asynchronous encoder.
+            let rgb = self
+                .scratch
+                .get_or_insert_with(|| RgbImage::new(width as u32, height as u32));
             let row = width as usize * 3;
             let stride = row.next_multiple_of(4);
             for (i, line) in rgb.chunks_exact_mut(row).enumerate() {
@@ -306,7 +368,10 @@ impl Surface {
                     *dst = [r, g, b];
                 }
             }
-            Ok(rgb)
+            if previous == Some(&*rgb) {
+                return Ok(None);
+            }
+            Ok(self.scratch.take())
         }
     }
 }
@@ -471,6 +536,21 @@ fn virtual_key(key: &str) -> Option<VIRTUAL_KEY> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaled_primary_uses_physical_mode_and_never_invents_pixels() {
+        for logical in [(1536, 864), (1280, 720), (960, 540)] {
+            let (w, h) = primary_size(logical, Some((1920, 1080))).unwrap();
+            assert_eq!(fit(w, h, (1920, 1080)), (1920, 1080));
+            assert_eq!(fit(w, h, (1600, 1000)), (1600, 900));
+        }
+        assert_eq!(primary_size((1366, 768), None).unwrap(), (1366, 768));
+        assert_eq!(
+            primary_size((1366, 768), Some((0, 0))).unwrap(),
+            (1366, 768)
+        );
+        assert!(primary_size((0, 0), Some((1920, 1080))).is_err());
+    }
 
     #[test]
     fn primary_monitor_fits_without_upscaling() {
