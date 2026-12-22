@@ -6,6 +6,7 @@
 #import <CoreServices/CoreServices.h>
 #import <Foundation/Foundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <Security/Security.h>
 
 API_AVAILABLE(macos(12.3))
 @interface LPDesktopFrames : NSObject <SCStreamOutput, SCStreamDelegate>
@@ -326,5 +327,65 @@ bool lp_mac_power_dialog(bool restart) {
         [event sendEventWithOptions:NSAppleEventSendNoReply | NSAppleEventSendCanInteract
                             timeout:5.0 error:&error];
         return event != nil && error == nil;
+    }
+}
+
+// Inspect only a local application package. Reading its Info dictionary does
+// not load code from the bundle. Reject helpers, background agents and apps
+// whose signing identity does not chain to an Apple-trusted certificate.
+bool lp_mac_app_identity(const char *path, char *output, size_t size) {
+    @autoreleasepool {
+        NSString *file = [NSString stringWithUTF8String:path];
+        if (!file || ![file.stringByResolvingSymlinksInPath isEqual:file]) return false;
+        NSURL *url = [NSURL fileURLWithPath:file isDirectory:YES];
+        NSNumber *local = nil;
+        if (![url getResourceValue:&local forKey:NSURLVolumeIsLocalKey error:nil] || !local.boolValue) return false;
+        NSBundle *app = [NSBundle bundleWithURL:url];
+        NSDictionary *info = app.infoDictionary;
+        NSString *identifier = app.bundleIdentifier;
+        NSString *program = app.executablePath;
+        if (!identifier.length || ![info[@"CFBundlePackageType"] isEqual:@"APPL"] ||
+            [info[@"LSUIElement"] boolValue] || [info[@"LSBackgroundOnly"] boolValue] ||
+            ![program hasPrefix:[file stringByAppendingString:@"/Contents/MacOS/"]] ||
+            ![program.stringByResolvingSymlinksInPath isEqual:program]) return false;
+        return [identifier getCString:output maxLength:size encoding:NSUTF8StringEncoding];
+    }
+}
+
+bool lp_mac_app_trusted(const char *path, bool launching) {
+    @autoreleasepool {
+        NSString *file = [NSString stringWithUTF8String:path];
+        if (!file) return false;
+        NSURL *url = [NSURL fileURLWithPath:file isDirectory:YES];
+        SecStaticCodeRef code = NULL;
+        SecRequirementRef requirement = NULL;
+        if (SecStaticCodeCreateWithPath((__bridge CFURLRef)url, kSecCSDefaultFlags, &code) != errSecSuccess) return false;
+        SecCSFlags flags = launching ? kSecCSDefaultFlags : kSecCSDoNotValidateResources;
+        bool trusted = SecRequirementCreateWithString(CFSTR("anchor apple generic"), kSecCSDefaultFlags, &requirement) == errSecSuccess &&
+            SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess;
+        if (requirement) CFRelease(requirement);
+        CFRelease(code);
+        return trusted;
+    }
+}
+
+bool lp_mac_app_icon(const char *path, uint8_t *rgba) {
+    @autoreleasepool {
+        NSString *file = [NSString stringWithUTF8String:path];
+        if (!file) return false;
+        NSImage *icon = [NSWorkspace.sharedWorkspace iconForFile:file];
+        NSRect rect = NSMakeRect(0, 0, 32, 32);
+        CGImageRef image = [icon CGImageForProposedRect:&rect context:nil hints:nil];
+        if (!image) return false;
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        if (!space) return false;
+        CGContextRef ctx = CGBitmapContextCreate(rgba, 32, 32, 8, 128, space,
+            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGColorSpaceRelease(space);
+        if (!ctx) return false;
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, 32, 32), image);
+        CGContextRelease(ctx);
+        return true;
     }
 }

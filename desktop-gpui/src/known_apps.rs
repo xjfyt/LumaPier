@@ -1,193 +1,254 @@
-//! Local actions for an authorized desktop. Nothing supplied by the peer
-//! becomes an executable name, path, command-line argument or URL.
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum App {
-    Calculator,
-    Notes,
-    Files,
-    Monitor,
-}
-
-impl App {
-    fn parse(id: &str) -> Option<Self> {
-        match id {
-            "calculator" => Some(Self::Calculator),
-            "notes" => Some(Self::Notes),
-            "files" => Some(Self::Files),
-            "monitor" => Some(Self::Monitor),
-            _ => None,
-        }
-    }
-
-    #[cfg(any(windows, test))]
-    fn executable(self) -> &'static str {
-        match self {
-            Self::Calculator => "calc.exe",
-            Self::Notes => "notepad.exe",
-            Self::Files => "explorer.exe",
-            Self::Monitor => "Taskmgr.exe",
-        }
-    }
-
-    #[cfg(any(target_os = "macos", test))]
-    fn bundle(self) -> &'static str {
-        match self {
-            Self::Calculator => "com.apple.calculator",
-            Self::Notes => "com.apple.TextEdit",
-            Self::Files => "com.apple.finder",
-            Self::Monitor => "com.apple.ActivityMonitor",
-        }
-    }
-}
-
-/// Call only on the sharing side of a same-account control session.
-pub(super) fn launch(app: &str) -> Result<(), String> {
-    let app = App::parse(app).ok_or("不支持此应用")?;
-    platform::launch(app)
-}
-
-/// Call on the foreground UI thread only after an explicit local approval.
-/// Success means the system accepted a dialog request, never that the
-/// computer has powered off or that the user confirmed in that dialog.
-pub(super) fn confirm_power(restart: bool) -> Result<(), String> {
-    platform::confirm_power(restart)
-}
-
+//! Local discovery only. A peer can reference a previously shared opaque
+//! identifier, never a path, a command line or application arguments.
+use crate::catalog::AppEntry;
 #[cfg(windows)]
-mod platform {
-    use super::App;
-    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, process::Command};
-    use windows::Win32::{
-        System::{
-            Com::{
-                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-                CoUninitialize,
-            },
-            SystemInformation::{GetSystemDirectoryW, GetSystemWindowsDirectoryW},
-        },
-        UI::Shell::{IShellDispatch, Shell},
-    };
+#[path = "known_apps/windows.rs"]
+mod platform;
+#[cfg(target_os = "macos")]
+#[path = "known_apps/macos.rs"]
+mod platform;
 
-    pub(super) fn launch(app: App) -> Result<(), String> {
-        const ERROR: &str = "无法打开应用，请检查本机是否已安装";
-        let mut buf = [0u16; 1024];
-        // SAFETY: both APIs get a writable slice and its exact capacity.
-        // Explorer lives under Windows itself, not the system directory.
-        let n = unsafe {
-            if app == App::Files {
-                GetSystemWindowsDirectoryW(Some(&mut buf))
-            } else {
-                GetSystemDirectoryW(Some(&mut buf))
+#[cfg(any(windows, target_os = "macos", test))]
+use std::path::Path;
+
+#[cfg(any(windows, target_os = "macos", test))]
+const LIMIT: usize = 48;
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn id(path: &Path, identity: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(b"LumaPier.application.v1\0")
+        .chain_update(path.as_os_str().as_encoded_bytes())
+        .chain_update([0])
+        .chain_update(identity.as_bytes())
+        .finalize();
+    format!("{digest:x}")[..32].to_owned()
+}
+
+fn valid_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn excluded(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    lower.is_empty()
+        || lower
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        || [
+            "installer",
+            "uninstall",
+            "setup",
+            "updater",
+            "update.exe",
+            "maintenance",
+            "repair",
+            "powershell",
+            "cmd.exe",
+            "terminal",
+            "command prompt",
+            "console",
+            "system settings",
+            "script",
+            "wsl.exe",
+            "bash",
+            "python",
+            "node.exe",
+            "pwsh",
+            "rundll",
+            "mshta",
+            "regedit",
+            "taskmgr",
+            "windows tools",
+            "control panel",
+            "system preferences",
+            "utilities",
+            "automator",
+            "shortcuts",
+            "activity monitor",
+            "disk utility",
+            "keychain",
+            "admin",
+            "service.exe",
+            "helper.exe",
+            "diagnostic",
+            "安装",
+            "更新程序",
+            "卸载",
+            "修复",
+            "命令提示符",
+            "终端",
+            "脚本",
+            "系统工具",
+            "实用工具",
+            "控制面板",
+            "系统设置",
+            "远程桌面",
+            "remote desktop",
+            "lumapier",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn name(value: &str) -> Option<String> {
+    let s = value.trim();
+    (!excluded(s) && !s.contains(['/', '\\', ':']) && s.chars().count() <= 64).then(|| s.to_owned())
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn png(pixels: &mut [u8; 4096]) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::{ImageEncoder, codecs::png::PngEncoder};
+    // Both native paths render premultiplied alpha. PNG stores straight RGBA.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3];
+        if alpha != 0 && alpha != 255 {
+            for c in &mut pixel[..3] {
+                *c = ((u16::from(*c) * 255 / u16::from(alpha)).min(255)) as u8;
             }
-        } as usize;
-        if n == 0 || n >= buf.len() {
-            return Err(ERROR.into());
         }
-        let dir = PathBuf::from(OsString::from_wide(&buf[..n]));
-        if !dir.is_absolute() {
-            return Err(ERROR.into());
-        }
-        Command::new(dir.join(app.executable()))
-            .current_dir(dir)
-            .spawn()
-            .map(|_| ())
-            .map_err(|_| ERROR.into())
     }
-
-    pub(super) fn confirm_power(_restart: bool) -> Result<(), String> {
-        const ERROR: &str = "无法打开 Windows 电源选项，请从开始菜单选择电源操作";
-        // Windows provides one chooser for both actions. Never select the
-        // operation for the user or fall back to a noninteractive shutdown.
-        // SAFETY: the apartment is entered and left on this thread. The
-        // dispatch interface is released before balancing either S_OK or S_FALSE.
-        unsafe {
-            CoInitializeEx(None, COINIT_APARTMENTTHREADED)
-                .ok()
-                .map_err(|_| ERROR)?;
-            let result = CoCreateInstance(&Shell, None, CLSCTX_INPROC_SERVER)
-                .and_then(|shell: IShellDispatch| shell.ShutdownWindows());
-            CoUninitialize();
-            result.map_err(|_| ERROR.into())
-        }
+    let mut bytes = Vec::new();
+    if PngEncoder::new(&mut bytes)
+        .write_image(pixels, 32, 32, image::ExtendedColorType::Rgba8)
+        .is_ok()
+        && bytes.len() <= 6144
+    {
+        STANDARD.encode(bytes)
+    } else {
+        String::new()
     }
 }
 
-#[cfg(target_os = "macos")]
-mod platform {
-    use super::App;
+#[cfg(any(windows, target_os = "macos"))]
+struct Candidate {
+    id: String,
+    name: String,
+    path: std::path::PathBuf,
+}
 
-    unsafe extern "C" {
-        fn lp_mac_power_dialog(restart: bool) -> bool;
-    }
-
-    pub(super) fn launch(app: App) -> Result<(), String> {
-        if std::process::Command::new("/usr/bin/open")
-            .args(["-b", app.bundle()])
-            .status()
-            .is_ok_and(|status| status.success())
-        {
-            Ok(())
-        } else {
-            Err("无法打开应用，请检查本机是否已安装".into())
-        }
-    }
-
-    pub(super) fn confirm_power(restart: bool) -> Result<(), String> {
-        // SAFETY: the native entry point accepts only a boolean and checks
-        // both the main thread and application activation before requesting UI.
-        if unsafe { lp_mac_power_dialog(restart) } {
-            Ok(())
-        } else {
-            Err("无法打开系统确认窗口，请检查 Mac 的自动化权限或使用苹果菜单".into())
-        }
-    }
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn catalog() -> Vec<AppEntry> {
+    let mut apps = platform::scan(None)
+        .into_iter()
+        .map(|item| AppEntry {
+            id: item.id,
+            name: item.name,
+            icon: platform::icon(&item.path),
+        })
+        .collect::<Vec<_>>();
+    apps.sort_by_cached_key(|app| app.name.to_lowercase());
+    apps
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-mod platform {
-    pub(super) fn launch(_: super::App) -> Result<(), String> {
+pub(crate) fn catalog() -> Vec<AppEntry> {
+    Vec::new()
+}
+
+/// Neither serializable nor printable. Only the local host sees a path.
+pub(crate) struct ResolvedApp {
+    #[cfg(any(windows, target_os = "macos"))]
+    path: std::path::PathBuf,
+}
+
+impl ResolvedApp {
+    /// Consume immediately after rechecking consent and connection state.
+    pub(crate) fn launch(self) -> Result<(), String> {
+        #[cfg(any(windows, target_os = "macos"))]
+        return platform::launch(&self.path);
+        #[cfg(not(any(windows, target_os = "macos")))]
         Err("当前系统不支持快速启动".into())
     }
-    pub(super) fn confirm_power(_: bool) -> Result<(), String> {
+}
+
+/// Call on a background worker only after the host approved this identifier.
+pub(crate) fn resolve(app: &str) -> Result<ResolvedApp, String> {
+    if !valid_id(app) {
+        return Err("无效的应用编号".into());
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(found) = platform::scan(Some(app))
+        .into_iter()
+        .find(|item| item.id == app)
+    {
+        return Ok(ResolvedApp { path: found.path });
+    }
+    Err("未找到此应用，请重新选择".into())
+}
+
+/// Success only means the system accepted the local dialog request.
+pub(super) fn confirm_power(restart: bool) -> Result<(), String> {
+    #[cfg(any(windows, target_os = "macos"))]
+    return platform::confirm_power(restart);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = restart;
         Err("当前系统不支持电源请求".into())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::App;
-
+    use super::{LIMIT, Path, excluded, id, name, png, valid_id};
     #[test]
-    fn shortcuts_use_only_fixed_system_apps() {
-        for (id, exe, bundle) in [
-            ("calculator", "calc.exe", "com.apple.calculator"),
-            ("notes", "notepad.exe", "com.apple.TextEdit"),
-            ("files", "explorer.exe", "com.apple.finder"),
-            ("monitor", "Taskmgr.exe", "com.apple.ActivityMonitor"),
+    fn identities_do_not_accept_paths_or_legacy_actions() {
+        let path = Path::new("/Applications/Example.app");
+        let key = id(path, "org.example.app");
+        assert!(valid_id(&key));
+        assert_eq!(key, id(path, "org.example.app"));
+        assert_ne!(key, id(path, "org.example.replacement"));
+        assert_ne!(
+            key,
+            id(Path::new("/Applications/Copy.app"), "org.example.app")
+        );
+        for raw in [
+            "",
+            "calculator",
+            "notes",
+            "restart",
+            "notes.txt",
+            "/bin/notes",
+            "file:///foo",
+            "BAD00000000000000000000000000000",
         ] {
-            let app = App::parse(id).unwrap();
-            assert_eq!(app.executable(), exe);
-            assert_eq!(app.bundle(), bundle);
+            assert!(!valid_id(raw));
         }
     }
-
     #[test]
-    fn paths_arguments_and_unrecognized_identifiers_are_rejected() {
-        for value in [
-            "",
-            "Files",
-            "files ",
-            "files /",
-            "notes\0",
-            "notes.txt",
-            "/bin/files",
-            "https://example.test",
-            "terminal",
-            "restart",
-            "shutdown",
+    fn unusable_names_and_helpers_are_not_offered() {
+        assert_eq!(name(" 演示文档 ").as_deref(), Some("演示文档"));
+        assert!(name(&"文".repeat(65)).is_none());
+        assert!(name("file:open").is_none());
+        for raw in [
+            "PowerShell",
+            "Example Setup",
+            "Installer",
+            "卸载",
+            "System Settings",
+            "x\u{202e}y",
+            "cmd.exe",
+            "Terminal.app",
+            "Script Editor",
+            "Example Updater",
         ] {
-            assert!(App::parse(value).is_none());
+            assert!(excluded(raw));
         }
+    }
+    #[test]
+    fn icons_are_small_standard_pngs() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let encoded = png(&mut [128; 4096]);
+        assert!(encoded.len() <= 8192);
+        let img = image::load_from_memory(&STANDARD.decode(encoded).unwrap()).unwrap();
+        assert_eq!((img.width(), img.height()), (32, 32));
+        assert_eq!(LIMIT, 48);
     }
 }

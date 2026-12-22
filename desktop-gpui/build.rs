@@ -17,6 +17,7 @@ fn main() -> Result<(), embed_resource::CompilationResult> {
             "CoreMedia",
             "CoreVideo",
             "Foundation",
+            "Security",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
