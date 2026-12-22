@@ -47,4 +47,10 @@
 | `desktop-gpui/src/live/host*`、`live/transport*` | 减少光标移动和滚动的冗余数据。覆盖确认、跳过中间帧、旧端回退、手动限速与空闲补画。 |
 | `desktop-gpui/src/live/windows*`、`live/capture.m` | 避免重复像素转换。Windows 覆盖逐行判重，macOS 仍需真机核验按需读取、分辨率变化和采集停止。 |
 
+## 五、Tailscale 与接收反馈
+
+- `live/lan*`、`account/socket.rs` 与 `live/transport*` 增加双端协商。覆盖普通局域网优先、Tailscale /32 与保留地址，确保非协商或跨账号会话保留原有路径。系统路由和真实尾网互通仍需跨机核验。
+- `live/host*` 与 `live.rs` 根据主控反馈调节自动带宽。检查丢失反馈、持续低速、恢复、手动限速、静止底图确认和画面变化后的重新发送。连续滚动对照同时覆盖快速确认和延迟四帧确认，检查后者没有额外重发。
+- `live/screen*` 展示路径、接收与解码数据。复制当前连接信息时只使用固定指标。新增硬件编码实验独立构建，不改变会话格式和客户端依赖。
+
 [复验方法与样本边界](04-current.md) · [返回文档中心](../README.md)

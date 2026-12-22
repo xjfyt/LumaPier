@@ -291,4 +291,18 @@ cargo test --locked center_gallery -- --ignored --nocapture
 
 设计参考见 [RustDesk 画质控制](../07-inspired/projects/rustdesk.md)、[TailRemote 会话码率](../07-inspired/projects/tailremote.md)与 [KuKu Remote 网络配置](../07-inspired/projects/kuku-remote.md)。本轮未对三个软件进行同机性能对比。
 
+### 10、Tailscale、反馈调度和硬件视频对照
+
+[调研记录](../07-inspired/projects/tailremote.md)给出上游源码版本和 Issue 链接。以下为 2026-12-22 Windows 上本地验证，未发布。
+
+- 客户端 `cargo test --locked -- --include-ignored` 通过 165 项，含合成网卡、候选排序、QUIC 回环、协商限制、切换路径后重置统计和码率反馈。服务端在独立 PostgreSQL 空库完成 WSS 联调，覆盖混合地址、保留网段、跨账号和旧版回退。
+- [调度模型](../../desktop-gpui/src/live/host/rate/feedback.rs)用 JPEG 质量值乘 800 字节模拟每帧大小，1080p、60 帧上限。链路设为 2 Mbps，预热 8 秒后 60 秒平均入队 2.056 Mbps。另一场景第 8 秒后将链路从 2 恢复至 24 Mbps，第 8、28、44 秒分别入队 2.048、10.496、23.040 Mbps。上探有延迟，大帧可能短时超出目标。测试没有实际编解码或网络传输。
+- [连续滚动对照](../../desktop-gpui/src/live/host/encoder/updates/motion_test.rs)用 `cargo test --release --locked rolling_desktop_payload -- --nocapture` 运行实际 JPEG 发送器。1920×1080 合成文档每帧滚动 5 像素，叠加移动色块，质量 72，共 180 帧。按 3 秒画面计算载荷，包含画面头，不含会话号、封包、采集、限速和网络传输。
+  - 下一帧前收到确认时，固定底图为 24,749,718 字节（66.00 Mbps），按滚动补丁开销更换底图后为 15,588,292 字节（41.57 Mbps），减少 37.0%。完整画面从 3 张增加到 8 张，滚动时每次要补的区域变小。离低带宽下稳定 60 帧仍有差距。
+  - 确认延迟 4 帧时，两个版本均为 30,228,041 字节（80.61 Mbps），包含 12 张完整画面。等待确认期间需要能独立解码的画面。该样本用于比较算法，不能预测跨机帧率。与下方硬件实验画面结构相近，像素格式、内容和质量标准不同，不能据此计算相同画质的压缩比。
+- [硬件回环测试](../../desktop-gpui/tools/mf-probe/README.md)通过合成 NV12 纹理、硬件 H.264 编码和本机解码测量载荷与亮度误差。编码耗时只含提交到输出。桌面客户端未链接该工具。
+- [控制中心](../../desktop-gpui/src/live/screen/panel.rs)区分接收和解码帧率。复制摘要使用固定字段，排除设备名、会话编号、账号与网络地址。本端丢包率来自本端 QUIC 发包计数，不能代表视频下行丢包率。
+
+**小规模复验**　只需两台获授权的测试电脑与隔离站点。先在同一局域网，再在不同网络且同一 Tailnet 下，最后选择无法使用以上路径的中转场景。各测一次静止阅读、打字、滚动和全屏视频。核对同一分辨率、画质和帧率上限下的实际路径、码率、接收与解码差距。对照 Tailscale 自身状态中的 direct 或 relay，区分物理直连与 DERP。确认终止连接后不再反馈，以及尾网断开时保持当前授权并回退到站点中转。真实跨机流量、Mac 采集和端到端延迟仍待复验。
+
 [beta.11](06-beta11.md) · [历史变更记录](01-changelog.md) · [beta.10](05-beta10.md) · [历史 beta.9](03-beta9.md) · [返回文档中心](../README.md)
