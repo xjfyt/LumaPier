@@ -29,7 +29,12 @@ unsafe extern "C" {
     fn lp_mac_pixels(display: u32, width: *mut u32, height: *mut u32);
     fn lp_mac_open(display: u32, width: u32, height: u32, fps: u8) -> *mut c_void;
     fn lp_mac_configure(handle: *mut c_void, width: u32, height: u32, fps: u8) -> bool;
-    fn lp_mac_read(handle: *mut c_void, bytes: *mut u8, len: usize, force: bool) -> i32;
+    fn lp_mac_read(
+        handle: *mut c_void,
+        context: *mut c_void,
+        acquire: unsafe extern "C" fn(*mut c_void, usize) -> *mut u8,
+        force: bool,
+    ) -> i32;
     fn lp_mac_close(handle: *mut c_void);
     fn lp_mac_can_control(handle: *mut c_void) -> bool;
     fn lp_mac_key(key: u16, down: bool, flags: u64) -> bool;
@@ -70,6 +75,43 @@ impl Bounds {
     }
 }
 
+// ScreenCaptureKit can have no new sample for many ticks. Reserve output
+// only after a complete sample has been locked and its dimensions checked.
+#[derive(Default)]
+struct CaptureBuffer {
+    bytes: Vec<u8>,
+    expected: usize,
+}
+
+impl CaptureBuffer {
+    unsafe extern "C" fn acquire(context: *mut c_void, len: usize) -> *mut u8 {
+        // SAFETY: lp_mac_read borrows the buffer synchronously and invokes
+        // this callback once at most, outside the stream's sample lock.
+        let output = unsafe { &mut *context.cast::<Self>() };
+        if len != output.expected || len == 0 || output.bytes.try_reserve_exact(len).is_err() {
+            return std::ptr::null_mut();
+        }
+        output.bytes.as_mut_ptr()
+    }
+
+    // SAFETY: on success the native read initialized exactly expected bytes.
+    unsafe fn complete(
+        &mut self,
+        size: (u32, u32),
+        previous: Option<&RgbImage>,
+    ) -> Result<Option<RgbImage>, String> {
+        // No partial or failed conversion reaches this point.
+        unsafe { self.bytes.set_len(self.expected) };
+        if previous.is_some_and(|p| p.dimensions() == size && p.as_raw() == &self.bytes) {
+            self.bytes.clear();
+            return Ok(None);
+        }
+        RgbImage::from_raw(size.0, size.1, std::mem::take(&mut self.bytes))
+            .map(Some)
+            .ok_or_else(|| STOPPED.into())
+    }
+}
+
 pub(super) struct Host {
     handle: NonNull<c_void>,
     watch: bool,
@@ -78,7 +120,7 @@ pub(super) struct Host {
     pixels: Bounds,
     fps: u8,
     resizing: Option<Instant>,
-    scratch: Option<RgbImage>,
+    scratch: CaptureBuffer,
     point: (f64, f64),
     buttons: [bool; 3],
     keys: [bool; 128],
@@ -124,7 +166,7 @@ impl Host {
             pixels,
             fps,
             resizing: None,
-            scratch: None,
+            scratch: CaptureBuffer::default(),
             point: (0., 0.),
             buttons: [false; 3],
             keys: [false; 128],
@@ -152,28 +194,25 @@ impl Host {
             }
             if self.size != size {
                 self.size = size;
-                self.scratch = None;
+                self.scratch = CaptureBuffer::default();
                 self.resizing = Some(Instant::now());
             }
             self.fps = fps;
         }
-        let frame = self
-            .scratch
-            .get_or_insert_with(|| RgbImage::new(size.0, size.1));
+        self.scratch.expected = size.0 as usize * size.1 as usize * 3;
+        // SAFETY: the native function never retains the context or its
+        // output pointer. Only status 1 indicates a complete RGB conversion.
         match unsafe {
             lp_mac_read(
                 self.handle.as_ptr(),
-                frame.as_mut_ptr(),
-                frame.len(),
+                std::ptr::from_mut(&mut self.scratch).cast(),
+                CaptureBuffer::acquire,
                 previous.is_none(),
             )
         } {
             1 => {
                 self.resizing = None;
-                if previous == Some(&*frame) {
-                    return Ok(None);
-                }
-                Ok(self.scratch.take())
+                unsafe { self.scratch.complete(size, previous) }
             }
             2 => Ok(None),
             0 if self
@@ -372,6 +411,41 @@ fn key_code(key: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_is_lazy_checked_and_reusable_after_repeated_samples() {
+        let mut output = CaptureBuffer {
+            expected: 12,
+            ..Default::default()
+        };
+        let acquire = |output: &mut CaptureBuffer, length| unsafe {
+            CaptureBuffer::acquire(std::ptr::from_mut(output).cast(), length)
+        };
+        assert!(acquire(&mut output, 15).is_null());
+        assert_eq!(output.bytes.capacity(), 0);
+
+        let previous = RgbImage::new(2, 2);
+        let first = acquire(&mut output, 12);
+        assert!(!first.is_null());
+        // Simulate a failed conversion. No partial data is visible to Rust.
+        unsafe { first.write_bytes(12, 5) };
+        assert!(output.bytes.is_empty());
+        let duplicate = acquire(&mut output, 12);
+        assert_eq!(duplicate, first);
+        unsafe { duplicate.write_bytes(0, 12) };
+        let frame = unsafe { output.complete((2, 2), Some(&previous)) }.unwrap();
+        assert!(frame.is_none());
+
+        let changed = acquire(&mut output, 12);
+        assert_eq!(changed, first);
+        unsafe { changed.write_bytes(47, 12) };
+        let frame = unsafe { output.complete((2, 2), Some(&previous)) }
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.as_ptr(), changed.cast_const());
+        assert_eq!(frame.as_raw(), &[47; 12]);
+        assert_eq!(output.bytes.capacity(), 0);
+    }
 
     #[test]
     fn retina_coordinates_use_logical_points_and_fit_stream() {

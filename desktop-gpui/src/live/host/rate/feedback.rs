@@ -25,8 +25,20 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
-    pub(super) fn start(&mut self, now: Instant) {
-        self.start = Some(now);
+    pub(super) fn resume(&mut self, now: Instant) {
+        if self
+            .start
+            .is_none_or(|at| now.saturating_duration_since(at) >= EXPIRE)
+        {
+            *self = Self {
+                start: Some(now),
+                ..Default::default()
+            };
+        } else {
+            self.sent = Window::default();
+            self.slow = 0;
+            self.healthy = 0;
+        }
     }
 
     pub(super) fn budget(&mut self, p: Profile, now: Instant) -> f64 {
@@ -250,6 +262,31 @@ mod tests {
                 assert!(rate.delivery.target.is_none());
             }
         }
+    }
+
+    #[test]
+    fn short_reading_pauses_keep_only_a_recent_estimate() {
+        let p = Profile::default();
+        let mut r = Rate::default();
+        let start = Instant::now();
+        r.plan(p, start, false);
+        r.delivery.target = Some(250_000.);
+        for i in 0..3 {
+            let now = start + Duration::from_secs(i);
+            r.sent(1000, now);
+            r.plan(p, now + Duration::from_secs(1), false);
+            if i < 2 {
+                assert_eq!(r.delivery.target, Some(250_000.));
+            }
+        }
+        assert_eq!(r.delivery.target, None);
+        r.delivery.target = Some(300_000.);
+        r.plan(
+            Profile { fps: 60, ..p },
+            start + Duration::from_secs(4),
+            false,
+        );
+        assert_eq!(r.delivery.target, None);
     }
 
     #[test]

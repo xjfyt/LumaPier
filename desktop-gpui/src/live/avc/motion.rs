@@ -107,6 +107,16 @@ fn target((w, h): (u32, u32), profile: Profile, budget: u32) -> u32 {
         .min(budget * 9 / 10)
 }
 
+// Reserve time for the first encode and cap the wait even on a very
+// slow link. A fixed cutoff can miss a cold GPU by a few milliseconds,
+// forcing a full JPEG followed immediately by an expensive IDR.
+fn startup_window(bytes: usize, budget: u32) -> Option<Duration> {
+    let ms = (bytes as u64)
+        .saturating_mul(8000)
+        .checked_div(u64::from(budget))?;
+    (ms >= 1000).then(|| Duration::from_millis((ms - 150).min(1100)))
+}
+
 fn coalesce_window(bytes: usize, budget: u32, debt: Duration) -> Duration {
     if budget == 0 || budget > 12_000_000 || bytes as u64 * 40 < u64::from(budget) {
         return Duration::ZERO;
@@ -125,6 +135,43 @@ impl Motion {
             self.retry_after = Some(now + Duration::from_secs(2));
         }
     }
+    // If one complete JPEG alone costs at least a second of link time,
+    // start with a self-contained video picture. Do not send both keys.
+    // Use the cached JPEG if the native worker fails or starts too slowly.
+    pub(in crate::live) fn start_large(
+        &mut self,
+        sid: &str,
+        size: (u32, u32),
+        p: Profile,
+        budget: u32,
+        bytes: usize,
+        now: Instant,
+    ) -> bool {
+        if self.worker.is_some()
+            || self.unavailable
+            || self.retry_after.is_some()
+            || self.last.is_some()
+            || !valid(size.0, size.1)
+        {
+            return false;
+        }
+        let Some(window) = startup_window(bytes, budget) else {
+            return false;
+        };
+        self.streak = 2;
+        self.last = Some(now);
+        self.prepare(sid, size, p, budget, now);
+        let Some(worker) = self.worker.as_ref() else {
+            return false;
+        };
+        let ok = worker
+            .startup
+            .recv_timeout(window.saturating_sub(now.elapsed()))
+            .is_ok();
+        self.last = Some(Instant::now());
+        ok
+    }
+
     pub(in crate::live) fn request_idr(&mut self) {
         self.refresh = true;
     }
@@ -259,7 +306,9 @@ impl Motion {
         let timeout = if refresh {
             Duration::from_millis(900)
         } else {
-            Duration::from_millis(180)
+            Duration::from_millis(1250)
+                .saturating_sub(now.saturating_duration_since(worker.since))
+                .clamp(Duration::from_millis(180), Duration::from_millis(900))
         };
         // A failed or timed-out native encoder never blocks account or input
         // traffic and never resumes a prediction chain after losing a frame.
@@ -270,6 +319,9 @@ impl Motion {
             .and_then(|_| worker.rx.recv_timeout(timeout).ok());
         if result.is_none() {
             self.failed(now);
+        } else if now.saturating_duration_since(worker.since) >= Duration::from_secs(10) {
+            // One short device reset must not disable recovery forever.
+            self.retry_after = None;
         }
         result
     }
@@ -278,6 +330,24 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_wait_scales_only_for_large_first_pictures() {
+        assert_eq!(startup_window(623_214, 0), None);
+        assert_eq!(startup_window(623_214, 32_000_000), None);
+        assert_eq!(startup_window(499_999, 4_000_000), None);
+        assert_eq!(
+            startup_window(500_000, 4_000_000),
+            Some(Duration::from_millis(850))
+        );
+        assert_eq!(
+            startup_window(623_214, 4_000_000),
+            Some(Duration::from_millis(1096))
+        );
+        assert_eq!(
+            startup_window(623_214, 2_000_000),
+            Some(Duration::from_millis(1100))
+        );
+    }
     #[test]
     fn cold_start_never_holds_a_free_link_or_a_small_patch() {
         let debt = Duration::from_millis(320);

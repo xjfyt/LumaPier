@@ -252,7 +252,9 @@ void lp_mac_close(void *handle) {
     }
 }
 
-int lp_mac_read(void *handle, uint8_t *bytes, size_t length, bool force) {
+typedef uint8_t *(*LPGetOutput)(void *context, size_t length);
+
+int lp_mac_read(void *handle, void *context, LPGetOutput acquire, bool force) {
     @autoreleasepool {
         if (@available(macOS 12.3, *)) {
             LPDesktopFrames *output = (__bridge LPDesktopFrames *)handle;
@@ -263,25 +265,28 @@ int lp_mac_read(void *handle, uint8_t *bytes, size_t length, bool force) {
             @synchronized (output) {
                 if (output.ended) return -1;
                 if (!output.latest) return 0;
-                if (!bytes || length != output.width * output.height * 3) return -1;
                 if (!output.dirty && !force) return 2;
                 pixels = CVPixelBufferRetain(output.latest);
                 output.dirty = NO;
             }
-            // Avoid blocking sample delivery while Accelerate writes directly
-            // to the Rust-owned RGB allocation. Never retain the Rust pointer.
+            // The caller exposes the buffer only on success. Write every byte
+            // of the packed RGB rows, without an intermediate cleared image.
             int result = -1;
             if (CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
                 size_t width = CVPixelBufferGetWidth(pixels);
                 size_t height = CVPixelBufferGetHeight(pixels);
                 vImage_Buffer src = { CVPixelBufferGetBaseAddress(pixels), height, width,
                                       CVPixelBufferGetBytesPerRow(pixels) };
-                vImage_Buffer dst = { bytes, height, width, width * 3 };
-                if (src.data && src.rowBytes >= width * 4 && length == width * height * 3 &&
-                    vImageConvert_BGRA8888toRGB888(&src, &dst, kvImageNoFlags) == kvImageNoError) {
-                    result = 1;
+                if (context && acquire && src.data && src.rowBytes >= width * 4) {
+                    uint8_t *bytes = acquire(context, width * height * 3);
+                    vImage_Buffer dst = { bytes, height, width, width * 3 };
+                    if (bytes && vImageConvert_BGRA8888toRGB888(&src, &dst,
+                            kvImageNoFlags) == kvImageNoError) {
+                        result = 1;
+                    }
                 }
-                CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+                if (CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) !=
+                    kCVReturnSuccess) result = -1;
             }
             CVPixelBufferRelease(pixels);
             @synchronized (output) {

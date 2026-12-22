@@ -162,10 +162,11 @@ Windows 和 macOS 默认通过[系统凭据库](../../desktop-gpui/src/account/r
 **独立视频协商**　双方 v2 客户端都声明 `X-LumaPier-AVC: 1`，且服务端返回 `started.avc=true` 时才允许 H.264。与上表的区域能力独立，不改变观看和控制授权。同账号局域网、Tailscale 及站点中转可复用同一格式。跨账号仍由站点中转。
 
 - [视频封装](../../desktop-gpui/src/live/avc.rs)在 36 字节会话编号后依次写入 `LPH1`、非零序号（大端 `u32`）、帧类型（`u8`，1 为 IDR、0 为预测帧）、传输宽高和原屏宽高（四个大端 `u16`）、一帧 Annex B。除会话编号外共用 1 MiB 上限。桌面编解码仅接受 64×64 到 3840×2160 的偶数宽高。解码端核对实际布局与传输尺寸。
-- [连续变化判定](../../desktop-gpui/src/live/avc/motion.rs)连续两次观察到滚动补丁或至少 12 KiB 的 JPEG 消息后，在 12 Mbps 及以下预算中立即准备硬编，更高预算在下一张符合条件的画面准备。硬编尚未就绪、上一张仍占用发送预算、下一张 JPEG 预计传输至少 200 毫秒时，合并后续原始画面。每次初始化最多一次，最长一秒，硬编就绪就提前结束。编码目标受用户画质和可用预算限制，避免轻微预算波动导致频繁重建。帧间预测与 JPEG 底图独立，确认静止后回到 JPEG。
+- [连续变化判定](../../desktop-gpui/src/live/avc/motion.rs)有首帧例外。已协商视频且第一张 JPEG 预计至少要传一秒时，先在编码线程等待硬编初始化，按估计传输时间预留 150 毫秒给编码，初始化等待限制在 850 到 1100 毫秒之间，扣除生成 JPEG 的耗时。若就绪则尝试编码独立视频帧，超时或失败改发缓存的 JPEG。一般路径在连续两次观察到滚动补丁或至少 12 KiB 的 JPEG 消息后，在 12 Mbps 及以下预算中立即准备硬编，更高预算在下一张符合条件的画面准备。硬编尚未就绪、上一张仍占用发送预算、下一张 JPEG 预计传输至少 200 毫秒时，合并后续原始画面。每次初始化最多一次，最长一秒，硬编就绪就提前结束。编码目标受用户画质和可用预算限制，避免轻微预算波动导致频繁重建。帧间预测与 JPEG 底图独立，确认静止后回到 JPEG。
+- [发送预算](../../desktop-gpui/src/live/host/rate.rs)对视频按实际包长记账。手动限速最多预支 360 毫秒，允许分多帧偿还。自动模式的短暂停顿保留路径估计，超过三秒无反馈则清除。积压时先降低质量与帧率，保留协商尺寸。
 - [接收队列](../../desktop-gpui/src/live/transport/route.rs)最多缓存四张已协商视频画面。允许合并编码前的原始画面或丢弃解码后的过渡画面，预测帧须按序解码。双方额外声明 `X-LumaPier-AVC-Recovery: 1` 且收到 `started.avc_recovery=true` 后，主控发现预测帧缺失或队列溢出时，通过 WSS 发出 `{"type":"avc_refresh","sid":"…"}`。被控端的直连发送队列溢出也可在本地触发恢复。每秒最多请求一次，等待期间忽略后续预测帧，直到独立关键帧解码成功。JPEG 底图确认和输入不受影响。
 - 未协商恢复时沿用缺帧停用策略。恢复超时（两秒后检查）、短期反复失败或解码出错时，主控通过 WSS 发送一次 `{"type":"avc_stop","sid":"…"}`。被控端停止本会话的视频编码并请求补画。服务端忽略停用后迟到的视频，保留 JPEG 和控制消息。
-- Windows 通过 [Media Foundation 硬件编码](../../desktop-gpui/src/live/avc/encode.cpp)与[系统解码](../../desktop-gpui/src/live/avc/decode.cpp)处理 NV12。macOS 的 [VideoToolbox 实现](../../desktop-gpui/src/live/avc/video.m)受 `macos-avc` 编译开关控制。已知验证范围见[开发记录](../08-progress/04-current.md)。
+- Windows 通过 [Media Foundation 硬件编码](../../desktop-gpui/src/live/avc/encode.cpp)与[系统解码](../../desktop-gpui/src/live/avc/decode.cpp)处理 NV12。接收时优先使用 D3D11 纹理，通过暂存纹理回读，不支持或首帧失败时重试系统内存路径。Windows 编码器尝试将周期关键帧间距设置为目标帧率乘 30，驱动可忽略。主动缺帧恢复不受此限制。macOS 的 [VideoToolbox 实现](../../desktop-gpui/src/live/avc/video.m)受 `macos-avc` 编译开关控制。已知验证范围见[开发记录](../08-progress/04-current.md)。
 
 [接收线程](../../desktop-gpui/src/live/transport/route.rs)保留最新一张已解码的画面，窗口优先处理独立的授权与输入队列。确认底图以成功解码并持有参考图为准，确认无需等待窗口绘制。会话关闭时丢弃待显示画面。解码帧率不等同于屏幕呈现帧率。中转测量保留最近四次探测，旧延迟样本过期后清空。
 

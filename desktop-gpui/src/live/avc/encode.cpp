@@ -215,6 +215,18 @@ struct Encoder {
                     auto backend = std::make_unique<Backend>();
                     backend->open(adapter.Get(), encoders.items[i]);
                     auto mft = backend->mft.Get();
+                    // This transport is ordered. Recovery explicitly requests
+                    // an IDR after a missing reference. Avoid a large periodic
+                    // burst every 128 pictures on drivers with a short default.
+                    // A finite GOP still bounds the lifetime of a reference.
+                    ComPtr<ICodecAPI> api;
+                    if (SUCCEEDED(backend->mft.As(&api))) {
+                        VARIANT gop{};
+                        gop.vt = VT_UI4;
+                        gop.ulVal = fps * 30;
+                        // Optional. Some MFTs only expose the driver default.
+                        api->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
+                    }
                     auto coded = format(MFVideoFormat_H264);
                     check(coded->SetUINT32(MF_MT_AVG_BITRATE, bps));
                     check(mft->SetOutputType(0, coded.Get(), 0));

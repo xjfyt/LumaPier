@@ -50,7 +50,9 @@ pub(super) fn ceiling(height: u16, modern: bool) -> (u32, u32) {
 #[derive(Default)]
 pub(super) struct Pressure {
     level: u8,
-    stalls: u8,
+    stalls: u16,
+    samples: u16,
+    healthy: Duration,
     since: Option<Instant>,
 }
 
@@ -60,24 +62,34 @@ impl Pressure {
             return p;
         }
         let age = now.saturating_duration_since(*self.since.get_or_insert(now));
-        if blocked {
-            self.stalls = self.stalls.saturating_add(1);
-        }
-        if self.stalls >= 4 && age >= Duration::from_millis(800) {
-            self.level = (self.level + 1).min(3);
-            self.stalls = 0;
-            self.since = Some(now);
-        } else if age >= Duration::from_secs(5) {
-            if self.stalls == 0 {
-                self.level = self.level.saturating_sub(1);
+        self.samples = self.samples.saturating_add(1);
+        self.stalls = self.stalls.saturating_add(u16::from(blocked));
+        // A 60 Hz session naturally has twice as many chances to catch
+        // the writer busy as a 30 Hz session. Evaluate a recent fraction,
+        // not a running count of unrelated stalls over five seconds.
+        if age >= Duration::from_millis(800) {
+            let busy = u32::from(self.stalls);
+            let count = u32::from(self.samples);
+            if busy >= 4 && busy * 5 >= count {
+                self.level = (self.level + 1).min(3);
+                self.healthy = Duration::ZERO;
+            } else if busy * 20 <= count {
+                self.healthy = self.healthy.saturating_add(age);
+                if self.healthy >= Duration::from_millis(2400) {
+                    self.level = self.level.saturating_sub(1);
+                    self.healthy = Duration::ZERO;
+                }
+            } else {
+                self.healthy = Duration::ZERO;
             }
+            self.samples = 0;
             self.stalls = 0;
             self.since = Some(now);
         }
         // Keep the negotiated resolution for all display profiles
         // during bursts of movement. Adjust only detail and cadence.
         let (fps, delta) = match self.level {
-            1 => (30, 8),
+            1 => ((p.fps.saturating_mul(3) / 4).max(30), 8),
             2 => (24, 15),
             3 => (15, 22),
             _ => return p,
@@ -150,16 +162,32 @@ pub(super) fn run(
                     continue;
                 }
                 let size = rgb.dimensions();
-                let jpeg = updates.next(sid, rgb, quality, source, flow, now)?;
-                if enabled && !still && source.is_some() {
-                    video.observe(&jpeg[sid.len()..], now);
-                    video.prepare(sid, size, profile, budget, now);
-                    if !recover && video.defer_large(jpeg.len(), budget, debt, now) {
-                        retry.store(true, Ordering::Release);
-                        continue;
+                let jpeg = updates.next(sid, rgb.clone(), quality, source, flow, now)?;
+                let first_video = if enabled
+                    && !still
+                    && !recover
+                    && source.is_some()
+                    && video.start_large(sid, size, profile, budget, jpeg.len(), now)
+                    && flow.avc.load(Ordering::Acquire)
+                {
+                    video.next(sid, &rgb, source, profile, budget, Instant::now())
+                } else {
+                    None
+                };
+                if let Some(first) = first_video {
+                    flow.motion.store(true, Ordering::Release);
+                    first
+                } else {
+                    if enabled && !still && source.is_some() {
+                        video.observe(&jpeg[sid.len()..], now);
+                        video.prepare(sid, size, profile, budget, now);
+                        if !recover && video.defer_large(jpeg.len(), budget, debt, now) {
+                            retry.store(true, Ordering::Release);
+                            continue;
+                        }
                     }
+                    jpeg
                 }
-                jpeg
             }
         };
         #[cfg(not(any(windows, all(target_os = "macos", feature = "macos-avc"))))]
@@ -179,7 +207,9 @@ pub(super) fn run(
                 let mut rate = flow.rate.lock().unwrap_or_else(|e| e.into_inner());
                 if predictive {
                     // The previous access unit travels while this one encodes.
-                    rate.video_sent(bytes, now);
+                    // Cold device setup is not transmission credit.
+                    let sent = Instant::now();
+                    rate.video_sent(bytes, now.max(sent - Duration::from_millis(35)));
                 } else {
                     rate.sent(bytes, Instant::now());
                 }
@@ -410,6 +440,31 @@ mod tests {
             pressure.tick(user, false, now + Duration::from_secs(7)),
             user
         );
+    }
+
+    #[test]
+    fn isolated_busy_ticks_do_not_halve_sixty_fps_or_prevent_recovery() {
+        let p = Profile {
+            fps: 60,
+            ..Default::default()
+        };
+        let mut a = Pressure::default();
+        let start = Instant::now();
+        for i in 0..300 {
+            assert_eq!(
+                a.tick(p, i % 12 == 0, start + Duration::from_millis(17 * i)),
+                p
+            );
+        }
+        let mut last = p;
+        for i in 300..360 {
+            last = a.tick(p, true, start + Duration::from_millis(17 * i));
+        }
+        assert!(last.fps < p.fps);
+        for i in 360..800 {
+            last = a.tick(p, i % 40 == 0, start + Duration::from_millis(17 * i));
+        }
+        assert_eq!(last, p);
     }
 
     #[test]

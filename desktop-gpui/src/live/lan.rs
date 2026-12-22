@@ -362,7 +362,7 @@ pub(super) async fn run(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -569,6 +569,86 @@ mod tests {
                 _ => panic!("unexpected event"),
             }
         }
+    }
+
+    // Exercise both production QUIC pumps, without OS capture or input.
+    // A sentinel drains all prior frames before shutting down the connection.
+    #[cfg(all(
+        not(debug_assertions),
+        any(windows, all(target_os = "macos", feature = "macos-avc"))
+    ))]
+    pub(in crate::live) fn video_loopback(
+        frames: async_channel::Receiver<crate::live::transport::Outbound>,
+        decoded: async_channel::Sender<crate::live::transport::Outbound>,
+    ) {
+        use crate::live::transport::Outbound;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (a, b) = peers(false).await;
+                let (host, viewer) = (a.unwrap(), b.unwrap());
+                let stats = host.conn.clone();
+                let (h, mut at_host) = mpsc::channel(8);
+                let (v, mut at_viewer) = mpsc::channel(8);
+                let (forward, frx) = async_channel::bounded(2);
+                let (back, brx) = async_channel::bounded(2);
+                let mut latencies = Vec::new();
+                let start = Instant::now();
+                let feed = async {
+                    while let Ok(Outbound::Frame(frame)) = frames.recv().await {
+                        forward.send(frame).await.unwrap();
+                    }
+                    forward.send(vec![0]).await.unwrap();
+                    std::future::pending::<()>().await;
+                };
+                let reverse = async {
+                    let mut tick = tokio::time::interval(Duration::from_millis(20));
+                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        tick.tick().await;
+                        let sent = Instant::now();
+                        back.send(vec![1; 32]).await.unwrap();
+                        while let Some(message) = at_host.recv().await {
+                            if let Notice::Data(bytes) = message {
+                                assert_eq!(bytes, [1; 32]);
+                                latencies.push(sent.elapsed().as_micros());
+                                break;
+                            }
+                        }
+                    }
+                };
+                let collect = async {
+                    while let Some(message) = at_viewer.recv().await {
+                        if let Notice::Data(bytes) = message {
+                            if bytes == [0] {
+                                return;
+                            }
+                            decoded.send(Outbound::Frame(bytes)).await.unwrap();
+                        }
+                    }
+                    panic!("QUIC loopback ended early");
+                };
+                tokio::select! {
+                    r=pump(host,&h,frx)=>panic!("host ended early {r:?}"),
+                    r=pump(viewer,&v,brx)=>panic!("viewer ended early {r:?}"),
+                    _=feed=>unreachable!(),
+                    _=reverse=>unreachable!(),
+                    _=collect=>{},
+                    _=tokio::time::sleep(Duration::from_secs(90))=>panic!("loopback timeout"),
+                }
+                latencies.sort_unstable();
+                let n = latencies.len();
+                assert!(n > 10);
+                println!(
+                    "QUIC host UDP {:.3} Mbps, reverse samples={n} p95={}us p99={}us max={}us",
+                    stats.stats().udp_tx.bytes as f64 * 8e-6 / start.elapsed().as_secs_f64(),
+                    latencies[(n * 95).div_ceil(100) - 1],
+                    latencies[(n * 99).div_ceil(100) - 1],
+                    latencies[n - 1]
+                );
+            });
     }
 
     #[tokio::test]

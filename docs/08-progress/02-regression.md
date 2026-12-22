@@ -70,4 +70,10 @@
 - `live/transport*` 覆盖接收窗口忙时底图仍可确认、最终画面保留、断开清空、控制事件先处理、迟到和过期的延迟探测。真机分别记录画面完成解码与呈现时刻。
 - 站点中转另需验证下行持续背压时仍能处理上行操作、结束会话和授权失效。跨网切换、实际 Wi-Fi 和 Tailscale 实网尚待验收。
 
+## 九、视频和画面稳定性
+
+- Windows 运行 `cargo test --release --locked rolling_desktop_paced -- --ignored --nocapture`。设置环境变量 `LUMAPIER_FRAME_TRACE=1` 可得到逐帧微秒计时、载荷和帧类型。再设置 `LUMAPIER_FRAME_SOAK=1` 可将测试切换为两组 68 秒长测，设置 `LUMAPIER_FRAME_QUIC=1` 则使用本机双向 QUIC 通道测试两档 60 帧配置，可和长测组合。测试结束后移除变量。对比首帧、全程和去掉前四秒的帧率、码率、P99、最大间隔及超过 100 毫秒的次数。
+- `rolling_desktop_hybrid_roundtrip` 比较固定序列画质，`lost_picture_recovers` 验证缺帧后的主动恢复。测试需使用支持 Media Foundation 硬编的 Windows 机器。额外检查无硬解时的回退、竖屏缩放、光标变化、停止滚动补清晰图和物理屏幕变更。
+- 测量两端实际版本、协商编码和传输路径。用同一份桌面内容对比静置、滚动、拖窗、短暂停顿，分别记录线路吞吐、按键到可见反馈的延迟以及断开耗时。macOS 默认与 `macos-avc` 构建分开验证，不能用本地编解码数据替代这些结果。
+
 [复验方法与样本边界](04-current.md) · [返回文档中心](../README.md)

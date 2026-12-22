@@ -1,6 +1,8 @@
 // One synchronous system decoder per viewing session, confined to its
 // decode thread. The sender supplies complete, ordered Annex B access units.
 #include <windows.h>
+#include <d3d10_1.h>
+#include <d3d11.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mferror.h>
@@ -22,6 +24,10 @@ struct Decoder {
     UINT32 stride = 0, rows = 0;
     LONGLONG timestamp = 0;
     bool com = false, mf = false;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<IMFDXGIDeviceManager> manager;
+    ComPtr<ID3D11Texture2D> staging;
     ComPtr<IMFTransform> mft;
     ComPtr<IMFSample> sample;
     ComPtr<IMFMediaBuffer> pixels;
@@ -29,6 +35,12 @@ struct Decoder {
     Decoder(UINT32 w, UINT32 h) : width(w), height(h) {}
 
     ~Decoder() {
+        close_transform();
+        if (mf) MFShutdown();
+        if (com) CoUninitialize();
+    }
+
+    void close_transform() {
         if (mft) {
             mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
@@ -36,16 +48,46 @@ struct Decoder {
         sample.Reset();
         pixels.Reset();
         mft.Reset();
-        if (mf) MFShutdown();
-        if (com) CoUninitialize();
+        staging.Reset();
+        manager.Reset();
+        context.Reset();
+        device.Reset();
+        timestamp = 0;
+    }
+
+    // Negotiate DXVA before setting media types. Keep a separate
+    // device per decoder so UI rendering cannot stall the MFT context.
+    bool attach_device() {
+        ComPtr<IMFAttributes> attrs;
+        ComPtr<ID3D10Multithread> mt;
+        UINT token = 0;
+        if (FAILED(mft->GetAttributes(&attrs)) ||
+            !MFGetAttributeUINT32(attrs.Get(), MF_SA_D3D11_AWARE, 0) ||
+            FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                &device, nullptr, &context)) || FAILED(device.As(&mt))) return false;
+        mt->SetMultithreadProtected(TRUE);
+        return SUCCEEDED(MFCreateDXGIDeviceManager(&token, &manager)) &&
+            SUCCEEDED(manager->ResetDevice(device.Get(), token)) &&
+            SUCCEEDED(mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
+                reinterpret_cast<ULONG_PTR>(manager.Get())));
     }
 
     bool start() {
         com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
         if (!com) return false;
         mf = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET));
-        if (!mf || FAILED(CoCreateInstance(__uuidof(CMSH264DecoderMFT), nullptr,
+        if (!mf) return false;
+        if (open_transform(true)) return true;
+        close_transform();
+        return open_transform(false);
+    }
+
+    bool open_transform(bool gpu) {
+        if (FAILED(CoCreateInstance(__uuidof(CMSH264DecoderMFT), nullptr,
                 CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mft)))) return false;
+
+        if (gpu && !attach_device()) return false;
 
         // The inbox H.264 decoder takes a DWORD here, unlike the encoder.
         ComPtr<ICodecAPI> api;
@@ -96,8 +138,13 @@ struct Decoder {
             ComPtr<IMFMediaType> actual;
             MFT_OUTPUT_STREAM_INFO info{};
             if (FAILED(mft->GetOutputCurrentType(0, &actual)) || !layout(actual.Get()) ||
-                FAILED(mft->GetOutputStreamInfo(0, &info)) ||
-                (info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) ||
+                FAILED(mft->GetOutputStreamInfo(0, &info))) return false;
+            if (device) {
+                staging.Reset();
+                return (info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES |
+                    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
+            }
+            if ((info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES) ||
                 info.cbSize < stride * rows * 3 / 2 || info.cbSize > 32 * 1024 * 1024)
                 return false;
             sample.Reset();
@@ -126,31 +173,81 @@ struct Decoder {
             SUCCEEDED(mft->ProcessInput(0, packet.Get(), 0));
     }
 
+    void copy_planes(BYTE* dest, const BYTE* src, UINT pitch, UINT coded_rows) const {
+        if (pitch == width && coded_rows == height) {
+            std::memcpy(dest, src, width * height * 3 / 2);
+            return;
+        }
+        for (UINT32 y = 0; y < height; ++y)
+            std::memcpy(dest + y * width, src + y * pitch, width);
+        for (UINT32 y = 0; y < height / 2; ++y)
+            std::memcpy(dest + (height + y) * width, src + (coded_rows + y) * pitch, width);
+    }
+
+    // Hold the output sample until the copy completes. The decoder may
+    // recycle its texture array slice as soon as the sample is released.
+    bool read_texture(IMFSample* output, BYTE* dest) {
+        ComPtr<IMFMediaBuffer> buf;
+        ComPtr<IMFDXGIBuffer> surface;
+        ComPtr<ID3D11Texture2D> texture;
+        UINT index = 0;
+        if (FAILED(output->GetBufferByIndex(0, &buf)) || FAILED(buf.As(&surface)) ||
+            FAILED(surface->GetResource(IID_PPV_ARGS(&texture))) ||
+            FAILED(surface->GetSubresourceIndex(&index))) return false;
+        ComPtr<ID3D11Device> owner;
+        texture->GetDevice(&owner);
+        if (owner.Get() != device.Get()) return false;
+        D3D11_TEXTURE2D_DESC d{};
+        texture->GetDesc(&d);
+        if (d.Format != DXGI_FORMAT_NV12 || d.MipLevels != 1 || index >= d.ArraySize ||
+            d.SampleDesc.Count != 1 || d.Width < width || d.Height < rows ||
+            ((d.Width | d.Height) & 1) || d.Width > 4096 || d.Height > 2304) return false;
+        if (staging) {
+            D3D11_TEXTURE2D_DESC prior{};
+            staging->GetDesc(&prior);
+            if (prior.Width != d.Width || prior.Height != d.Height) staging.Reset();
+        }
+        if (!staging) {
+            d.ArraySize = 1;
+            d.Usage = D3D11_USAGE_STAGING;
+            d.BindFlags = d.MiscFlags = 0;
+            d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(device->CreateTexture2D(&d, nullptr, &staging))) return false;
+        }
+        context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(), index, nullptr);
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return false;
+        // A decoder surface can have more rows than the negotiated
+        // media type. Plane offsets must use the actual texture height.
+        const bool ok = map.pData && map.RowPitch >= d.Width && map.RowPitch <= 65536;
+        if (ok) copy_planes(dest, static_cast<const BYTE*>(map.pData), map.RowPitch, d.Height);
+        context->Unmap(staging.Get(), 0);
+        return ok;
+    }
+
     bool read(BYTE* dest) {
         for (int pass = 0; pass < 3; ++pass) {
-            if (FAILED(pixels->SetCurrentLength(0))) return false;
+            if (pixels && FAILED(pixels->SetCurrentLength(0))) return false;
             MFT_OUTPUT_DATA_BUFFER result{};
             result.pSample = sample.Get();
             DWORD status = 0;
             const auto hr = mft->ProcessOutput(0, 1, &result, &status);
+            ComPtr<IMFSample> provided;
+            if (!sample) provided.Attach(result.pSample);
             if (result.pEvents) result.pEvents->Release();
             if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
                 if (!configure()) return false;
                 continue;
             }
             LONGLONG pts = 0;
-            if (FAILED(hr) || result.dwStatus || FAILED(sample->GetSampleTime(&pts)) ||
-                pts != timestamp) return false;
+            if (FAILED(hr) || result.dwStatus || !result.pSample ||
+                FAILED(result.pSample->GetSampleTime(&pts)) || pts != timestamp) return false;
+            if (device) return read_texture(provided.Get(), dest);
             BYTE* src = nullptr;
             DWORD size = 0;
             if (FAILED(pixels->Lock(&src, nullptr, &size))) return false;
             const bool valid = size >= stride * rows * 3 / 2;
-            if (valid) {
-                for (UINT32 y = 0; y < height; ++y)
-                    std::memcpy(dest + y * width, src + y * stride, width);
-                for (UINT32 y = 0; y < height / 2; ++y)
-                    std::memcpy(dest + (height + y) * width, src + (rows + y) * stride, width);
-            }
+            if (valid) copy_planes(dest, src, stride, rows);
             return SUCCEEDED(pixels->Unlock()) && valid;
         }
         return false;
@@ -171,7 +268,15 @@ extern "C" int32_t lp_dec_frame(void* ctx, const uint8_t* data, uint32_t size,
     auto* dec = static_cast<Decoder*>(ctx);
     if (!dec || !data || !out || !size || size > 4 * 1024 * 1024) return 0;
     const auto n = dec->width * dec->height * 3 / 2;
-    if (cap < n || !dec->submit(data, size) || !dec->read(out)) return 0;
+    if (cap < n) return 0;
+    const bool first_gpu = dec->device && dec->timestamp == 0;
+    if (!dec->submit(data, size) || !dec->read(out)) {
+        // The first access unit is independent. If SPS negotiation or
+        // readback fails, retry it with a clean memory-backed decoder.
+        if (!first_gpu) return 0;
+        dec->close_transform();
+        if (!dec->open_transform(false) || !dec->submit(data, size) || !dec->read(out)) return 0;
+    }
     return static_cast<int32_t>(n);
 }
 

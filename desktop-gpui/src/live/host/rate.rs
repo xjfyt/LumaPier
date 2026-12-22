@@ -36,6 +36,16 @@ pub(super) struct Rate {
     softened: bool,
 }
 
+// Pay a short burst over multiple frames instead of withholding the
+// entire display for hundreds of milliseconds. All bytes remain charged
+// in paid_at. Cap outstanding credit so an overloaded link still blocks.
+fn video_delay(total: Duration) -> Duration {
+    let normal = total.saturating_sub(Duration::from_millis(60));
+    normal
+        .min(Duration::from_millis(48))
+        .max(total.saturating_sub(Duration::from_millis(360)))
+}
+
 impl Rate {
     #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
     pub(super) fn video_budget(&mut self, p: Profile, now: Instant) -> u32 {
@@ -81,11 +91,20 @@ impl Rate {
             // Only request a repair after sending lower quality pixels. In
             // particular a sharp repair must not initiate another repair.
             repair = idle && self.softened;
+            // Scrolling pauses should clear pacing debt without losing
+            // the path estimate. Delivery expires independently when
+            // feedback is absent, even across repeated short pauses.
+            let mut delivery = if self.profile == Some(p) {
+                std::mem::take(&mut self.delivery)
+            } else {
+                feedback::Delivery::default()
+            };
+            delivery.resume(now);
             *self = Self {
                 profile: Some(p),
+                delivery,
                 ..Self::default()
             };
-            self.delivery.start(now);
         }
         let delay = self
             .next
@@ -121,7 +140,7 @@ impl Rate {
             + cost;
         // P frames vary in size. Let nearby small frames pay for a larger
         // one instead of stalling for the full size of each individual AU.
-        let mut wait = total.saturating_sub(Duration::from_millis(60));
+        let mut wait = video_delay(total);
         if p.mbps == 0 {
             total = total.min(AUTO_WAIT * 2);
             wait = wait.min(AUTO_WAIT);
@@ -222,6 +241,32 @@ mod tests {
         total as f64 * 8. / 60_000_000.
     }
 
+    #[test]
+    fn large_picture_is_repaid_in_steps_with_bounded_credit() {
+        let ms = Duration::from_millis;
+        assert_eq!(video_delay(ms(55)), Duration::ZERO);
+        assert_eq!(video_delay(ms(80)), ms(20));
+        assert_eq!(video_delay(ms(260)), ms(48));
+        assert_eq!(video_delay(ms(640)), ms(280));
+        let mut r = Rate::default();
+        let p = Profile {
+            mbps: 4,
+            fps: 60,
+            ..Profile::default()
+        };
+        let start = Instant::now();
+        let mut now = start;
+        let mut bytes = 0;
+        for i in 0..1000 {
+            now += r.plan(p, now, false).0;
+            let size = if i % 20 == 0 { 180_000 } else { 7500 };
+            r.video_sent(size, now);
+            bytes += size;
+            now += Duration::from_millis(16);
+        }
+        let charged = Duration::from_secs_f64(bytes as f64 / 500_000.);
+        assert!(now.duration_since(start) + ms(360) >= charged);
+    }
     #[test]
     fn video_charges_bursts_once_and_observes_a_manual_limit() {
         let p = Profile {

@@ -3,6 +3,7 @@
 mod rows;
 use super::Input;
 use image::RgbImage;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::{
     Graphics::Gdi::*,
@@ -14,8 +15,8 @@ use windows::Win32::{
         Input::KeyboardAndMouse::*,
         WindowsAndMessaging::{
             CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo,
-            GetSystemMetrics, ICONINFO, SM_CXCURSOR, SM_CXSCREEN, SM_CYCURSOR, SM_CYSCREEN,
-            WHEEL_DELTA,
+            GetSystemMetrics, HCURSOR, ICONINFO, SM_CXCURSOR, SM_CXSCREEN, SM_CYCURSOR,
+            SM_CYSCREEN, WHEEL_DELTA,
         },
     },
 };
@@ -50,11 +51,18 @@ impl Host {
         &mut self,
         ceiling: (u32, u32),
         _: u8,
-        previous: Option<&RgbImage>,
+        mut previous: Option<&mut Arc<RgbImage>>,
     ) -> Result<Option<RgbImage>, String> {
         let screen = Screen::acquire()?;
+        let source = self.primary.as_ref().map(|p| p.physical);
         let (w, h) = dimensions(&mut self.primary)?;
         let (width, height) = fit(w, h, ceiling);
+        // A display mode switch can keep the same downscaled dimensions.
+        // Send the new source geometry even if all its pixels match.
+        if source != Some((w, h)) {
+            previous = None;
+            self.surface = None;
+        }
         if self
             .surface
             .as_ref()
@@ -63,7 +71,7 @@ impl Host {
             self.surface = Some(Surface::new(screen.dc, width, height)?);
         }
         let surface = self.surface.as_mut().ok_or(CAPTURE_ERROR)?;
-        match surface.grab(screen.dc, w, h, previous) {
+        match surface.grab(screen.dc, w, h, previous.as_deref_mut()) {
             Ok(frame) => Ok(frame),
             // A driver/display reset may invalidate the memory DC independently
             // of the logical dimensions. Recreate it once before reporting loss.
@@ -199,7 +207,9 @@ fn fit(w: i32, h: i32, ceiling: (u32, u32)) -> (i32, i32) {
     let scale = (f64::from(ceiling.0) / f64::from(w))
         .min(f64::from(ceiling.1) / f64::from(h))
         .min(1.0);
-    let scaled = |n| ((f64::from(n) * scale).round() as i32).max(1);
+    // NV12 needs even dimensions. Scale the entire visible area, rounding
+    // down only the odd axis, without exceeding the source or the ceiling.
+    let scaled = |n| ((f64::from(n) * scale).round() as i32 & !1).max(1);
     (scaled(w), scaled(h))
 }
 
@@ -251,6 +261,7 @@ struct Surface {
     memory: HDC,
     bitmap: HBITMAP,
     bits: *mut std::ffi::c_void,
+    cursor: Option<CursorMetrics>,
 }
 
 impl Drop for Surface {
@@ -307,7 +318,7 @@ impl Surface {
         dc: HDC,
         w: i32,
         h: i32,
-        previous: Option<&RgbImage>,
+        previous: Option<&mut Arc<RgbImage>>,
     ) -> Result<Option<RgbImage>, String> {
         let (width, height) = self.size;
         let memory = self.memory;
@@ -345,7 +356,7 @@ impl Surface {
             {
                 return Err(CAPTURE_ERROR.into());
             }
-            draw_cursor(memory, w, h, width, height);
+            draw_cursor(memory, w, h, width, height, &mut self.cursor);
             if !GdiFlush().as_bool() {
                 return Err(CAPTURE_ERROR.into());
             }
@@ -370,55 +381,113 @@ fn cursor_axis(pos: i32, hotspot: u32, extent: i32, src: i32, dst: i32) -> (i32,
     (origin, scaled(i64::from(extent)).max(1))
 }
 
-fn draw_cursor(dc: HDC, w: i32, h: i32, width: i32, height: i32) {
+// GetIconInfo creates one or two new GDI bitmaps per call. Cache just the
+// geometry for a short interval. Use the live cursor for every actual draw.
+#[derive(Clone, Copy)]
+struct CursorMetrics {
+    key: HCURSOR,
+    checked: Instant,
+    hotspot: (u32, u32),
+    size: (i32, i32),
+}
+
+impl CursorMetrics {
+    fn current(&self, key: HCURSOR, now: Instant) -> bool {
+        self.key == key && now.duration_since(self.checked) < Duration::from_millis(250)
+    }
+
+    fn read(key: HCURSOR, checked: Instant) -> Option<Self> {
+        let mut info = ICONINFO::default();
+        // SAFETY: the queried cursor is borrowed and the two allocated
+        // bitmaps are released here, even if querying their size fails.
+        unsafe {
+            GetIconInfo(key.into(), &mut info).ok()?;
+            let mut shape = BITMAP::default();
+            let mono = info.hbmColor.is_invalid();
+            let bitmap = if mono { info.hbmMask } else { info.hbmColor };
+            let actual = !bitmap.is_invalid()
+                && GetObjectW(
+                    bitmap.into(),
+                    size_of::<BITMAP>() as i32,
+                    Some((&raw mut shape).cast()),
+                ) > 0;
+            // A monochrome icon stores both AND and XOR masks vertically.
+            let (cw, ch) = if actual && shape.bmWidth > 0 && shape.bmHeight > 0 {
+                (
+                    shape.bmWidth,
+                    if mono {
+                        shape.bmHeight / 2
+                    } else {
+                        shape.bmHeight
+                    },
+                )
+            } else {
+                (GetSystemMetrics(SM_CXCURSOR), GetSystemMetrics(SM_CYCURSOR))
+            };
+            for bitmap in [info.hbmMask, info.hbmColor] {
+                if !bitmap.is_invalid() {
+                    let _ = DeleteObject(bitmap.into());
+                }
+            }
+            Some(Self {
+                key,
+                checked,
+                hotspot: (info.xHotspot, info.yHotspot),
+                size: (cw, ch),
+            })
+        }
+    }
+}
+
+fn draw_cursor(
+    dc: HDC,
+    w: i32,
+    h: i32,
+    width: i32,
+    height: i32,
+    cached: &mut Option<CursorMetrics>,
+) {
     let mut cursor = CURSORINFO {
         cbSize: size_of::<CURSORINFO>() as u32,
         ..Default::default()
     };
-    // Cursor visibility or shape can change while reading it. A missing
-    // overlay should not interrupt the desktop.
-    unsafe {
-        if GetCursorInfo(&mut cursor).is_err() || cursor.flags != CURSOR_SHOWING {
-            return;
-        }
-        let p = cursor.ptScreenPos;
-        if !(0..w).contains(&p.x) || !(0..h).contains(&p.y) {
-            return;
-        }
-        let icon = cursor.hCursor.into();
-        let mut info = ICONINFO::default();
-        if GetIconInfo(icon, &mut info).is_err() {
-            return;
-        }
-        let mut shape = BITMAP::default();
-        let mono = info.hbmColor.is_invalid();
-        let bitmap = if mono { info.hbmMask } else { info.hbmColor };
-        let actual = !bitmap.is_invalid()
-            && GetObjectW(
-                bitmap.into(),
-                size_of::<BITMAP>() as i32,
-                Some((&raw mut shape).cast()),
-            ) > 0;
-        // A monochrome icon stores both AND and XOR masks vertically.
-        let (cw, ch) = if actual && shape.bmWidth > 0 && shape.bmHeight > 0 {
-            (
-                shape.bmWidth,
-                if mono {
-                    shape.bmHeight / 2
-                } else {
-                    shape.bmHeight
-                },
+    // The user may switch monitors or hide/change the cursor between
+    // captures. Never keep stale position, visibility or bitmap data.
+    if unsafe { GetCursorInfo(&mut cursor) }.is_err() || cursor.flags != CURSOR_SHOWING {
+        *cached = None;
+        return;
+    }
+    let p = cursor.ptScreenPos;
+    if !(0..w).contains(&p.x) || !(0..h).contains(&p.y) {
+        *cached = None;
+        return;
+    }
+    let now = Instant::now();
+    if cached
+        .as_ref()
+        .is_none_or(|m| !m.current(cursor.hCursor, now))
+    {
+        *cached = CursorMetrics::read(cursor.hCursor, now);
+    }
+    if let Some(m) = cached {
+        let (left, cw) = cursor_axis(p.x, m.hotspot.0, m.size.0, w, width);
+        let (top, ch) = cursor_axis(p.y, m.hotspot.1, m.size.1, h, height);
+        if unsafe {
+            DrawIconEx(
+                dc,
+                left,
+                top,
+                cursor.hCursor.into(),
+                cw,
+                ch,
+                0,
+                None,
+                DI_NORMAL,
             )
-        } else {
-            (GetSystemMetrics(SM_CXCURSOR), GetSystemMetrics(SM_CYCURSOR))
-        };
-        let (left, cw) = cursor_axis(p.x, info.xHotspot, cw, w, width);
-        let (top, ch) = cursor_axis(p.y, info.yHotspot, ch, h, height);
-        let _ = DrawIconEx(dc, left, top, icon, cw, ch, 0, None, DI_NORMAL);
-        for bitmap in [info.hbmMask, info.hbmColor] {
-            if !bitmap.is_invalid() {
-                let _ = DeleteObject(bitmap.into());
-            }
+        }
+        .is_err()
+        {
+            *cached = None;
         }
     }
 }
@@ -573,8 +642,36 @@ mod tests {
         assert_eq!(fit(3840, 2160, (1920, 1080)), (1920, 1080));
         assert_eq!(fit(3840, 2160, (3840, 2160)), (3840, 2160));
         assert_eq!(fit(3840, 2160, (1600, 1000)), (1600, 900));
-        assert_eq!(fit(1080, 1920, (1600, 1000)), (563, 1000));
+        assert_eq!(fit(1080, 1920, (1600, 1000)), (562, 1000));
         assert_eq!(fit(1366, 768, (1600, 1000)), (1366, 768));
+    }
+
+    #[test]
+    fn capture_fits_even_nv12_sizes_without_clipping_desktop_edges() {
+        for ((w, h), ceiling, expected) in [
+            ((3840, 1600), (2560, 1440), (2560, 1066)),
+            ((1080, 1920), (1280, 720), (404, 720)),
+            ((1919, 1079), (1920, 1080), (1918, 1078)),
+        ] {
+            let (width, height) = fit(w, h, ceiling);
+            assert_eq!((width, height), expected);
+            assert_eq!(cursor_axis(w - 1, 0, 32, w, width).0, width - 1);
+            assert_eq!(cursor_axis(h - 1, 0, 32, h, height).0, height - 1);
+        }
+    }
+
+    #[test]
+    fn cursor_measurements_expire_and_follow_changes_in_shape() {
+        let start = Instant::now();
+        let shape = CursorMetrics {
+            key: HCURSOR::default(),
+            checked: start,
+            hotspot: (1, 2),
+            size: (32, 32),
+        };
+        assert!(shape.current(shape.key, start));
+        assert!(!shape.current(HCURSOR(std::ptr::dangling_mut()), start));
+        assert!(!shape.current(shape.key, start + Duration::from_millis(250)));
     }
 
     #[test]

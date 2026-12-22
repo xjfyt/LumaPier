@@ -220,32 +220,55 @@ fn rolling_desktop_paced() {
     use crate::live::{avc, transport};
     let sid = "00000000-0000-0000-0000-000000000001";
     let page = document(1920, 1080);
-    for (enable, mbps) in [(false, 4), (true, 4), (true, 0)] {
+    // Run past two nominal GOP intervals at 60 fps.
+    let quic = std::env::var_os("LUMAPIER_FRAME_QUIC").is_some();
+    let soak = std::env::var_os("LUMAPIER_FRAME_SOAK").is_some();
+    let duration = Duration::from_secs(if soak { 68 } else { 22 });
+    for (name, mbps, direct, fps) in [
+        ("limited", 4, false, 60),
+        ("auto", 0, false, 30),
+        ("direct", 0, true, 60),
+        ("weak", 2, false, 30),
+        ("limited2", 4, false, 60),
+    ] {
+        if (soak || quic) && !matches!(name, "limited" | "direct") {
+            continue;
+        }
         let flow = Flow {
             regions: true,
             atlas: true,
             ..Default::default()
         };
-        flow.avc.store(enable, Ordering::Release);
+        flow.avc.store(true, Ordering::Release);
         let retry = AtomicBool::new(false);
         let (_input, rx) = async_channel::bounded(1);
         let (tx, frames) = async_channel::bounded(1);
         let (out, packets) = async_channel::bounded(4);
         let p = Profile {
-            fps: 60,
+            fps,
             mbps,
             ..Default::default()
         };
         let begin = Instant::now();
+        let mut records = Vec::with_capacity((duration.as_secs() * 64) as usize);
         let mut totals = [(0usize, 0usize, 0usize); 2];
         std::thread::scope(|scope| {
             scope.spawn(|| super::super::run(sid, frames, out, rx, &retry, &flow).unwrap());
-            scope.spawn(|| {
+            let packets = if quic {
+                let (to_decoder, from_quic) = async_channel::bounded(4);
+                scope.spawn(move || crate::live::lan::tests::video_loopback(packets, to_decoder));
+                from_quic
+            } else {
+                packets
+            };
+            let (totals, records, decode_flow) = (&mut totals, &mut records, &flow);
+            scope.spawn(move || {
                 let mut jpeg = transport::regions::Decoder::default();
                 let mut video = avc::Decoder::default();
                 while let Ok(Outbound::Frame(packet)) = packets.recv_blocking() {
                     let data = &packet[36..];
                     let predictive = data.starts_with(b"LPH1");
+                    let input_at = begin.elapsed().as_micros();
                     if totals[0].0 + totals[1].0 < 2
                         || (predictive && totals[0].2 + totals[1].2 == 0)
                     {
@@ -256,17 +279,30 @@ fn rolling_desktop_paced() {
                             data.len()
                         );
                     }
-                    let (_, src, ack) = if predictive {
+                    let (image, src, ack) = if predictive {
                         video.decode(data).unwrap()
                     } else {
                         jpeg.decode(data, true, true).unwrap().unwrap()
                     };
                     assert_eq!(src, Some((1920, 1080)));
                     if let Some(base) = ack {
-                        flow.ack.store(base, Ordering::Release);
+                        decode_flow.ack.store(base, Ordering::Release);
                     }
+                    assert_eq!(image.as_bytes(0).unwrap().len(), 1920 * 1080 * 4);
                     let at = begin.elapsed().as_secs();
-                    if at < 10 {
+                    records.push((
+                        input_at,
+                        begin.elapsed().as_micros(),
+                        data.len(),
+                        if predictive {
+                            if data[8] == 1 { "I" } else { "P" }
+                        } else if data[0] == 255 {
+                            "J"
+                        } else {
+                            "D"
+                        },
+                    ));
+                    if at < duration.as_secs() {
                         let (count, bytes, video) = &mut totals[usize::from(at >= 4)];
                         *count += 1;
                         *bytes += data.len();
@@ -274,12 +310,12 @@ fn rolling_desktop_paced() {
                     }
                 }
             });
-            let interval = Duration::from_secs_f64(1. / 60.);
+            let interval = Duration::from_secs_f64(1. / f64::from(fps));
             let mut next = begin;
-            while begin.elapsed() < Duration::from_secs(10) {
+            while begin.elapsed() < duration {
                 std::thread::sleep(next.saturating_duration_since(Instant::now()));
                 let now = Instant::now();
-                let (delay, quality, _) = flow.rate.lock().unwrap().plan(p, now, mbps == 0);
+                let (delay, quality, _) = flow.rate.lock().unwrap().plan(p, now, direct);
                 if !delay.is_zero() {
                     next = now + delay;
                     continue;
@@ -292,15 +328,37 @@ fn rolling_desktop_paced() {
             }
             drop(tx);
         });
-        for ((count, bytes, n), seconds) in totals.into_iter().zip([4., 6.]) {
+        // Print only after the timed section. No desktop pixels or device IDs.
+        let trace = std::env::var_os("LUMAPIER_FRAME_TRACE").is_some();
+        if trace {
+            for (a, b, bytes, kind) in &records {
+                println!("T {name} {a} {b} {bytes} {kind}");
+            }
+        }
+        for start in [0, 4_000_000] {
+            let mut gaps: Vec<_> = records
+                .windows(2)
+                .filter(|pair| pair[0].1 >= start && pair[1].1 < duration.as_micros())
+                .map(|pair| pair[1].1 - pair[0].1)
+                .collect();
+            gaps.sort_unstable();
+            assert!(!gaps.is_empty());
             println!(
-                "paced target={mbps} hybrid={enable} window={seconds}s: decoded={count}, H264={n}, {:.2} fps, {:.3} Mbps",
+                "case={name} from={start}us p99_us={} max_us={} over100ms={}",
+                gaps[(gaps.len() * 99).div_ceil(100) - 1],
+                gaps.last().unwrap(),
+                gaps.iter().filter(|&&gap| gap > 100_000).count()
+            );
+        }
+        for ((count, bytes, n), seconds) in
+            totals.into_iter().zip([4., duration.as_secs_f64() - 4.])
+        {
+            println!(
+                "paced target={mbps} case={name} window={seconds}s: decoded={count}, H264={n}, {:.2} fps, {:.3} Mbps",
                 count as f64 / seconds,
                 bytes as f64 * 8. / 1e6 / seconds
             );
         }
-        if enable {
-            assert!(totals[1].2 > 10);
-        }
+        assert!(totals[1].2 > 10);
     }
 }

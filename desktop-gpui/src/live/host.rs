@@ -314,7 +314,11 @@ fn stream(
                 }
                 // A long gap alone may just be a paced key frame. Request
                 // a sharp still only after capture confirms no new pixels.
-                let (frame, still) = match host.frame(size, effective.fps, previous.as_deref())? {
+                #[cfg(windows)]
+                let prior = previous.as_mut();
+                #[cfg(target_os = "macos")]
+                let prior = previous.as_deref();
+                let (frame, still) = match host.frame(size, effective.fps, prior)? {
                     Some(rgb) => (Arc::new(rgb), false),
                     None if flow.motion.load(Order::Acquire)
                         && last_frame.elapsed() >= Duration::from_millis(650) =>

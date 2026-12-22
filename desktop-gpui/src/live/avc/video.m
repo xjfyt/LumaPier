@@ -49,6 +49,12 @@ static bool pixels(CVPixelBufferRef frame, size_t w, size_t h,
             ok = false;
             break;
         }
+        if (pitch == w) {
+            size_t offset = plane * h * w;
+            if (src) memcpy(base, src + offset, rows * w);
+            else memcpy(dst + offset, base, rows * w);
+            continue;
+        }
         for (size_t y = 0; y < rows; ++y) {
             size_t offset = (plane * h + y) * w;
             if (src) memcpy(base + y * pitch, src + offset, w);
@@ -103,7 +109,19 @@ static bool start_encoder(Encoder *e, uint32_t bps, bool low_latency) {
     if (!low_latency) {
         VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxFrameDelayCount,
                              (__bridge CFNumberRef)@0);
+        // DataRateLimits uses bytes per decode-time window, not bits/s.
+        // Allow 1.5x the target for half a second. Low-latency rate control
+        // manages its own buffer; other drivers may reject this optional hint.
+        uint32_t burst = (uint32_t)(((uint64_t)bps * 3 + 31) / 32);
+        NSArray *limits = @[@(burst), @0.5];
+        VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits,
+                             (__bridge CFArrayRef)limits);
     }
+    // Bound periodic refresh cost while retaining explicit repair IDRs.
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval,
+                         (__bridge CFNumberRef)@(e->fps * 30));
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
+                         (__bridge CFNumberRef)@30.0);
     VTSessionSetProperty(session, kVTCompressionPropertyKey_YCbCrMatrix,
                          kCVImageBufferYCbCrMatrix_ITU_R_709_2);
     VTSessionSetProperty(session, kVTCompressionPropertyKey_ColorPrimaries,
