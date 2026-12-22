@@ -3,54 +3,14 @@ use super::{
     *,
 };
 use gpui_kit::component::{
-    Disableable, Sizable,
+    Disableable, IconName as Glyph, Sizable,
     button::{Button, ButtonVariants},
-    switch::Switch,
 };
 
 fn row(label: &'static str) -> Div {
     h_flex()
         .justify_between()
         .child(div().font_weight(FontWeight::MEDIUM).child(label))
-}
-
-fn choices<T: Copy + Eq + 'static>(
-    name: &'static str,
-    options: &[(T, &'static str)],
-    selected: T,
-    action: impl Fn(&mut Desktop, T, &mut Context<Desktop>) + Copy + 'static,
-    cx: &Context<Desktop>,
-) -> Div {
-    h_flex()
-        .w_full()
-        .p(px(3.))
-        .rounded_md()
-        .bg(rgb(0xedf2f8))
-        .gap(px(2.))
-        .children(
-            options
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(i, (value, text))| {
-                    Button::new((name, i))
-                        .ghost()
-                        .flex_1()
-                        .min_w_0()
-                        .px_0()
-                        .h(px(27.))
-                        .rounded(px(4.))
-                        .accessibility_label(format!("{name} {text}"))
-                        .when(value == selected, |b| b.bg(white()).shadow_sm())
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(if value == selected { 0x1662dd } else { INK }))
-                                .child(text),
-                        )
-                        .on_click(cx.listener(move |v, _, _, cx| action(v, value, cx)))
-                }),
-        )
 }
 
 impl Desktop {
@@ -145,124 +105,6 @@ impl Desktop {
             )
     }
 
-    fn profile_section(&self, cx: &Context<Self>) -> Div {
-        let profile = self.live.profile;
-        let action = |v: &mut Self, profile: Profile, cx: &mut Context<Self>| {
-            if (v.live.modern || v.live.controls.preset)
-                && v.live.controls.menu
-                && v.live.profile != profile
-            {
-                v.change_profile(profile, cx);
-                cx.notify();
-            }
-        };
-        let height = [
-            (540, "540p"),
-            (720, "720p"),
-            (900, "900p"),
-            (1080, "1080p"),
-            (1440, "1440p"),
-            (2160, "4K"),
-        ];
-        let quality = [
-            (40, "省流"),
-            (56, "流畅"),
-            (72, "均衡"),
-            (85, "清晰"),
-            (95, "精细"),
-        ];
-        let rate = [
-            (10, "10"),
-            (15, "15"),
-            (24, "24"),
-            (30, "30"),
-            (45, "45"),
-            (60, "60"),
-        ];
-        v_flex()
-            .gap(px(7.))
-            .child(
-                row(if self.live.modern {
-                    "分辨率上限"
-                } else {
-                    "下次连接的分辨率上限"
-                })
-                .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(
-                    if self.live.modern {
-                        match self.live.source_size {
-                            Some((w, h)) => {
-                                format!("原屏 {w}×{h}  ·  实收 {}", self.frame_size_label())
-                            }
-                            None => format!("实收 {}", self.frame_size_label()),
-                        }
-                    } else {
-                        String::new()
-                    },
-                )),
-            )
-            .child(choices(
-                "传输分辨率",
-                &height,
-                profile.height,
-                // Even reselecting the current cap must turn off adaptive
-                // resizing on a 0.1.2 host.
-                move |v, height, cx| {
-                    action(
-                        v,
-                        Profile {
-                            height,
-                            auto: false,
-                            ..profile
-                        },
-                        cx,
-                    )
-                },
-                cx,
-            ))
-            .child(row("画质"))
-            .child(choices(
-                "画质",
-                &quality,
-                profile.quality,
-                move |v, quality, cx| action(v, Profile { quality, ..profile }, cx),
-                cx,
-            ))
-            .child(
-                row("帧率上限").child(div().text_color(rgb(MUTED)).text_size(px(12.)).child("FPS")),
-            )
-            .child(choices(
-                "帧率上限",
-                &rate,
-                profile.fps,
-                move |v, fps, cx| action(v, Profile { fps, ..profile }, cx),
-                cx,
-            ))
-            .child(
-                row("网络自适应").child(
-                    Switch::new("live-auto")
-                        .accessibility_label("网络自适应")
-                        .checked(profile.auto)
-                        .color(rgb(0x347cff))
-                        .on_click(cx.listener(move |v, on: &bool, _, cx| {
-                            action(
-                                v,
-                                Profile {
-                                    auto: *on,
-                                    ..profile
-                                },
-                                cx,
-                            )
-                        })),
-                ),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
-                    .child(self.profile_hint(profile)),
-            )
-    }
-
     fn profile_hint(&self, profile: Profile) -> &'static str {
         if let Some(note) = self.live.profile_notice {
             return note;
@@ -352,243 +194,502 @@ impl Desktop {
                     }),
             )
     }
+}
 
-    pub(super) fn center_panel(&self, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let full_hd = Profile {
-            height: 1080,
-            quality: 85,
-            fps: 30,
-            auto: false,
-            mbps: 0,
-        };
-        let stats = &self.live.stats;
-        let controls = &self.live.controls;
-        let summary = h_flex()
-            .justify_between()
-            .rounded_md()
-            .bg(rgb(0xf0f6ff))
-            .p(px(10.))
-            .gap_2()
-            .children(
-                [
-                    (
-                        route(stats),
-                        if self.live.modern {
-                            latency(stats)
-                        } else {
-                            "兼容模式".into()
-                        },
-                    ),
-                    ("接收帧率", format!("{:.0} fps", stats.fps)),
-                    ("接收码率", bitrate(stats.kbps)),
-                    if stats.lan {
-                        ("丢包率", loss(stats))
-                    } else {
-                        ("解码耗时", format!("{:.1} ms", stats.decode_ms))
-                    },
-                ]
-                .into_iter()
-                .map(|(label, value)| {
-                    v_flex()
-                        .gap_1()
-                        .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(label))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
+// Menus sit on the stage so their pointer events never reach the peer.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(super) enum Section {
+    Display,
+    Quality,
+    Sizing,
+    Bandwidth,
+    Tools,
+    More,
+}
+use Section::*;
+
+const MENU: f32 = 278.;
+const ROW: f32 = 32.;
+fn separator() -> Div {
+    div()
+        .flex_none()
+        .w_full()
+        .h(px(1.))
+        .my(px(4.))
+        .bg(rgb(0xe4e7eb))
+}
+fn note(text: impl Into<SharedString>) -> Div {
+    div()
+        .px_3()
+        .py_1()
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .text_color(rgb(MUTED))
+        .child(text.into())
+}
+fn item(
+    id: impl Into<ElementId>,
+    cx: &Context<Desktop>,
+    action: impl Fn(&mut Desktop, &mut Window, &mut Context<Desktop>) + 'static,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .h(px(ROW))
+        .flex_none()
+        .w_full()
+        .px(px(11.))
+        .gap(px(12.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|r| r.bg(rgb(0xeef1f4)))
+        .on_click(cx.listener(move |v, _, w, cx| action(v, w, cx)))
+}
+fn label(text: impl Into<SharedString>) -> Div {
+    div().flex_1().min_w_0().truncate().child(text.into())
+}
+fn option(
+    id: (&'static str, usize),
+    title: impl Into<SharedString>,
+    selected: bool,
+    cx: &Context<Desktop>,
+    action: impl Fn(&mut Desktop, &mut Window, &mut Context<Desktop>) + 'static,
+) -> Stateful<Div> {
+    item(id, cx, action)
+        .child(h_flex().w(px(16.)).justify_center().when(selected, |d| {
+            d.child(div().size(px(6.)).rounded_full().bg(rgb(0x2276ee)))
+        }))
+        .child(label(title))
+}
+fn panel(id: &'static str, right: f32, top: f32, max_height: Pixels) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .absolute()
+        .right(px(right))
+        .top(px(top))
+        .occlude()
+        .overflow_y_scroll()
+        .w(px(MENU))
+        .max_h(max_height)
+        .p(px(4.))
+        .text_size(px(14.))
+        .text_color(rgb(0x171c25))
+        .rounded(px(7.))
+        .bg(rgb(0xfdfdfe))
+        .shadow_lg()
+        .border_1()
+        .border_color(rgb(0xe1e4e9))
+}
+fn icon(data: &'static [u8], color: u32) -> impl IntoElement {
+    svg().data(data).size(px(16.)).text_color(rgb(color))
+}
+fn set_profile(v: &mut Desktop, p: Profile, cx: &mut Context<Desktop>) {
+    if v.live.controls.menu && (v.live.modern || v.live.controls.preset) && p != v.live.profile {
+        v.change_profile(p, cx);
+        cx.notify();
+    }
+}
+impl Desktop {
+    // Let the pointer cross neighboring rows diagonally on the way into
+    // the left flyout. Clicks and the first hover still open immediately.
+    fn hover_section(&mut self, section: Section, entered: bool, cx: &mut Context<Self>) {
+        let c = &mut self.live.controls;
+        if !entered {
+            if c.hover.as_ref().is_some_and(|(s, _)| *s == section) {
+                c.hover = None;
+            }
+            return;
+        }
+        c.hover = None;
+        if c.section.is_none() {
+            c.section = Some(section);
+            cx.notify();
+        } else if c.section != Some(section) {
+            c.hover = Some((
+                section,
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(135))
+                        .await;
+                    let _ = this.update(cx, |v, cx| {
+                        let c = &mut v.live.controls;
+                        if c.menu && c.hover.as_ref().is_some_and(|(s, _)| *s == section) {
+                            c.section = Some(section);
+                            cx.notify();
+                        }
+                    });
                 }),
-            );
-        let compact = w.viewport_size().height < px(620.);
-        let preset = !self.live.modern && controls.preset;
-        let body = v_flex()
-            .gap(px(if compact { 5. } else { 10. }))
-            .px(px(16.))
-            .py(px(if compact { 8. } else { 16. }))
-            .w_full()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(17.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(if preset {
-                                "下次画质"
-                            } else {
-                                "控制中心"
-                            }),
-                    )
-                    .when(self.live.modern || controls.preset, |r| {
-                        r.child(
-                            Button::new("live-hd")
-                                .ghost()
-                                .h(px(25.))
-                                .px_2()
-                                .bg(rgb(0xeaf2ff))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(rgb(0x1662dd))
-                                        .child("1080p 清晰"),
+            ));
+        }
+    }
+
+    fn flyout(&self, section: Section, cx: &Context<Self>) -> Div {
+        let live = &self.live;
+        let c = &live.controls;
+        let p = live.profile;
+        let stats = &live.stats;
+        let body = v_flex().flex_none().w_full();
+        if !live.modern && !c.preset && matches!(section, Display | Quality | Bandwidth) {
+            return body.child(div().p_2().child(self.compatibility_card(cx)));
+        }
+        match section {
+            Display => body
+                .when_some(live.source_size, |b, (w, h)| {
+                    b.child(note(format!("对方屏幕　{w} × {h}")))
+                })
+                .child(note(format!("当前画面　{}", self.frame_size_label())))
+                .child(separator())
+                .child(note(if live.modern {
+                    "传输分辨率上限"
+                } else {
+                    "下次连接的分辨率上限"
+                }))
+                .children(
+                    [
+                        (2160, "3840 × 2160　4K"),
+                        (1440, "2560 × 1440　2K"),
+                        (1080, "1920 × 1080　1080p"),
+                        (900, "1600 × 900"),
+                        (720, "1280 × 720　720p"),
+                        (540, "960 × 540"),
+                    ]
+                    .into_iter()
+                    .map(|(height, name)| {
+                        option(
+                            ("resolution", height as usize),
+                            name,
+                            p.height == height,
+                            cx,
+                            move |v, _, cx| {
+                                set_profile(
+                                    v,
+                                    Profile {
+                                        height,
+                                        ..v.live.profile
+                                    },
+                                    cx,
                                 )
-                                .accessibility_label("清晰画质，1080p 上限，30 帧，关闭自适应")
-                                .disabled(self.live.profile == full_hd)
-                                .on_click(
-                                    cx.listener(move |v, _, _, cx| v.change_profile(full_hd, cx)),
-                                ),
+                            },
                         )
-                        .child(
-                            Button::new("live-reset")
-                                .ghost()
-                                .h(px(25.))
-                                .px_2()
-                                .label("重置")
-                                .disabled(self.live.profile == Profile::default())
-                                .on_click(cx.listener(|v, _, _, cx| {
-                                    v.change_profile(Profile::default(), cx)
-                                })),
+                    }),
+                )
+                .child(separator())
+                .child(note(self.profile_hint(p))),
+            Quality => body
+                .children(
+                    [
+                        (0, "自动", 0),
+                        (95, "精细", 30),
+                        (85, "超清", 14),
+                        (72, "高清", 8),
+                        (56, "流畅", 4),
+                        (40, "省流", 2),
+                    ]
+                    .into_iter()
+                    .map(|(quality, name, target)| {
+                        let auto = quality == 0;
+                        let selected = if auto {
+                            p.auto
+                        } else {
+                            !p.auto && p.quality == quality
+                        };
+                        let mbps = if live.atlas { target } else { 0 };
+                        option(
+                            ("quality", quality as usize),
+                            name,
+                            selected,
+                            cx,
+                            move |v, _, cx| {
+                                set_profile(
+                                    v,
+                                    Profile {
+                                        quality: if auto { 72 } else { quality },
+                                        auto,
+                                        mbps,
+                                        ..v.live.profile
+                                    },
+                                    cx,
+                                )
+                            },
                         )
-                    })
-                    .child(
-                        Button::new("live-close-panel")
-                            .ghost()
-                            .size(px(24.))
-                            .p_0()
-                            .accessibility_label("关闭控制中心")
-                            .child(div().text_size(px(19.)).text_color(rgb(MUTED)).child("×"))
-                            .on_click(cx.listener(|v, _, w, cx| v.show_center(false, w, cx))),
-                    ),
-            )
-            .child(summary)
-            .when_some(stats.relay_reason, |p, note| {
-                p.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(note))
-            })
-            .when(!self.live.modern && !preset, |p| {
-                p.child(self.compatibility_card(cx))
-            })
-            .when(self.live.modern || controls.preset, |p| {
-                p.child(self.profile_section(cx))
-            })
-            .child(div().h(px(1.)).bg(rgb(LINE)));
-        let body = if preset {
-            body.child(
-                Button::new("live-back")
-                    .small()
-                    .label("返回控制中心")
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.live.controls.preset = false;
-                        cx.notify();
-                    })),
-            )
-        } else {
-            body.child(row("显示比例"))
-                .child(choices(
-                    "显示比例",
-                    &[
-                        (Scale::Fit, "等比适应"),
-                        (Scale::Pixels(100), "1:1"),
-                        (Scale::Pixels(125), "125%"),
-                        (Scale::Pixels(150), "150%"),
-                        (Scale::Pixels(175), "175%"),
-                        (Scale::Stretch, "铺满窗口"),
-                    ],
-                    controls.scale,
-                    |v, scale, cx| {
-                        v.live.controls.scale = scale;
-                        v.live.controls.pan = point(0.5, 0.5);
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .when(matches!(controls.scale, Scale::Pixels(_)), |p| {
-                    p.child(
-                        div()
-                            .text_color(rgb(MUTED))
-                            .text_size(px(12.))
-                            .child("画面超出窗口时，拖动左下角的导航框查看其他区域。"),
+                        .when(mbps > 0, |r| {
+                            r.child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(
+                                if selected && p.mbps != mbps {
+                                    "自定义".into()
+                                } else {
+                                    format!("{mbps} Mbps")
+                                },
+                            ))
+                        })
+                    }),
+                )
+                .child(separator())
+                .children([60, 45, 30, 24, 15, 10].into_iter().map(|fps| {
+                    option(
+                        ("fps", fps as usize),
+                        format!("{fps} 帧"),
+                        p.fps == fps,
+                        cx,
+                        move |v, _, cx| {
+                            set_profile(
+                                v,
+                                Profile {
+                                    fps,
+                                    ..v.live.profile
+                                },
+                                cx,
+                            )
+                        },
                     )
-                })
-                .when(!self.live.watch, |p| {
-                    p.child(
-                        row("允许本机键鼠控制").child(
-                            Switch::new("live-input")
-                                .accessibility_label("允许本机键鼠控制")
-                                .checked(!controls.paused)
-                                .color(rgb(0x347cff))
-                                .on_click(cx.listener(|v, enabled: &bool, w, cx| {
-                                    if !v.live.viewing() || v.live.watch {
-                                        return;
-                                    }
-                                    v.live.controls.paused = !*enabled;
-                                    v.show_center(false, w, cx);
-                                })),
-                        ),
-                    )
-                })
+                }))
+                .child(separator())
                 .child(
-                    row("显示实时连接信息").child(
-                        Switch::new("live-diagnostics")
-                            .accessibility_label("显示实时连接信息")
-                            .checked(controls.diagnostics)
-                            .color(rgb(0x347cff))
-                            .on_click(cx.listener(|v, checked: &bool, _, cx| {
-                                v.live.controls.diagnostics = *checked;
-                                cx.notify();
-                            })),
+                    item("live-reset", cx, |v, _, cx| {
+                        set_profile(v, Profile::default(), cx)
+                    })
+                    .child(crate::ui::glyph(Glyph::RefreshCw, INK))
+                    .child("恢复默认画质"),
+                )
+                .child(note(self.profile_hint(p))),
+            Sizing => body
+                .children(
+                    [
+                        (Scale::Fit, "自适应窗口"),
+                        (Scale::Pixels(100), "实际大小　1:1"),
+                        (Scale::Pixels(125), "缩放　125%"),
+                        (Scale::Pixels(150), "缩放　150%"),
+                        (Scale::Pixels(175), "缩放　175%"),
+                        (Scale::Stretch, "铺满窗口"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (scale, name))| {
+                        option(("scale", i), name, c.scale == scale, cx, move |v, w, cx| {
+                            v.live.controls.scale = scale;
+                            v.live.controls.pan = point(0.5, 0.5);
+                            v.show_center(false, w, cx);
+                        })
+                    }),
+                )
+                .child(separator())
+                .child(note("放大后可拖动左下角的导航框查看其他区域。")),
+            Bandwidth if !live.atlas => body.child(note(
+                "当前连接使用自动带宽。两台电脑和服务端升级后，可手动设置目标码率。",
+            )),
+            Bandwidth => body
+                .child(note("视频目标码率"))
+                .children([0, 1, 2, 4, 8, 14, 30, 50, 100].into_iter().map(|mbps| {
+                    option(
+                        ("mbps", mbps as usize),
+                        if mbps == 0 {
+                            "自动".into()
+                        } else {
+                            format!("{mbps} Mbps")
+                        },
+                        p.mbps == mbps,
+                        cx,
+                        move |v, _, cx| {
+                            set_profile(
+                                v,
+                                Profile {
+                                    mbps,
+                                    ..v.live.profile
+                                },
+                                cx,
+                            )
+                        },
+                    )
+                }))
+                .child(separator())
+                .child(note(
+                    live.profile_notice
+                        .unwrap_or("码率越低越省流量。画面变化较大时，帧率可能降低。"),
+                )),
+            Tools => body
+                .when(!live.watch, |b| {
+                    b.child(option(
+                        ("pause", 0),
+                        "暂停键鼠控制",
+                        c.paused,
+                        cx,
+                        |v, w, cx| {
+                            if v.live.viewing() && !v.live.watch {
+                                v.live.controls.paused = !v.live.controls.paused;
+                                v.show_center(false, w, cx);
+                            }
+                        },
+                    ))
+                })
+                .child(option(
+                    ("hud", 0),
+                    "显示网络状态",
+                    c.diagnostics,
+                    cx,
+                    |v, w, cx| {
+                        v.live.controls.diagnostics = !v.live.controls.diagnostics;
+                        v.show_center(false, w, cx);
+                    },
+                )),
+            More => body
+                .child(
+                    div().p_3().child(
+                        v_flex()
+                            .gap_2()
+                            .text_size(px(13.))
+                            .children(
+                                [
+                                    ("连接方式", route(stats).to_owned()),
+                                    ("画面", self.frame_size_label()),
+                                    ("接收帧率", format!("{:.0} fps", stats.fps)),
+                                    ("接收码率", bitrate(stats.kbps)),
+                                    (
+                                        "往返延迟",
+                                        if live.modern {
+                                            latency(stats)
+                                        } else {
+                                            "—".into()
+                                        },
+                                    ),
+                                    ("解码用时", format!("{:.1} ms", stats.decode_ms)),
+                                    ("丢包率", loss(stats)),
+                                ]
+                                .into_iter()
+                                .map(|(k, v)| row(k).child(v)),
+                            )
+                            .when_some(stats.region_pct, |b, n| {
+                                b.child(row("局部帧占比").child(format!("{n}%")))
+                            }),
                     ),
                 )
-        };
-        // Animate only the overlay, not the stage or its hit-test coordinates.
-        // A stable key survives incoming frames and in-place quality changes.
-        let card = div()
-            .id("live-panel")
-            .absolute()
-            .right_3()
-            .top_2()
-            .occlude()
-            .overflow_y_scroll()
-            .w(px(368.))
-            .max_h((w.viewport_size().height - px(BAR + 16.)).max(px(80.)))
-            .text_size(px(13.))
-            .text_color(rgb(INK))
-            .rounded_lg()
-            .bg(white())
-            .shadow_lg()
-            .border_1()
-            .border_color(rgb(LINE))
-            .child(body);
-        let card = if self.settings.reduce_motion {
-            card.into_any_element()
+                .when_some(stats.relay_reason, |b, text| b.child(note(text))),
+        }
+    }
+
+    pub(super) fn center_panel(&self, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let c = &self.live.controls;
+        let full = w.is_fullscreen();
+        let right = if cfg!(target_os = "macos") || full {
+            8.
         } else {
-            card.with_animation(
+            110.
+        };
+        let available = (w.viewport_size().height - px(BAR + 8.)).max(px(80.));
+        let root = panel("center-menu", right, 0., available)
+            .children(
+                [
+                    (Display, "显示屏 1", Glyph::LayoutDashboard),
+                    (Quality, "画质", Glyph::Eye),
+                    (Sizing, "窗口", Glyph::LayoutDashboard),
+                    (Bandwidth, "带宽", Glyph::Network),
+                    (Tools, "工具", Glyph::Settings),
+                    (More, "更多", Glyph::Info),
+                ]
+                .into_iter()
+                .map(|(section, name, g)| {
+                    v_flex()
+                        .flex_none()
+                        .child(
+                            item(("menu", section as usize), cx, move |v, _, cx| {
+                                v.live.controls.hover = None;
+                                v.live.controls.section = Some(section);
+                                cx.notify();
+                            })
+                            .on_hover(cx.listener(move |v, entered: &bool, _, cx| {
+                                v.hover_section(section, *entered, cx)
+                            }))
+                            .when(c.section == Some(section), |r| r.bg(rgb(0xeff2f5)))
+                            .child(if section == Display {
+                                icon(toolbar::SCREEN, INK).into_any_element()
+                            } else {
+                                crate::ui::glyph(g, INK).into_any_element()
+                            })
+                            .child(label(if section == Display {
+                                format!("{name}（{}）", self.frame_size_label())
+                            } else {
+                                name.to_owned()
+                            }))
+                            .child(crate::ui::glyph(Glyph::ChevronRight, MUTED)),
+                        )
+                        .when(section == Display, |b| b.child(separator()))
+                }),
+            )
+            .child(separator())
+            .child(
+                item("live-fullscreen", cx, |v, w, cx| {
+                    v.show_center(false, w, cx);
+                    w.toggle_fullscreen();
+                })
+                .child(icon(
+                    if full {
+                        toolbar::RESTORE
+                    } else {
+                        toolbar::FULL
+                    },
+                    INK,
+                ))
+                .child(label(if full { "退出全屏" } else { "全屏" }))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child("Ctrl+Alt+F"),
+                ),
+            )
+            .child(separator())
+            .child(
+                item("live-disconnect", cx, |v, w, cx| {
+                    v.stop_live(cx);
+                    if w.is_fullscreen() {
+                        w.toggle_fullscreen();
+                    }
+                })
+                .text_color(rgb(0xd63c44))
+                .child(icon(toolbar::END, 0xd63c44))
+                .child(if self.live.watch {
+                    "退出观看"
+                } else {
+                    "退出远控"
+                }),
+            );
+        let root = if self.settings.reduce_motion {
+            root.into_any_element()
+        } else {
+            root.with_animation(
                 "control-center-enter",
-                crate::ui::entrance(155),
-                |card, t| card.top(px(8. * t)).opacity(0.45 + 0.55 * t),
+                crate::ui::entrance(115),
+                |card, t| card.opacity(0.60 + 0.40 * t),
             )
             .into_any_element()
         };
-        // A dedicated backdrop consumes the dismissing click. The picture
-        // doesn't register any remote pointer handlers while the panel is open.
         div()
             .absolute()
             .top_0()
             .left_0()
             .size_full()
             .occlude()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .bg(rgba(0x081d340e))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, w, cx| {
-                            w.prevent_default();
-                            cx.stop_propagation();
-                            v.show_center(false, w, cx);
-                        }),
-                    ),
-            )
-            .child(card)
+            .child(div().absolute().top_0().left_0().size_full().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _, w, cx| {
+                    w.prevent_default();
+                    cx.stop_propagation();
+                    v.show_center(false, w, cx);
+                }),
+            ))
+            .child(root)
+            .when_some(c.section, |overlay, s| {
+                let top = match s {
+                    Display => 0.,
+                    Quality => 9.,
+                    _ => 9. + s as usize as f32 * ROW,
+                };
+                overlay.child(
+                    panel(
+                        "center-submenu",
+                        right + MENU - 1.,
+                        top,
+                        available - px(top),
+                    )
+                    .child(self.flyout(s, cx)),
+                )
+            })
     }
 }

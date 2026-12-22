@@ -8,7 +8,7 @@ mod toolbar;
 use super::{Input, Profile, Stats};
 use crate::{
     Desktop,
-    ui::{INK, LINE, MUTED},
+    ui::{INK, MUTED},
 };
 use gpui_kit::{
     component::{h_flex, v_flex},
@@ -26,6 +26,8 @@ use std::{
 pub(crate) struct Controls {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     menu: bool,
+    section: Option<panel::Section>,
+    hover: Option<(panel::Section, Task<()>)>,
     paused: bool,
     preset: bool,
     copied: bool,
@@ -192,7 +194,12 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         if self.live.controls.menu && event.keystroke.key == "escape" {
-            self.show_center(false, w, cx);
+            self.live.controls.hover = None;
+            if self.live.controls.section.take().is_some() {
+                cx.notify();
+            } else {
+                self.show_center(false, w, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -296,6 +303,8 @@ impl Desktop {
     fn show_center(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.release_live_input();
         self.live.controls.menu = show;
+        self.live.controls.section = None;
+        self.live.controls.hover = None;
         if !show {
             self.live.controls.preset = false;
             self.live.controls.copied = false;

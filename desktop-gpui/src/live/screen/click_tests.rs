@@ -65,7 +65,11 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
                 v.live.phase = Phase::Viewing;
                 v.live.link = Some(link);
                 v.live.modern = true;
+                v.settings.reduce_motion = true;
+                v.live.atlas = true;
+                v.live.regions = true;
                 v.live.sid = "test-session".into();
+                v.live.source_size = Some((2560, 1440));
                 v.live.peer = "Test".into();
                 v.live.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(
                     image::RgbaImage::new(2560, 1440),
@@ -79,53 +83,62 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
         .into();
     let app = desktop.unwrap();
     draw(&mut cx, h);
-    click(&mut cx, h, 692., 20.);
+    click(&mut cx, h, 760., 20.);
     cx.update(|cx| assert!(app.read(cx).live.controls.menu));
-    click(&mut cx, h, 747., 220.);
-    let Outbound::Signal(lock) = actions.try_recv().unwrap() else {
-        panic!()
-    };
-    assert_eq!(lock["height"], 1080);
-    assert_eq!(lock["auto"], false);
-    for (x, y, field, value) in [
-        (805., 220., "height", 1440),
-        (588., 220., "height", 540),
-        (870., 289., "quality", 95),
-        (870., 356., "fps", 60),
-    ] {
-        click(&mut cx, h, x, y);
+    click(&mut cx, h, 630., 61.);
+    for (y, value) in [(180., 1440), (212., 1080), (308., 540)] {
+        click(&mut cx, h, 340., y);
         let Outbound::Signal(msg) = actions.try_recv().unwrap() else {
             panic!()
         };
         assert_eq!(msg["type"], "profile");
-        assert_eq!(msg[field], value);
         assert_eq!(msg["sid"], "test-session");
+        assert_eq!(msg["height"], value);
+        assert_eq!(msg["auto"], true);
     }
-    click(&mut cx, h, 875., 390.);
+    click(&mut cx, h, 630., 102.);
+    click(&mut cx, h, 340., 102.);
     let Outbound::Signal(msg) = actions.try_recv().unwrap() else {
         panic!()
     };
-    assert_eq!(msg["auto"], true);
-    click(&mut cx, h, 770., 78.);
-    let Outbound::Signal(hd) = actions.try_recv().unwrap() else {
+    assert_eq!(msg["quality"], 95);
+    assert_eq!(msg["mbps"], 30);
+    assert_eq!(msg["auto"], false);
+    click(&mut cx, h, 340., 271.);
+    let Outbound::Signal(msg) = actions.try_recv().unwrap() else {
         panic!()
     };
-    assert_eq!(hd["height"], 1080);
-    assert_eq!(hd["quality"], 85);
-    assert_eq!(hd["fps"], 30);
-    assert_eq!(hd["auto"], false);
+    assert_eq!(msg["fps"], 60);
+    click(&mut cx, h, 630., 165.);
+    click(&mut cx, h, 340., 255.);
+    let Outbound::Signal(msg) = actions.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(msg["mbps"], 2);
+    assert_eq!(msg["fps"], 60);
+    click(&mut cx, h, 630., 102.);
+    click(&mut cx, h, 340., 472.);
+    let Outbound::Signal(msg) = actions.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(msg.get("mbps").is_none());
+    assert_eq!(msg["height"], 1080);
+    assert_eq!(msg["auto"], true);
     for paused in [true, false] {
-        click(&mut cx, h, 875., 532.);
+        click(&mut cx, h, 630., 198.);
+        click(&mut cx, h, 340., 198.);
         cx.update(|cx| assert_eq!(app.read(cx).live.controls.paused, paused));
         if paused {
             click(&mut cx, h, 460., 360.);
             assert!(actions.is_empty());
         }
-        click(&mut cx, h, 692., 20.);
+        click(&mut cx, h, 760., 20.);
     }
-    click(&mut cx, h, 695., 497.);
+    click(&mut cx, h, 630., 134.);
+    click(&mut cx, h, 340., 198.);
     cx.update(|cx| assert!(app.read(cx).live.controls.scale == Scale::Pixels(125)));
-    click(&mut cx, h, 210., 300.);
+    click(&mut cx, h, 760., 20.);
+    click(&mut cx, h, 50., 300.);
     cx.update(|cx| assert!(!app.read(cx).live.controls.menu));
     assert!(actions.is_empty());
     click(&mut cx, h, 460., 360.);
@@ -167,6 +180,8 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
     cx.update(|cx| {
         app.update(cx, |v, cx| {
             v.live.modern = false;
+            v.live.atlas = false;
+            v.live.regions = false;
             v.live.tools = true;
             v.live.source_size = None;
             v.live.preference = Some(path.clone());
@@ -176,14 +191,15 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
         })
     });
     draw(&mut cx, h);
-    click(&mut cx, h, 692., 20.);
-    click(&mut cx, h, 610., 305.);
+    click(&mut cx, h, 760., 20.);
+    click(&mut cx, h, 630., 61.);
+    click(&mut cx, h, 330., 222.);
     cx.update(|cx| assert!(app.read(cx).live.controls.preset));
-    click(&mut cx, h, 585., 220.);
+    click(&mut cx, h, 330., 282.);
     let data = crate::settings::read_config(&path).unwrap();
     assert_eq!(data["profile"]["height"], 540);
     std::fs::remove_file(path).unwrap();
-    click(&mut cx, h, 210., 300.);
+    click(&mut cx, h, 50., 300.);
     assert!(actions.is_empty());
     cx.update(|cx| {
         app.update(cx, |v, cx| {
@@ -244,6 +260,15 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
         assert!(pos.x > 0.5 && pos.y > 0.5, "pan {pos:?}")
     });
     assert!(actions.is_empty());
+    click(&mut cx, h, 760., 20.);
+    click(&mut cx, h, 630., 311.);
+    let Outbound::Signal(end) = actions.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["sid"], "test-session");
+    cx.update(|cx| assert!(!app.read(cx).live.engaged()));
+    assert!(actions.is_empty());
 }
 
 #[test]
@@ -270,10 +295,16 @@ fn center_gallery() {
                 cx.new(|cx| Desktop::new(w, cx))
             })
             .unwrap();
-        for (mode, modern, preset) in [
-            ("hd", true, false),
-            ("legacy", false, false),
-            ("preset", false, true),
+        use super::panel::Section::*;
+        for (mode, modern, preset, section) in [
+            ("hd", true, false, Display),
+            ("q", true, false, Quality),
+            ("s", true, false, Sizing),
+            ("bw", true, false, Bandwidth),
+            ("tools", true, false, Tools),
+            ("more", true, false, More),
+            ("legacy", false, false, Display),
+            ("preset", false, true, Display),
         ] {
             handle
                 .update(&mut cx, |v, _, cx| {
@@ -282,6 +313,9 @@ fn center_gallery() {
                     v.live.phase = Phase::Viewing;
                     v.live.peer = "设计工作站".into();
                     v.live.modern = modern;
+                    v.live.regions = modern;
+                    v.live.atlas = modern;
+                    v.live.controls.section = Some(section);
                     v.live.tools = true;
                     v.live.source_size = modern.then_some((1920, 1080));
                     v.live.controls.menu = true;

@@ -47,6 +47,17 @@ pub(super) fn attach(handle: AnyWindowHandle, desktop: &Entity<Desktop>, cx: &mu
     if handle
         .update(cx, move |_, window, cx| {
             window.on_window_should_close(cx, move |w, cx| {
+                // The session occupies the workspace. Closing it returns to
+                // the device list without terminating the resident app.
+                if let Some(v) = close.upgrade()
+                    && v.read(cx).live.viewing()
+                {
+                    v.update(cx, |v, cx| v.stop_live(cx));
+                    if w.is_fullscreen() {
+                        w.toggle_fullscreen();
+                    }
+                    return false;
+                }
                 let hide = close.upgrade().is_some_and(|v| {
                     let view = v.read(cx);
                     view.tray.is_some() && view.settings.close_to_tray && !view.live.engaged()
