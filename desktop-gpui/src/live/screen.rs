@@ -1,6 +1,9 @@
 //! Remote viewport. Use the image's actual GPUI layout for hit testing, including
 //! letterboxing, window decoration and DPI changes. Black bars are not targets.
-use super::Input;
+mod panel;
+mod toolbar;
+
+use super::{Input, Profile, Stats};
 use crate::{
     Desktop,
     ui::{INK, LINE, MUTED},
@@ -20,12 +23,29 @@ use std::{
 #[derive(Default)]
 pub(crate) struct Controls {
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    menu: bool,
+    diagnostics: bool,
+    scale: Scale,
+    pan: Point<f32>,
+    grab: Option<(Point<Pixels>, Point<f32>)>,
+    adjusting: bool,
+    fullscreen_key: bool,
     keys: HashSet<String>,
     buttons: [bool; 3],
     wheel: f32,
     last_move: Option<Instant>,
     pending: Option<(u16, u16)>,
     flush: Option<Task<()>>,
+}
+
+const BAR: f32 = 40.;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Scale {
+    #[default]
+    Fit,
+    Pixels(u16),
+    Stretch,
 }
 
 impl Controls {
@@ -90,12 +110,14 @@ fn key_name(key: &str) -> Option<(String, bool)> {
 
 impl Desktop {
     fn can_control(&self) -> bool {
-        self.active && !self.live.watch && self.live.image.is_some()
+        self.active && !self.live.watch && !self.live.controls.menu && self.live.image.is_some()
     }
 
     pub(crate) fn release_live_input(&mut self) {
         let controls = &mut self.live.controls;
         let held = !controls.keys.is_empty() || controls.buttons.contains(&true);
+        controls.grab = None;
+        controls.adjusting = false;
         controls.keys.clear();
         controls.buttons.fill(false);
         controls.wheel = 0.;
@@ -138,6 +160,14 @@ impl Desktop {
     }
 
     fn live_key(&mut self, stroke: &Keystroke, down: bool, cx: &mut Context<Self>) {
+        if self.live.controls.menu {
+            if down && stroke.key == "escape" {
+                self.live.controls.menu = false;
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.can_control()
             && let Some((key, shift)) = key_name(&stroke.key)
         {
@@ -154,11 +184,37 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn live_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    pub(crate) fn live_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = event.keystroke.modifiers;
+        if event.keystroke.key.eq_ignore_ascii_case("f")
+            && mods.control
+            && mods.alt
+            && !mods.shift
+            && !mods.platform
+            && !event.prefer_character_input
+        {
+            if !event.is_held {
+                self.live.controls.fullscreen_key = true;
+                self.show_center(false, w, cx);
+                w.toggle_fullscreen();
+            }
+            cx.stop_propagation();
+            return;
+        }
         self.live_key(&event.keystroke, true, cx);
     }
 
     pub(crate) fn live_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        if self.live.controls.fullscreen_key && event.keystroke.key.eq_ignore_ascii_case("f") {
+            self.live.controls.fullscreen_key = false;
+            cx.stop_propagation();
+            return;
+        }
         self.live_key(&event.keystroke, false, cx);
     }
 
@@ -231,8 +287,21 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn live_screen(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn show_center(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.release_live_input();
+        self.live.controls.menu = show;
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn live_screen(
+        &self,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let controls = &self.live.controls;
         let mut stage = div()
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -242,21 +311,83 @@ impl Desktop {
             .overflow_hidden()
             .bg(rgb(0x101721))
             .text_color(rgb(0xc3d4ec));
-        let label = if let Some(image) = &self.live.image {
+        let mut navigator = None;
+        if let Some(image) = &self.live.image {
             let dimensions = image.size(0);
-            let bounds = self.live.controls.bounds.clone();
+            let bounds = controls.bounds.clone();
+            let scale = controls.scale;
+            let mut picture = img(image.clone()).size_full();
+            if let Scale::Pixels(percent) = scale {
+                let factor = f32::from(percent) / (100. * w.scale_factor());
+                let view = size(
+                    w.viewport_size().width,
+                    (w.viewport_size().height - px(BAR)).max(px(1.)),
+                );
+                let source = size(
+                    px(dimensions.width.0 as f32 * factor),
+                    px(dimensions.height.0 as f32 * factor),
+                );
+                let geometry = native_bounds(source, view, controls.pan);
+                picture = picture
+                    .absolute()
+                    .left(geometry.origin.x)
+                    .top(geometry.origin.y)
+                    .w(source.width)
+                    .h(source.height);
+                if source.width > view.width || source.height > view.height {
+                    navigator = Some(self.navigator(view, source, cx));
+                    if self.live.watch && !controls.menu {
+                        stage = stage
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|v, e: &MouseDownEvent, w, cx| {
+                                    w.focus(&v.focus, cx);
+                                    w.prevent_default();
+                                    v.live.controls.grab = Some((e.position, v.live.controls.pan));
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
+                                let ctl = &mut v.live.controls;
+                                if e.pressed_button != Some(MouseButton::Left) {
+                                    ctl.grab = None;
+                                    return;
+                                }
+                                if let Some((start, original)) = ctl.grab {
+                                    let delta = e.position - start;
+                                    let axis = |p: f32, d: Pixels, extent: Pixels| {
+                                        (p - d / extent.max(px(1.))).clamp(0., 1.)
+                                    };
+                                    ctl.pan = point(
+                                        axis(original.x, delta.x, source.width - view.width),
+                                        axis(original.y, delta.y, source.height - view.height),
+                                    );
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|v, _, _, _| v.live.controls.grab = None),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|v, _, _, _| v.live.controls.grab = None),
+                            );
+                    }
+                }
+            }
+            let fit = move || match scale {
+                Scale::Fit => ObjectFit::Contain,
+                Scale::Stretch | Scale::Pixels(_) => ObjectFit::Fill,
+            };
             stage = stage
-                .child(
-                    img(image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                )
+                .child(picture.object_fit(fit()))
                 .on_children_prepainted(move |children, _, _| {
                     if let Some(&rect) = children.first() {
-                        bounds.set(ObjectFit::Contain.get_bounds(rect, dimensions));
+                        bounds.set(fit().get_bounds(rect, dimensions));
                     }
                 });
-            if !self.live.watch {
+            if !self.live.watch && !controls.menu {
                 stage = stage
                     .on_mouse_move(cx.listener(|v, event, _, cx| v.live_motion(event, cx)))
                     .on_scroll_wheel(cx.listener(|v, event, _, _| v.live_wheel(event)));
@@ -284,68 +415,142 @@ impl Desktop {
                         .on_mouse_up_out(button, cx.listener(release));
                 }
             }
-            format!("{} × {}", dimensions.width.0, dimensions.height.0)
         } else {
             stage = stage.child("正在等待对方的桌面画面…");
-            "连接中".into()
-        };
-        let mode = if self.live.watch {
-            "仅观看"
-        } else {
-            "远程控制"
-        };
-        let tools = h_flex()
-            .h(px(44.))
-            .flex_shrink_0()
-            .px_4()
-            .gap_3()
-            .bg(white())
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .text_size(px(13.))
-            .text_color(rgb(INK))
-            .child(
-                div()
-                    .rounded_md()
-                    .bg(rgb(0xe7f3ff))
-                    .text_color(rgb(0x215ecc))
-                    .px_2()
-                    .py_1()
-                    .child(mode),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.live.peer.clone()),
-            )
-            .child(div().text_color(rgb(MUTED)).child(label))
-            .child(
-                div()
-                    .id("live-disconnect")
-                    .rounded_md()
-                    .px_3()
-                    .py_1()
-                    .cursor_pointer()
-                    .bg(rgb(0xffedef))
-                    .text_color(rgb(0xbc2937))
-                    .hover(|s| s.bg(rgb(0xffdbdf)))
-                    .child("断开连接")
-                    .on_click(cx.listener(|v, _, _, cx| v.stop_live(cx))),
-            );
-        v_flex()
-            .w_full()
+        }
+
+        let canvas = div()
+            .relative()
             .flex_1()
             .min_h_0()
-            .child(tools)
+            .w_full()
+            .flex()
+            .flex_col()
             .child(stage)
+            .children(navigator)
+            .when(
+                self.live.watch && !controls.menu && self.live.image.is_some(),
+                |c| c.child(self.zoom_tools(cx)),
+            )
+            .when(controls.diagnostics && !controls.menu, |c| {
+                c.child(self.stats_overlay())
+            })
+            .when(controls.menu, |c| c.child(self.center_panel(w, cx)));
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(self.session_bar(w, cx))
+            .child(canvas)
     }
+
+    // Use a small, local navigation pad to move a 1:1 image without stealing
+    // the wheel or altering the position of the remote cursor.
+    fn navigator(
+        &self,
+        view: Size<Pixels>,
+        source: Size<Pixels>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let factor = (px(124.) / source.width).min(px(86.) / source.height);
+        let width = source.width * factor;
+        let height = source.height * factor;
+        let pan = self.live.controls.pan;
+        let frame = size(
+            (view.width * factor).min(width),
+            (view.height * factor).min(height),
+        );
+        let rect = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+        let read = rect.clone();
+        let drag = move |v: &mut Self, pos: Point<Pixels>, cx: &mut Context<Self>| {
+            let p = pos - read.get().origin;
+            let axis = |a: Pixels, full: Pixels, part: Pixels| {
+                ((a - part / 2.) / (full - part).max(px(1.))).clamp(0., 1.)
+            };
+            v.live.controls.pan = point(
+                axis(p.x, width, frame.width),
+                axis(p.y, height, frame.height),
+            );
+            cx.notify();
+        };
+        let press = drag.clone();
+        div()
+            .absolute()
+            .left_3()
+            .bottom_3()
+            .bg(rgba(0x101721d0))
+            .rounded_md()
+            .p_2()
+            .occlude()
+            .child(
+                div()
+                    .relative()
+                    .w(width)
+                    .h(height)
+                    .bg(rgba(0xffffff30))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, _| v.live.controls.adjusting = false),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|v, _, _, _| v.live.controls.adjusting = false),
+                    )
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, e: &MouseDownEvent, w, cx| {
+                            w.prevent_default();
+                            v.live.controls.adjusting = true;
+                            press(v, e.position, cx);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(move |v, e: &MouseMoveEvent, _, cx| {
+                        if v.live.controls.adjusting && e.pressed_button == Some(MouseButton::Left)
+                        {
+                            drag(v, e.position, cx);
+                        }
+                    }))
+                    .child(div().absolute().top_0().left_0().size_full())
+                    .child(
+                        div()
+                            .absolute()
+                            .left((width - frame.width) * pan.x)
+                            .top((height - frame.height) * pan.y)
+                            .w(frame.width)
+                            .h(frame.height)
+                            .border_1()
+                            .border_color(white())
+                            .bg(rgba(0x4287ff65)),
+                    )
+                    .on_children_prepainted(move |items, _, _| {
+                        if let Some(bounds) = items.first() {
+                            rect.set(*bounds)
+                        }
+                    }),
+            )
+    }
+}
+
+fn native_bounds(source: Size<Pixels>, view: Size<Pixels>, pan: Point<f32>) -> Bounds<Pixels> {
+    let offset = |delta: Pixels, pos: f32| {
+        if delta >= px(0.) {
+            delta / 2.
+        } else {
+            delta * pos.clamp(0., 1.)
+        }
+    };
+    Bounds::new(
+        point(
+            offset(view.width - source.width, pan.x),
+            offset(view.height - source.height, pan.y),
+        ),
+        source,
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Controls, key_name};
+    use super::{Controls, key_name, native_bounds, toolbar};
     use gpui_kit::{Bounds, DevicePixels, ObjectFit, point, px, size};
 
     #[test]
@@ -368,6 +573,38 @@ mod tests {
             controls.position(point(px(901.), px(0.)), true),
             Some((65535, 0))
         );
+    }
+
+    #[test]
+    fn native_size_centers_small_axes_and_preserves_panned_edges() {
+        let controls = Controls::default();
+        let view = size(px(800.), px(600.));
+        let source = size(px(1920.), px(540.));
+        let bounds = native_bounds(source, view, point(1., 0.));
+        assert_eq!(bounds.origin, point(px(-1120.), px(30.)));
+        controls.bounds.set(bounds);
+        assert_eq!(controls.position(point(px(0.), px(20.)), false), None);
+        assert_eq!(
+            controls.position(point(px(799.), px(569.)), false),
+            Some((65535, 65535))
+        );
+        controls
+            .bounds
+            .set(native_bounds(source, view, point(0., 1.)));
+        assert_eq!(
+            controls.position(point(px(0.), px(30.)), false),
+            Some((0, 0))
+        );
+    }
+
+    #[test]
+    fn telemetry_formats_elapsed_time_and_leaves_unknown_values_empty() {
+        let stats = Default::default();
+        assert_eq!(toolbar::loss(&stats), "—");
+        assert_eq!(toolbar::latency(&stats), "测量中");
+        assert_eq!(toolbar::elapsed(3661), "01:01:01");
+        assert_eq!(toolbar::bitrate(1500.), "1.5 Mbps");
+        assert_eq!(toolbar::bitrate(450.), "450 Kbps");
     }
 
     #[test]

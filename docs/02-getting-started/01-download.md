@@ -3,13 +3,13 @@
 > **状态** — CURRENT · 现行客户端试用和选包指南<br>
 > **对应代码** — [桌面客户端](../../desktop-gpui/README.md) · [移动构建](../../.github/workflows/lumapier-source.yml) · [制品验收](../../.github/workflows/lumapier-verify.yml)<br>
 > **维护提示** — 下载入口、包名、签名、安装行为或平台验证范围变化时更新本页。<br>
-> **最后验证** — 2026-12-21
+> **最后验证** — 2026-12-22（桌面版 v0.1.2 源码核对）
 
 ## 一、选择适合设备的包
 
 ### 1、当前桌面客户端
 
-在[发行页](https://github.com/xjfyt/LumaPier/releases)核对版本、平台附件和校验文件。使用新版设备目录和协助功能需桌面版 v0.1.1 及配套服务端。
+在[发行页](https://github.com/xjfyt/LumaPier/releases)核对版本、平台附件和校验文件。使用局域网直连和会话内画质调节，请先升级配套服务端，再将两端升级至桌面版 v0.1.2。
 
 如需测试构建，从 [LumaPier 桌面构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-gpui.yml)选择可信的 `master` 提交，确认对应平台作业通过。在「制品」中下载对应条目，解开外层 ZIP，先对照 `SHA256SUMS` 核对准备使用的文件。
 
@@ -21,7 +21,9 @@
 
 可用架构以实际构建为准。校验时将下载文件的 SHA-256 与对应版本和平台的摘要逐项核对。Windows 可用 `Get-FileHash .\LumaPierSetup.exe -Algorithm SHA256`。macOS 应用使用本地临时签名，未做发行公证。
 
-安装前先退出旧版程序，包括 Windows 托盘中的进程。启动后在「设置 → 常规」核对版本，在「设置 → 网络」核对站点。各台电脑用同一个账号登录，在「开始协助」查看本机 ID，在「我的设备」选择另一台在线电脑。Windows 和 macOS 支持接收协助。Linux 目前仅可发起连接。授权、断开及故障排查见[桌面使用说明](../../desktop-gpui/README.md)。
+安装前先退出旧版程序，包括 Windows 托盘中的进程。启动后在「设置 → 常规」核对版本，在「设置 → 网络」核对站点。各台电脑用同一个账号登录，在「开始协助」查看本机 ID，在「我的设备」选择另一台在线电脑。Windows 和 macOS 支持接收协助。Linux 目前仅可发起连接。同账号设备默认允许免确认连接，若要逐次批准，在被控电脑「设置 → 安全」关闭对应选项。
+
+**保留登录状态**　从 v0.1.1 升级需要先登录一次。Windows 和 macOS 默认开启「保持登录」，后续覆盖安装前退出程序即可。保留原系统用户、配置和系统凭据库，重启后会向服务端核验会话。退出登录或安全锁定会清除保存的登录信息。授权、断开及故障排查见[桌面使用说明](../../desktop-gpui/README.md)。
 
 ### 2、移动端与历史桌面包
 
@@ -111,7 +113,7 @@
 
 ## 四、历史版本的更新、退出与卸载
 
-- **换版本前**先退出账户并保存要保留的设置。旧版 Windows 安装可能仍名为 RustDesk，卸载前核对应用路径、服务和版本。其他平台仍可能使用原应用标识。Android 各次构建的临时签名可能不同，出现无法覆盖安装时请换用独立测试设备，不要为安装测试包删除正在使用的版本。
+- **旧版 RustDesk 换版本前**先退出账户并保存要保留的设置。旧版 Windows 安装可能仍名为 RustDesk，卸载前核对应用路径、服务和版本。其他平台仍可能使用原应用标识。Android 各次构建的临时签名可能不同，出现无法覆盖安装时请换用独立测试设备，不要为安装测试包删除正在使用的版本。
 - **便携版**先从托盘或菜单完全退出程序，再移除本次解压目录或 AppImage。确认目录中没有需要保留的私有配置。移除这些文件不会一并清理原版的用户设置。
 - **已安装版本**请从 [Windows 已安装的应用](https://support.microsoft.com/en-us/windows/apps/uninstall-or-remove-apps-and-programs-in-windows)、[Mac 应用程序](https://support.apple.com/en-cn/guide/mac-help/mh35835/mac)、Linux 软件管理器、[Android 应用管理](https://support.google.com/android/answer/2521768?hl=zh-Hans)或 iOS 系统应用管理中卸载。卸载前确认对象和影响，避免中断他人的协助会话。
 

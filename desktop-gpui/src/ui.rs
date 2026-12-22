@@ -192,11 +192,10 @@ impl Render for Desktop {
             return v_flex()
                 .size_full()
                 .track_focus(&self.focus)
-                .on_key_down(cx.listener(|v, event, _, cx| v.live_key_down(event, cx)))
+                .on_key_down(cx.listener(|v, event, w, cx| v.live_key_down(event, w, cx)))
                 .on_key_up(cx.listener(|v, event, _, cx| v.live_key_up(event, cx)))
                 .on_modifiers_changed(cx.listener(|v, event, _, _| v.live_modifiers(event)))
-                .child(self.title_bar(cx))
-                .child(self.live_screen(cx));
+                .child(self.live_screen(w, cx));
         }
         self.details.fit_height(w.viewport_size().height);
         let compact = w.viewport_size().width < px(900.);

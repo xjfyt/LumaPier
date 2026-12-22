@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 原生客户端、Windows 工具与 RustDesk 1.5.5 接入约定<br>
 > **对应代码** — [桌面账号](../../desktop-gpui/src/account.rs)、[桌面通道](../../desktop-gpui/src/account/socket.rs)、[原生首次接入](../../src/public_profile.rs)、[构建校验](../../src/public_profile/format.rs)、[Profile.cs](../../tools/lumapier-windows/Profile.cs)、[Client.cs](../../tools/lumapier-windows/Client.cs)、[ApiHealth.cs](../../tools/lumapier-windows/ApiHealth.cs)<br>
 > **维护提示** — 配置字段、路径、权限、健康响应或原版客户端版本变化时复测。<br>
-> **最后验证** — 2026-12-21（本轮相关改动，历史验收按原日期）
+> **最后验证** — 2026-12-22（桌面版 v0.1.2 源码核对，历史验收按原日期）
 
 ## 一、配置输入与输出
 
@@ -71,7 +71,7 @@ LumaPierServer 的新接口只返回服务与数据库状态，反向代理可�
 
 桌面端和移动端在新配置目录首次启动时一次写入四项网络设置。用户可在网络设置中更换服务器或清空配置。保留配置目录升级、重新安装或重启时，已有身份文件、网络配置或本地账户设置都会阻止再次预填。定制文件、Windows 文件名携带的配置和手动导入优先。预设仅指定服务地址和公钥，登录和远程授权仍需单独完成。
 
-## 六、桌面版 v0.1.1 的设备注册与会话
+## 六、桌面版 v0.1.2 的设备注册与会话
 
 [桌面工作区](../../desktop-gpui/src/main.rs)从构建变量 `LUMAPIER_PUBLIC_PROFILE` 的 JSON 对象中仅读取 `api`，值为可信的 HTTPS 根地址。未提供预设时，在「设置 → 网络」保存站点。此工作区使用 LumaPierServer 分配的设备编号，无需填写原版 ID 服务器、密钥或中继设置。
 
@@ -80,10 +80,16 @@ LumaPierServer 的新接口只返回服务与数据库状态，反向代理可�
 | 登录后注册 | `POST /api/desktop/register` | 请求体为 `{}`。服务端根据原生登录的账号与本站安装标识分配 10 位数字字符串 `id`。保留原配置可重复注册 |
 | 同步设备 | `GET /api/desktop/devices` | `data` 只含本人设备，包含本机。客户端核对 `local_id` 与注册结果，排除本机和重复编号 |
 | 保存备注或收藏 | `POST /api/desktop/preference` | 提交设备 `id`、`expected_version` 和 `alias` 或 `favorite`。版本冲突后先刷新 |
-| 保持在线与远程协助 | `GET /api/desktop/live` | 同站点 WSS 升级，承载请求与确认、主屏画面及受限键鼠输入。观看模式只收画面 |
+| 保持在线与远程协助 | `GET /api/desktop/live` | 同站点 WSS 升级，用于授权、在线检查、直连协商和中转。观看模式禁用键鼠控制 |
 
 [安装标识](../../desktop-gpui/src/account/identity.rs)按站点在当前系统用户目录保存随机 UUID。它与设备 ID、电脑名和登录凭据分别使用。不要跨电脑复制该配置。注册、目录、偏好和 WSS 握手都使用同一原生登录的授权请求头，禁止把凭据放进 URL 或记录完整请求头。
 
-反向代理需向上游转发授权请求头，允许 `/api/desktop/live` 的 WebSocket 升级和长连接。登录服务检测成功只能说明 HTTP 接口可达。在线状态和会话路由在服务端进程内维护，应将所有桌面请求送至同一实例。服务端重启会断开活动会话，恢复在线后需重新发起。画面与输入经服务器中转，TLS 仅覆盖各端与服务器间的连接。部署与数据库变更见 [LumaPierServer](https://github.com/xjfyt/LumaPierServer)。
+Windows 和 macOS 默认通过[系统凭据库](../../desktop-gpui/src/account/remembered.rs)保存登录会话。启动后核对站点和安装标识，使用 `GET /api/user/info` 核对账号，再恢复桌面登记。服务端保留对会话的到期和撤销控制。配置目录中的安装标识不能恢复登录。
+
+反向代理需向上游转发授权请求头和 `X-LumaPier-Desktop: 2`，允许 `/api/desktop/live` 的 WebSocket 升级和长连接。登录服务检测成功只能说明 HTTP 接口可达。在线状态和会话路由在服务端进程内维护，应将所有桌面请求送至同一实例。服务端重启会断开活动会话，恢复在线后需重新发起。
+
+被控端依据站点返回的账号关系决定是否弹出确认。v0.1.2 默认允许同账号免确认，可在本机关闭，跨账号始终逐次确认。两端声明支持协议 v2，且服务端在接受后的 `started` 返回 `v=2`，才启用 `profile` 画面参数和 `probe`、`echo` 往返测量。与 v0.1.1 混用时继续走原有 WSS 中转。
+
+仅同账号的 v2 会话可通过 `lan` 交换临时公钥证书和候选地址。[局域网传输](../../desktop-gpui/src/live/lan.rs)只尝试当前私有 IPv4 子网内对端公布的地址，使用会话证书双向认证的 QUIC。失败时用 `relay` 通知对方切回 WSS，不能绕过站点授权。经服务器中转的内容对服务器可见。部署与数据库变更见 [LumaPierServer](https://github.com/xjfyt/LumaPierServer)。
 
 [返回文档中心](../README.md)
