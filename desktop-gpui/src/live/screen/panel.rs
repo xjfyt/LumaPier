@@ -354,6 +354,35 @@ impl Desktop {
                         })),
                 ),
             );
+        // Animate only the overlay, not the stage or its hit-test coordinates.
+        // A stable key survives incoming frames and in-place quality changes.
+        let card = div()
+            .id("live-panel")
+            .absolute()
+            .right_3()
+            .top_2()
+            .occlude()
+            .overflow_y_scroll()
+            .w(px(368.))
+            .max_h((w.viewport_size().height - px(BAR + 16.)).max(px(80.)))
+            .text_size(px(13.))
+            .text_color(rgb(INK))
+            .rounded_lg()
+            .bg(white())
+            .shadow_lg()
+            .border_1()
+            .border_color(rgb(LINE))
+            .child(body);
+        let card = if self.settings.reduce_motion {
+            card.into_any_element()
+        } else {
+            card.with_animation(
+                "control-center-enter",
+                crate::ui::entrance(155),
+                |card, t| card.top(px(8. * t)).opacity(0.45 + 0.55 * t),
+            )
+            .into_any_element()
+        };
         // A dedicated backdrop consumes the dismissing click. The picture
         // doesn't register any remote pointer handlers while the panel is open.
         div()
@@ -378,24 +407,6 @@ impl Desktop {
                         }),
                     ),
             )
-            .child(
-                div()
-                    .id("live-panel")
-                    .absolute()
-                    .right_3()
-                    .top_2()
-                    .occlude()
-                    .overflow_y_scroll()
-                    .w(px(368.))
-                    .max_h((w.viewport_size().height - px(BAR + 16.)).max(px(80.)))
-                    .text_size(px(13.))
-                    .text_color(rgb(INK))
-                    .rounded_lg()
-                    .bg(white())
-                    .shadow_lg()
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .child(body),
-            )
+            .child(card)
     }
 }

@@ -182,7 +182,7 @@ impl Desktop {
                         .child("设备动态"),
                 );
                 if self.chrome.changes.is_empty() {
-                    items = items.child(hint("本次登录后暂无设备变动").px(px(10.)).pb_2());
+                    items = items.child(hint("暂无设备变动").px(px(10.)).pb_2());
                 } else {
                     items = items.children(
                         self.chrome
@@ -327,6 +327,8 @@ impl Desktop {
             Menu::User => "account",
             Menu::More => "more",
         };
+        // The kit animates the popup surface once per open and uses the
+        // app reduce-motion flag. Keep the menu contents on that same clock.
         Popover::new(id)
             .anchor(Anchor::TopRight)
             .p(px(4.))
@@ -536,6 +538,29 @@ mod click_tests {
         cx.update(|cx| assert!(app.read(cx).page == Page::Local));
         click(&mut cx, h, 505., 389.);
         cx.update(|cx| assert!(app.read(cx).page == Page::Recent));
+
+        // Changing the preference also stops the kit's own popup animation.
+        // A closed group must leave no stale targets above the next section.
+        cx.update(|cx| {
+            app.update(cx, |v, cx| {
+                v.change_preference(cx, |s| s.reduce_motion = true)
+            });
+            assert!(cx.reduce_motion());
+        });
+        draw(&mut cx, h);
+        click(&mut cx, h, 52., 74.);
+        cx.update(|cx| assert!(!app.read(cx).devices_expanded));
+        click(&mut cx, h, 52., 154.);
+        cx.update(|cx| assert!(app.read(cx).page == Page::Assist));
+        click(&mut cx, h, 52., 74.);
+        click(&mut cx, h, 52., 154.);
+        cx.update(|cx| {
+            assert!(app.read(cx).page == Page::Directory);
+            app.update(cx, |v, cx| {
+                v.change_preference(cx, |s| s.reduce_motion = false)
+            });
+            assert!(!cx.reduce_motion());
+        });
     }
 
     #[test]

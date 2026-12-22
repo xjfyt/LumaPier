@@ -26,6 +26,28 @@ pub(super) fn apply_theme(cx: &mut App) {
     });
 }
 
+// GPUI retains animation state by element id while the element is mounted.
+// Keep clocks independent of directory refreshes, hover and incoming frames.
+pub(super) fn entrance(ms: u64) -> Animation {
+    Animation::new(Duration::from_millis(ms)).with_easing(|t| 1. - (1. - t).powi(3))
+}
+
+// Critically damped. Retargeting keeps the current velocity on rapid clicks.
+pub(super) fn move_to(target: f32) -> SpringAnimation<f32> {
+    SpringAnimation::new(SpringConfig::new(1600., 80., 1.)).to(target)
+}
+
+pub(super) fn reveal(panel: Div, key: (&'static str, usize), reduced: bool) -> AnyElement {
+    if reduced {
+        return panel.into_any_element();
+    }
+    panel
+        .with_animation(key, entrance(175), |d, t| {
+            d.relative().top(px(5. * (1. - t))).opacity(0.72 + 0.28 * t)
+        })
+        .into_any_element()
+}
+
 pub(super) fn title(text: impl Into<SharedString>) -> Div {
     v_flex()
         .text_size(px(22.))
@@ -179,11 +201,6 @@ impl Desktop {
                         .on_click(cx.listener(|v, _, _, cx| v.resume_login(cx))),
                 );
             }
-            if self.settings.allow_account && cfg!(any(windows, target_os = "macos")) {
-                card = card.child(hint(
-                    "登录后，同账号设备可直接控制本机。可在设置 → 安全中关闭。",
-                ));
-            }
             if self.providers.is_empty() {
                 card = card.child(
                     Button::new("discover")
@@ -266,16 +283,26 @@ impl Render for Desktop {
             Page::Settings => self.settings_page(cx),
             Page::Displays => self.displays_page(cx),
         };
-        let current = if self.settings.reduce_motion {
-            current.into_any_element()
-        } else {
-            current
-                .with_animation(
-                    ("page", self.page as usize),
-                    Animation::new(Duration::from_millis(140)),
-                    |panel, progress| panel.opacity(0.65 + 0.35 * progress),
+        let current = match self.page {
+            // Settings animates just the active tab body, so its buttons stay still.
+            Page::Settings => current.into_any_element(),
+            Page::Device => {
+                let device = self
+                    .directory
+                    .selected()
+                    .and_then(|d| d.row_id)
+                    .unwrap_or(0);
+                reveal(
+                    current,
+                    ("device-page", device as usize),
+                    self.settings.reduce_motion,
                 )
-                .into_any_element()
+            }
+            _ => reveal(
+                current,
+                ("page", self.page as usize),
+                self.settings.reduce_motion,
+            ),
         };
         let viewport = v_flex()
             .flex_1()
@@ -311,6 +338,10 @@ impl Render for Desktop {
             }))
             .child(self.title_bar(cx))
             .when(self.live.engaged(), |root| root.child(self.live_banner(cx)))
+            .when(self.transfer.busy(), |root| {
+                root.child(self.transfer_banner(cx))
+            })
+            .when(self.power.busy(), |root| root.child(self.power_banner(cx)))
             .child(
                 h_flex()
                     .w_full()

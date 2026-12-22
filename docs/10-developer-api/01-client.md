@@ -93,8 +93,22 @@ Windows 和 macOS 默认通过[系统凭据库](../../desktop-gpui/src/account/r
 
 反向代理需向上游转发授权请求头和 `X-LumaPier-Desktop: 2`，允许 `/api/desktop/live` 的 WebSocket 升级和长连接。登录服务检测成功只能说明 HTTP 接口可达。在线状态和会话路由在服务端进程内维护，应将所有桌面请求送至同一实例。服务端重启会断开活动会话，恢复在线后需重新发起。
 
-被控端依据站点返回的账号关系决定是否弹出确认。v0.1.2 默认允许同账号免确认，可在本机关闭，跨账号始终逐次确认。两端声明支持协议 v2，且服务端在接受后的 `started` 返回 `v=2`，才启用 `profile` 画面参数和 `probe`、`echo` 往返测量。与 v0.1.1 混用时继续走原有 WSS 中转。
+被控端依据站点返回的账号关系决定是否弹出确认。两端声明支持协议 v2，且服务端在接受后的 `started` 返回 `v=2`，才启用 `profile` 画面参数和 `probe`、`echo` 往返测量。与 v0.1.1 混用时继续走原有 WSS 中转。
 
 仅同账号的 v2 会话可通过 `lan` 交换临时公钥证书和候选地址。[局域网传输](../../desktop-gpui/src/live/lan.rs)只尝试当前私有 IPv4 子网内对端公布的地址，使用会话证书双向认证的 QUIC。失败时用 `relay` 通知对方切回 WSS，不能绕过站点授权。经服务器中转的内容对服务器可见。部署与数据库变更见 [LumaPierServer](https://github.com/xjfyt/LumaPierServer)。
+
+## 七、同账号设备工具
+
+服务端对支持工具的 v2 客户端返回 `ready.tools=true`。客户端据此显示可用状态，目标能力、账号归属和占用情况由服务端再次校验。工具消息经 `/api/desktop/live` 发送。服务端未声明工具能力或目标仍使用 v0.1.1 时，请先升级。
+
+| 操作 | 请求与处理 |
+| --- | --- |
+| [快速启动](../../desktop-gpui/src/live/desktop_tools.rs) | 点击快捷项先建立同账号控制会话，收到 `started` 后发送一次 `app`，包含 `sid` 和 `app` 枚举值。仅支持 `files`、`notes`、`calculator`、`monitor`。目标按[本地应用映射](../../desktop-gpui/src/known_apps.rs)处理并回送 `app_result`。观看模式不能调用 |
+| [单文件传输](../../desktop-gpui/src/transfer.rs) | 从空闲设备发 `file_offer`，携带目标 `id`、基础文件名 `name`、字节数 `size` 和小写十六进制 `sha256`。收到 `file_waiting` 后等待目标主动选择新路径并发 `file_accept`。双方收到 `file_started` 后开始逐块传输 |
+| [电源请求](../../desktop-gpui/src/power.rs) | 从空闲设备发 `power_request`，携带目标 `id` 和 `action`（`restart` 或 `shutdown`）。目标收到 `power_offer` 后手动批准，回送 `power_result`。收到 `power_ended` 且原因为 `completed` 才尝试打开系统窗口。此结果不能用来判断电脑是否已经重启或关机 |
+
+文件和电源请求使用独立任务编号，双方不能同时处于远控或其他任务中。使用 `file_end`、`power_end` 取消或拒绝。超时、取消、断线后需重新发起。
+
+[文件块](../../desktop-gpui/src/transfer/wire.rs)以 `LPF1`、36 字节 UUID 文本和大端 `u64` 起始偏移开头。文件为 1 字节至 64 MiB，文件名最多 240 个 UTF-8 字节。每块最多 64 KiB，仅通过 WSS 中转，收到累计字节数 `file_ack.offset` 后才发送下一块。末块由[接收端](../../desktop-gpui/src/transfer/storage.rs)核对 SHA-256，在目标目录准备临时文件，以硬链接创建尚不存在的最终文件后再确认。若文件已保存但最终确认未送达，应先在接收端检查。原生桌面文件请求与旧协议文件管理独立。
 
 [返回文档中心](../README.md)

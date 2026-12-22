@@ -323,29 +323,46 @@ pub(super) fn item(
 impl Desktop {
     pub(super) fn settings_page(&self, cx: &Context<Self>) -> Div {
         let tab = self.settings.tab;
-        let mut tabs = h_flex().gap(px(16.)).flex_none();
+        const SLOT: f32 = 64.;
+        const GAP: f32 = 8.;
+        const MARK: f32 = 24.;
+        let mut tabs = h_flex().relative().gap(px(GAP)).pb(px(3.)).flex_none();
         for (index, (key, label)) in TABS.into_iter().enumerate() {
             tabs = tabs.child(
-                v_flex()
-                    .items_center()
-                    .child(
-                        Button::new(("settings-tab", index))
-                            .ghost()
-                            .label(label)
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                v.settings.select_tab(key);
-                                cx.notify();
-                            })),
-                    )
+                Button::new(("settings-tab", index))
+                    .ghost()
+                    .w(px(SLOT))
+                    .accessibility_label(label)
                     .child(
                         div()
-                            .h(px(3.))
-                            .w(px(24.))
-                            .rounded_full()
-                            .when(tab == key, |d| d.bg(rgb(BLUE))),
-                    ),
+                            .text_color(rgb(if key == tab { BLUE } else { ui::INK }))
+                            .child(label),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if v.settings.tab != key {
+                            v.settings.select_tab(key);
+                            cx.notify();
+                        }
+                    })),
             );
         }
+        let target = (SLOT - MARK) / 2. + f32::from(tab as u8) * (SLOT + GAP);
+        let mark = div()
+            .absolute()
+            .bottom_0()
+            .h(px(3.))
+            .w(px(MARK))
+            .rounded_full()
+            .bg(rgb(BLUE));
+        let tabs = if self.settings.reduce_motion {
+            tabs.child(mark.left(px(target)))
+        } else {
+            tabs.child(mark.with_spring(
+                "settings-underline",
+                ui::move_to(target).with_epsilon(0.2),
+                |d, x| d.left(px(x)),
+            ))
+        };
         let content = match tab {
             Tab::General => self.settings_general(cx),
             Tab::Security => self.settings_security(cx),
@@ -371,7 +388,11 @@ impl Desktop {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(content),
+                    .child(ui::reveal(
+                        content,
+                        ("settings-content", tab as usize),
+                        self.settings.reduce_motion,
+                    )),
             )
     }
 
@@ -380,7 +401,12 @@ impl Desktop {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Settings),
     ) {
+        let was_reduced = self.settings.reduce_motion;
         change(&mut self.settings);
+        if was_reduced != self.settings.reduce_motion {
+            // Native GPUI dropdowns, dialogs and switches honor this app-level flag.
+            cx.set_reduce_motion(self.settings.reduce_motion);
+        }
         self.settings.save();
         cx.notify();
     }
@@ -452,7 +478,7 @@ impl Desktop {
                 cx,
                 Glyph::Pause,
                 "减少动态效果",
-                "关闭页面切换动画",
+                "简化页面、菜单和控制中心的切换动画",
                 |s| &mut s.reduce_motion,
                 s.reduce_motion,
             ))
@@ -660,6 +686,7 @@ impl Desktop {
     /// committed value used by password login and every stage of SSO.
     pub(super) fn load_settings(window: &mut Window, cx: &mut Context<Self>) -> Settings {
         let mut settings = Settings::load();
+        cx.set_reduce_motion(settings.reduce_motion);
         let draft = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("https://example.com")

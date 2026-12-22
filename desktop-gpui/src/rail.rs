@@ -7,6 +7,7 @@ use gpui_kit::prelude::*;
 const ICON_X: f32 = 42.;
 const LABEL_X: f32 = 74.;
 const ROW_HEIGHT: f32 = 36.;
+const ROW_GAP: f32 = 4.;
 const GUTTER: f32 = 4.;
 
 fn symbol(body: &'static str, size: f32, color: u32) -> impl IntoElement {
@@ -66,13 +67,39 @@ fn row(active: bool) -> Div {
                 div()
                     .absolute()
                     .left_0()
-                    .top(px(10.))
                     .w(px(4.))
-                    .h(px(16.))
                     .rounded_full()
-                    .bg(rgb(0x417eff)),
+                    .bg(rgb(0x417eff))
+                    .with_animation("selection-marker", ui::entrance(140), |bar, t| {
+                        let height = 6. + t * 10.;
+                        bar.h(px(height)).top(px((ROW_HEIGHT - height) / 2.))
+                    }),
             )
         })
+}
+
+// Clip the group instead of resizing individual rows. At rest collapsed
+// children leave the element tree entirely, including their hit targets.
+fn group(id: &'static str, open: bool, rows: Vec<AnyElement>, reduced: bool) -> AnyElement {
+    let height = rows.len() as f32 * (ROW_HEIGHT + ROW_GAP);
+    let body = v_flex()
+        .flex_none()
+        .pt(px(ROW_GAP))
+        .gap(px(ROW_GAP))
+        .children(rows);
+    let clip = v_flex().flex_none().overflow_hidden();
+    let layout = move |clip: Div, t: f32| {
+        let t = t.clamp(0., 1.);
+        clip.h(px(t * height))
+            .when(t > 0., |d| d.child(body.opacity(t.sqrt())))
+    };
+    let target = if open { 1. } else { 0. };
+    if reduced {
+        layout(clip, target).into_any_element()
+    } else {
+        clip.with_spring(id, ui::move_to(target), layout)
+            .into_any_element()
+    }
 }
 
 fn tracks(icon: impl IntoElement, label: impl Into<SharedString>, online: bool) -> Div {
@@ -177,74 +204,102 @@ impl Desktop {
             }))
     }
     pub(super) fn sidebar(&self, compact: bool, cx: &Context<Self>) -> Div {
-        let mut list = v_flex()
+        let mut devices = Vec::with_capacity(11);
+        devices.push(
+            row(self.page == Page::Local)
+                .id("local-device")
+                .pr_3()
+                .child(tracks(
+                    platform_badge(account::local_platform(), false, 20.),
+                    self.local_name.clone(),
+                    true,
+                ))
+                .child(
+                    div()
+                        .ml_1()
+                        .text_size(px(11.))
+                        .text_color(rgb(BLUE))
+                        .bg(rgb(0xe1edff))
+                        .rounded(px(3.))
+                        .px_1()
+                        .child("本机"),
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.go(Page::Local, cx)))
+                .into_any_element(),
+        );
+        let mut find_selected = self.page == Page::Device && self.directory.selected.is_some();
+        for (ix, d) in self
+            .directory
+            .devices
+            .iter()
+            .filter(|d| self.settings.show_offline || d.online != Some(false))
+            .enumerate()
+        {
+            if ix >= 8 && !find_selected {
+                break;
+            }
+            let selected = find_selected && self.directory.selected.as_ref() == Some(&d.id);
+            if selected {
+                find_selected = false;
+            } else if ix >= 8 {
+                continue;
+            }
+            let id = d.id.clone();
+            devices.push(
+                row(selected)
+                    .id(("peer", ix))
+                    .pr_3()
+                    .child(
+                        tracks(
+                            platform_badge(&d.platform, d.online == Some(false), 20.),
+                            device_name(d),
+                            d.online == Some(true),
+                        )
+                        .when(d.online == Some(false), |s| s.text_color(rgb(MUTED))),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| v.select_device(id.clone(), cx)))
+                    .into_any_element(),
+            );
+        }
+        devices.push(
+            self.nav("all", "全部设备", Page::Directory, cx)
+                .into_any_element(),
+        );
+        let assist = vec![
+            self.nav("assist", "开始协助", Page::Assist, cx)
+                .into_any_element(),
+            self.nav("favorites", "收藏设备", Page::Favorites, cx)
+                .into_any_element(),
+            self.nav("recent", "最近打开", Page::Recent, cx)
+                .into_any_element(),
+        ];
+        let reduced = self.settings.reduce_motion;
+        let list = v_flex()
             .flex_1()
             .min_h_0()
             .id("device-rail")
             .px(px(GUTTER))
             .pt(px(8.))
-            .gap(px(4.))
             .overflow_y_scroll()
-            .child(self.section(true, cx));
-        if self.devices_expanded {
-            list = list.child(
-                row(self.page == Page::Local)
-                    .id("local-device")
-                    .pr_3()
-                    .child(tracks(
-                        platform_badge(account::local_platform(), false, 20.),
-                        self.local_name.clone(),
-                        true,
-                    ))
-                    .child(
-                        div()
-                            .ml_1()
-                            .text_size(px(11.))
-                            .text_color(rgb(BLUE))
-                            .bg(rgb(0xe1edff))
-                            .rounded(px(3.))
-                            .px_1()
-                            .child("本机"),
-                    )
-                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Local, cx))),
-            );
-            for (ix, d) in self
-                .directory
-                .devices
-                .iter()
-                .filter(|d| self.settings.show_offline || d.online != Some(false))
-                .enumerate()
-            {
-                let selected =
-                    self.page == Page::Device && self.directory.selected.as_ref() == Some(&d.id);
-                if ix >= 8 && !selected {
-                    continue;
-                }
-                let id = d.id.clone();
-                list = list.child(
-                    row(selected)
-                        .id(("peer", ix))
-                        .pr_3()
-                        .child(
-                            tracks(
-                                platform_badge(&d.platform, d.online == Some(false), 20.),
-                                device_name(d),
-                                d.online == Some(true),
-                            )
-                            .when(d.online == Some(false), |s| s.text_color(rgb(MUTED))),
-                        )
-                        .on_click(cx.listener(move |v, _, _, cx| v.select_device(id.clone(), cx))),
-                );
-            }
-            list = list.child(self.nav("all", "全部设备", Page::Directory, cx));
-        }
-        list = list.child(self.section(false, cx));
-        if self.assist_expanded {
-            list = list
-                .child(self.nav("assist", "开始协助", Page::Assist, cx))
-                .child(self.nav("favorites", "收藏设备", Page::Favorites, cx))
-                .child(self.nav("recent", "最近打开", Page::Recent, cx));
-        }
+            .child(self.section(true, cx))
+            .child(group(
+                "device-group",
+                self.devices_expanded,
+                devices,
+                reduced,
+            ))
+            .child(
+                div()
+                    .flex_none()
+                    .pt(px(ROW_GAP))
+                    .child(self.section(false, cx)),
+            )
+            .child(group(
+                "assistance-group",
+                self.assist_expanded,
+                assist,
+                reduced,
+            ));
         v_flex()
             .h_full()
             .w(px(if compact { 204. } else { 240. }))

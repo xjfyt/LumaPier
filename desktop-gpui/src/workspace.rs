@@ -210,7 +210,7 @@ impl Desktop {
     // Keep shortcuts in sync with the current account's directory. Opening
     // one leads to the device detail page.
     fn favorite_launchers(&self, cx: &Context<Self>) -> Div {
-        let mut header = h_flex().h(px(22.)).child("快速启动").child(div().flex_1());
+        let mut header = h_flex().h(px(22.)).child("收藏设备").child(div().flex_1());
         let mut body = h_flex()
             .min_h(px(170.))
             .p_3()
@@ -320,13 +320,10 @@ impl Desktop {
                     .on_click(cx.listener(|v, _, window, cx| v.add_device_guide(window, cx))),
             );
         } else {
-            body = body.child(
-                add.tooltip("选择设备并收藏到快速启动")
-                    .on_click(cx.listener(|v, _, w, cx| {
-                        v.show_all_devices(w, cx);
-                        v.notice = "打开设备详情并点击「收藏设备」，即可添加到快速启动".into();
-                    })),
-            );
+            body = body.child(add.tooltip("添加收藏").on_click(cx.listener(|v, _, w, cx| {
+                v.show_all_devices(w, cx);
+                v.notice = "选中一台电脑，点「收藏设备」即可".into();
+            })));
         }
         v_flex().gap(px(6.)).child(header).child(body)
     }
@@ -492,13 +489,8 @@ impl Desktop {
             .when(!connected && !self.live.status.is_empty(), |card| {
                 card.child(hint(self.live.status.clone()).text_color(rgb(color)))
             })
-            .when(cfg!(target_os = "macos"), |card| {
-                card.child(hint(
-                    "Mac 接收协助需允许屏幕录制，远程操作还需开启辅助功能权限。",
-                ))
-            })
             .child(hint(if cfg!(any(windows, target_os = "macos")) {
-                "仅向可信的人提供 ID。收到协助请求时，请核对对方身份及操作权限。"
+                "需要帮助时，把本机 ID 告诉你信任的人。"
             } else {
                 "此设备暂时只能发起连接。"
             }))
@@ -543,10 +535,8 @@ impl Desktop {
                             .child("连接其他设备"),
                     )
                     .child(input)
-                    .child(hint("输入同一站点的 10 位设备 ID，无需输入密码。"))
                     .child(actions),
             )
-            .child(self.local_peer_setting(cx))
             .child(
                 v_flex().gap_2().child("从我的设备选择").child(
                     device_toolbar([
@@ -576,7 +566,7 @@ impl Desktop {
                 let value = self.remote.read(cx).value();
                 let id = value.trim();
                 if !account::valid_id(id) {
-                    self.notice = "请输入对方的 10 位数字设备 ID".into();
+                    self.notice = "请检查对方的设备 ID".into();
                     cx.notify();
                     return;
                 }
@@ -656,7 +646,7 @@ mod tests {
                 v.remote
                     .update(cx, |input, cx| input.set_value("0123456789", w, cx));
                 v.launch(Target::Web, cx);
-                assert!(v.notice.contains("10 位数字"));
+                assert!(v.notice.contains("设备 ID"));
                 v.select_device(other.id.clone(), cx);
                 assert!(v.page == Page::Device);
                 // Registration can complete before the directory refresh.

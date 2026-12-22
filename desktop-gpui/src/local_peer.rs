@@ -31,7 +31,7 @@ impl Desktop {
             .small()
             .ghost()
             .icon(chrome::extra_icon(gpui_kit_assets::IconName::LockKeyhole))
-            .label(self.local_status())
+            .label("访问设置")
             .tooltip("管理本机的远程访问权限")
             .on_click(cx.listener(|v, _, _, cx| v.open_security(cx)))
     }
@@ -49,10 +49,8 @@ impl Desktop {
         }
         if !HOST_SUPPORTED {
             "仅可主控"
-        } else if self.live.allow {
-            "同账号免确认"
         } else {
-            "连接需确认"
+            "可连接"
         }
     }
 
@@ -104,7 +102,7 @@ impl Desktop {
         settings::item(
             Glyph::CircleCheck,
             name,
-            "开启后，同账号可直接观看和控制本机。其他账号需确认。",
+            "自己的设备可直接连接，其他账号仍需你同意。",
             control,
         )
     }

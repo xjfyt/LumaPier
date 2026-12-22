@@ -276,8 +276,7 @@ impl Desktop {
             text = text
                 .child("1. 在另一台 Windows 或 Mac 电脑打开新版 LumaPier。")
                 .child("2. 在「设置 → 网络」核对站点，登录同一账号。")
-                .child("3. 等待自动同步或点击刷新，再点「进入桌面」。")
-                .child(hint("对方可在「设置 → 安全」中管理同账号免确认连接。"));
+                .child("3. 选择上线的电脑，点「进入桌面」。");
         } else {
             text = text.child("在同一站点登录同一账号，其他电脑就会自动出现在这里。");
         }

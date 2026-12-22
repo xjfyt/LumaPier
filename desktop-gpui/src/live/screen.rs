@@ -435,6 +435,27 @@ impl Desktop {
             .when(controls.diagnostics && !controls.menu, |c| {
                 c.child(self.stats_overlay())
             })
+            .when_some(self.live.app_notice.as_ref(), |c, (_, text)| {
+                c.child(
+                    h_flex()
+                        .absolute()
+                        .left_0()
+                        .top_3()
+                        .w_full()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w(px(380.))
+                                .rounded_lg()
+                                .bg(rgba(0x101721ec))
+                                .text_color(white())
+                                .text_size(px(13.))
+                                .px_4()
+                                .py_2()
+                                .child(text.clone()),
+                        ),
+                )
+            })
             .when(controls.menu, |c| c.child(self.center_panel(w, cx)));
         v_flex()
             .size_full()
