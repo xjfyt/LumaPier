@@ -1,18 +1,19 @@
-//! Pace new captures from the actual size of accepted relay packets. Never
-//! sleep in the encoder, block input, or queue stale screenshots to drain.
+//! Pace capture from the size of accepted video packets. This never waits
+//! on the input thread, and never holds stale frames in a second queue.
 use crate::live::Profile;
 use std::time::{Duration, Instant};
 
-// A single detailed JPEG can take seconds at the nominal rate. Bound the
-// wait so the next input can still produce visible feedback. This makes
-// the budget a soft target, particularly at high manual JPEG qualities.
-const MAX_WAIT: Duration = Duration::from_millis(165);
 const IDLE: Duration = Duration::from_millis(750);
+// Automatic relay pacing is a soft target. Reserve a minimum cadence when
+// large, independent JPEGs are unavoidable. A user target overrides this.
+const AUTO_WAIT: Duration = Duration::from_millis(330);
 
 fn bytes_per_second(p: Profile) -> f64 {
-    // Approx. 0.11 bits/pixel for JPEG desktop updates at the selected
-    // envelope. Give low-FPS profiles room for legible individual frames
-    // without doubling relay traffic when the viewer requests 60 FPS.
+    if p.mbps > 0 {
+        return f64::from(p.mbps.min(100)) * 125_000.;
+    }
+    // Estimate a starting budget for JPEG desktop updates. A higher frame
+    // cap should primarily benefit small edits, not double relay traffic.
     let pixels = f64::from(p.height).powi(2) * 16. / 9.;
     let fps = f64::from(p.fps.clamp(20, 36));
     (pixels * fps * 0.11).clamp(1_500_000., 16_000_000.) / 8.
@@ -21,66 +22,88 @@ fn bytes_per_second(p: Profile) -> f64 {
 #[derive(Default)]
 pub(super) struct Rate {
     profile: Option<Profile>,
-    due: Option<Instant>,
-    last: Option<Instant>,
+    // paid_at tracks all video bytes. next may be earlier so a single large
+    // refresh does not make the next cursor or keystroke wait for a full JPEG.
+    paid_at: Option<Instant>,
+    next: Option<Instant>,
+    last_small: bool,
     heavy: u8,
     light: u8,
     penalty: u8,
+    softened: bool,
 }
 
 impl Rate {
-    pub(super) fn plan(&mut self, p: Profile, now: Instant, direct: bool) -> (Duration, u8) {
-        if direct {
+    /// Delay before capture, quality ceiling and one-shot idle repair.
+    pub(super) fn plan(&mut self, p: Profile, now: Instant, direct: bool) -> (Duration, u8, bool) {
+        if direct && p.mbps == 0 {
             *self = Self::default();
-            return (Duration::ZERO, p.quality);
+            return (Duration::ZERO, p.quality, false);
         }
-        if self.profile != Some(p)
-            || self
-                .last
-                .is_some_and(|last| now.saturating_duration_since(last) >= IDLE)
-        {
+        let idle = self
+            .paid_at
+            .is_some_and(|due| now.saturating_duration_since(due) >= IDLE);
+        let mut repair = false;
+        if self.profile != Some(p) || idle {
+            // Only request a repair after sending lower quality pixels. In
+            // particular a sharp repair must not initiate another repair.
+            repair = idle && self.softened;
             *self = Self {
                 profile: Some(p),
                 ..Self::default()
             };
         }
         let delay = self
-            .due
-            .map_or(Duration::ZERO, |due| due.saturating_duration_since(now));
-        (delay, p.quality.saturating_sub(self.penalty).max(30))
+            .next
+            .map_or(Duration::ZERO, |next| next.saturating_duration_since(now));
+        (
+            delay,
+            p.quality.saturating_sub(self.penalty).max(30),
+            repair,
+        )
     }
 
     pub(super) fn sent(&mut self, bytes: usize, now: Instant) {
         let Some(p) = self.profile else { return };
-        let cost = bytes as f64 / bytes_per_second(p);
-        // Allow a small first burst for the initial screen and the next
-        // pointer movement. Accumulate debt if encoding was in flight.
-        let cap = if self.last.is_none() {
-            Duration::from_millis(80)
+        let cost = Duration::from_secs_f64(bytes as f64 / bytes_per_second(p));
+        let debt = self
+            .paid_at
+            .map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
+        let interval = Duration::from_secs_f64(1. / f64::from(p.fps.max(1)));
+
+        // Allow one immediate follow-up after an isolated large packet. Pay
+        // back outstanding time gradually on later large frames. Small updates
+        // pay their own cost and retire debt in the unused part of each tick.
+        let mut wait = if self.next.is_none() || (self.last_small && debt.is_zero()) {
+            cost.min(interval)
+        } else if cost <= interval {
+            cost
         } else {
-            MAX_WAIT
+            cost + debt.min(cost / 4)
         };
-        let delay = self
-            .due
-            .map_or(Duration::ZERO, |due| due.saturating_duration_since(now));
-        self.due = Some(now + (delay + Duration::from_secs_f64(cost)).min(cap));
-        self.last = Some(now);
-        if !p.auto {
-            return;
+        self.last_small = cost <= interval;
+        let mut total = debt + cost;
+        if p.mbps == 0 {
+            total = total.min(AUTO_WAIT * 2);
+            wait = wait.min(AUTO_WAIT);
         }
-        // Ignore isolated full-frame refreshes. Only actual transmissions
-        // vote, so idle polling cannot trigger an endless quality cycle.
-        let frames = cost * f64::from(p.fps);
-        if frames > 2. {
-            self.heavy += 1;
+        self.paid_at = Some(now + total);
+        self.next = Some(now + wait);
+        self.softened = self.penalty > 0;
+        // Do not lower quality after a solitary screen change. Recover more
+        // gradually than we reduce it to avoid frequent reference changes.
+        if cost > interval * 2 {
             self.light = 0;
-            if self.heavy >= 3 {
-                self.penalty = (self.penalty + 8).min(24);
-                self.heavy = 0;
+            if p.auto {
+                self.heavy += 1;
+                if self.heavy >= 3 {
+                    self.penalty = (self.penalty + 8).min(32);
+                    self.heavy = 0;
+                }
             }
-        } else if frames < 0.9 {
-            self.light += 1;
+        } else if cost < interval.mul_f64(0.9) {
             self.heavy = 0;
+            self.light += 1;
             if self.light >= 16 {
                 self.penalty = self.penalty.saturating_sub(4);
                 self.light = 0;
@@ -91,76 +114,136 @@ impl Rate {
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn traffic(p: Profile, direct: bool, sizes: &[usize]) -> f64 {
+        let mut rate = Rate::default();
+        let start = Instant::now();
+        let mut now = start;
+        let interval = Duration::from_secs_f64(1. / f64::from(p.fps));
+        let mut total = 0;
+        let mut count = 0;
+        while now.duration_since(start) < Duration::from_secs(60) {
+            let (delay, quality, refresh) = rate.plan(p, now, direct);
+            assert_eq!(quality, p.quality);
+            assert!(!refresh);
+            if delay.is_zero() {
+                let bytes = sizes[count % sizes.len()];
+                rate.sent(bytes, now);
+                total += bytes;
+                count += 1;
+                now += interval;
+            } else {
+                now += delay;
+            }
+        }
+        total as f64 * 8. / 60_000_000.
+    }
+
     #[test]
-    fn normal_relay_frames_follow_the_pixel_budget_even_in_manual_mode() {
+    fn relay_estimates_a_pixel_budget_when_the_target_is_automatic() {
         for (height, low, high) in [(720, 2., 4.), (1080, 5., 9.)] {
             let p = Profile {
                 height,
                 auto: false,
                 ..Profile::default()
             };
-            let mut rate = Rate::default();
-            let start = Instant::now();
-            let mut now = start;
-            let mut sent = 0;
-            while now.duration_since(start) < Duration::from_secs(10) {
-                let (delay, q) = rate.plan(p, now, false);
-                assert_eq!(q, p.quality);
-                if delay.is_zero() {
-                    rate.sent(64_000, now);
-                    sent += 64_000;
-                    now += Duration::from_millis(34);
-                } else {
-                    now += delay;
-                }
-            }
-            let mbps = sent as f64 * 8. / 10_000_000.;
+            let mbps = traffic(p, false, &[64_000]);
             assert!((low..high).contains(&mbps), "{height}p {mbps} Mbps");
         }
     }
 
     #[test]
-    fn bounded_debt_does_not_follow_the_session_onto_lan() {
-        let mut rate = Rate::default();
-        let p = Profile::default();
-        let now = Instant::now();
-        rate.plan(p, now, false);
-        rate.sent(1 << 20, now);
-        rate.sent(1 << 20, now);
-        assert_eq!(rate.plan(p, now, false), (MAX_WAIT, p.quality));
-        assert_eq!(rate.plan(p, now, true), (Duration::ZERO, p.quality));
-        rate.sent(1 << 20, now);
-        assert_eq!(rate.plan(p, now, false), (Duration::ZERO, p.quality));
-        rate.sent(1 << 20, now);
-        let smaller = Profile { height: 720, ..p };
-        assert_eq!(rate.plan(smaller, now, false), (Duration::ZERO, p.quality));
+    fn selected_target_applies_to_both_paths_even_for_expensive_frames() {
+        for direct in [false, true] {
+            for target in [1, 3, 8, 16] {
+                let p = Profile {
+                    height: 2160,
+                    quality: 95,
+                    fps: 60,
+                    auto: false,
+                    mbps: target,
+                };
+                for sizes in [
+                    &[256_000][..],
+                    &[200_000, 1_000],
+                    &[83_000, 14_000, 246_000, 2000],
+                ] {
+                    let mbps = traffic(p, direct, sizes);
+                    let expected = f64::from(target);
+                    // Allow one in-flight frame and the last frame of a burst.
+                    assert!(
+                        mbps <= expected + 2. * 256_000. * 8. / 60e6,
+                        "{mbps} > {target}"
+                    );
+                    assert!(mbps >= expected * 0.91, "{mbps} < {target}");
+                }
+            }
+        }
     }
 
     #[test]
-    fn sustained_motion_reduces_quality_and_small_updates_restore_it_gradually() {
+    fn full_frame_then_pointer_updates_obey_the_requested_cadence() {
+        let p = Profile {
+            fps: 60,
+            mbps: 3,
+            ..Profile::default()
+        };
+        let mut now = Instant::now();
+        let mut rate = Rate::default();
+        for bytes in [256_000, 1_300, 1_100, 1_200, 1_400, 2_000, 1_300] {
+            assert_eq!(rate.plan(p, now, false), (Duration::ZERO, p.quality, false));
+            rate.sent(bytes, now);
+            now += Duration::from_secs_f64(1. / 60.);
+        }
+        // The key frame wasn't free. Another big one needs to be paced.
+        rate.sent(256_000, now);
+        assert!(rate.plan(p, now, false).0 > Duration::from_millis(680));
+    }
+
+    #[test]
+    fn leaving_relay_and_changing_target_clear_outstanding_work() {
+        let p = Profile::default();
+        let now = Instant::now();
+        let mut rate = Rate::default();
+        rate.plan(p, now, false);
+        rate.sent(1 << 20, now);
+        rate.sent(1 << 20, now);
+        assert_eq!(rate.plan(p, now, false).0, AUTO_WAIT);
+        assert_eq!(rate.plan(p, now, true), (Duration::ZERO, p.quality, false));
+        rate.sent(1 << 20, now);
+        assert_eq!(rate.plan(p, now, true), (Duration::ZERO, p.quality, false));
+        let manual = Profile { mbps: 3, ..p };
+        rate.plan(manual, now, true);
+        rate.sent(1 << 20, now);
+        assert_eq!(
+            rate.plan(Profile { mbps: 8, ..manual }, now, true).0,
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn idle_text_gets_one_sharp_repair_after_sustained_motion() {
         let mut now = Instant::now();
         let p = Profile::default();
         let mut rate = Rate::default();
         for _ in 0..3 {
-            assert_eq!(rate.plan(p, now, false), (Duration::ZERO, p.quality));
+            assert_eq!(rate.plan(p, now, false), (Duration::ZERO, p.quality, false));
             rate.sent(100_000, now);
             now += Duration::from_millis(125);
         }
-        for _ in 0..16 {
-            assert_eq!(rate.plan(p, now, false), (Duration::ZERO, p.quality - 8));
-            rate.sent(800, now);
-            now += Duration::from_millis(34);
-        }
-        assert_eq!(rate.plan(p, now, false).1, p.quality - 4);
-        for _ in 0..5 {
-            now += Duration::from_secs(4);
-            assert_eq!(rate.plan(p, now, false), (Duration::ZERO, p.quality));
-            rate.sent(200_000, now);
-        }
+        assert_eq!(
+            rate.plan(p, now, false),
+            (Duration::ZERO, p.quality - 8, false)
+        );
+        rate.sent(800, now);
+        now += Duration::from_secs(1);
+        assert_eq!(rate.plan(p, now, false), (Duration::ZERO, p.quality, true));
+        assert_eq!(rate.plan(p, now, false), (Duration::ZERO, p.quality, false));
+        rate.sent(200_000, now);
+        now += Duration::from_secs(4);
+        assert_eq!(rate.plan(p, now, false), (Duration::ZERO, p.quality, false));
     }
 }

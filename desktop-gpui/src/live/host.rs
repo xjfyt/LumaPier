@@ -29,6 +29,8 @@ struct Flow {
     #[cfg(any(windows, target_os = "macos", test))]
     regions: bool,
     #[cfg(any(windows, target_os = "macos", test))]
+    atlas: bool,
+    #[cfg(any(windows, target_os = "macos", test))]
     rate: std::sync::Mutex<rate::Rate>,
 }
 
@@ -71,13 +73,16 @@ impl Grant {
         modern: bool,
         same: bool,
         regions: bool,
+        atlas: bool,
     ) -> Result<Self, String> {
         #[cfg(not(any(windows, target_os = "macos", test)))]
-        let _ = regions;
+        let _ = (regions, atlas);
         let flow = Arc::new(Flow {
             path: AtomicU8::new(if modern && same { PENDING } else { RELAY }),
             #[cfg(any(windows, target_os = "macos", test))]
             regions: modern && regions,
+            #[cfg(any(windows, target_os = "macos", test))]
+            atlas: modern && regions && atlas,
             ..Default::default()
         });
         let state = flow.clone();
@@ -207,11 +212,11 @@ fn stream(
                 if blocked {
                     continue;
                 }
-                let (delay, quality) = flow.rate.lock().unwrap_or_else(|e| e.into_inner()).plan(
-                    profile,
-                    now,
-                    path == DIRECT,
-                );
+                let (delay, quality, refresh) = flow
+                    .rate
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .plan(profile, now, path == DIRECT);
                 if !delay.is_zero() {
                     next = now + delay;
                     continue;
@@ -221,6 +226,7 @@ fn stream(
                 // or the periodic repair interval. Keep the request pending
                 // while ScreenCaptureKit drains old-sized samples.
                 if retry.swap(false, Ordering::Acquire)
+                    || refresh
                     || last_frame.elapsed() >= Duration::from_secs(4)
                     || last_quality != Some(effective.quality)
                 {

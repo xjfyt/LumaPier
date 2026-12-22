@@ -39,6 +39,8 @@ pub(super) enum Signal {
         #[serde(default)]
         regions: bool,
         #[serde(default)]
+        atlas: bool,
+        #[serde(default)]
         same: bool,
     },
     FrameAck {

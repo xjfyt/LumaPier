@@ -36,16 +36,43 @@ impl Sender {
             && base.quality == quality
             && base.id == flow.ack.load(Ordering::Acquire)
             && now.saturating_duration_since(base.created) < Duration::from_secs(8)
-            && let Some((x, y, crop)) = regions::crop(&base.pixels, &pixels)
+            && let Some(update) = regions::plan(&base.pixels, &pixels, flow.atlas)
         {
             let mut bytes = Vec::with_capacity(4096);
             bytes.extend_from_slice(sid.as_bytes());
-            bytes.extend_from_slice(b"LPR1");
-            bytes.extend_from_slice(&base.id.to_be_bytes());
-            for n in [x, y, crop.width() as u16, crop.height() as u16] {
-                bytes.extend_from_slice(&n.to_be_bytes());
-            }
-            encode(&mut bytes, &crop, quality, None, None)?;
+            let copy = if let regions::Update::Scroll(area, ..) = &update {
+                Some(*area)
+            } else {
+                None
+            };
+            let jpeg = match update {
+                regions::Update::Single(x, y, crop) => {
+                    bytes.extend_from_slice(b"LPR1");
+                    bytes.extend_from_slice(&base.id.to_be_bytes());
+                    for n in [x, y, crop.width() as u16, crop.height() as u16] {
+                        bytes.extend_from_slice(&n.to_be_bytes());
+                    }
+                    crop
+                }
+                regions::Update::Atlas(rectangles, atlas)
+                | regions::Update::Scroll(_, rectangles, atlas) => {
+                    bytes.extend_from_slice(if copy.is_some() { b"LPS1" } else { b"LPA1" });
+                    bytes.extend_from_slice(&base.id.to_be_bytes());
+                    if let Some(area) = copy {
+                        for n in area {
+                            bytes.extend_from_slice(&n.to_be_bytes());
+                        }
+                    }
+                    bytes.extend_from_slice(&(atlas.width() as u16).to_be_bytes());
+                    bytes.extend_from_slice(&(atlas.height() as u16).to_be_bytes());
+                    bytes.push(rectangles.len() as u8);
+                    for n in rectangles.iter().flatten() {
+                        bytes.extend_from_slice(&n.to_be_bytes());
+                    }
+                    atlas
+                }
+            };
+            encode(&mut bytes, &jpeg, quality, None, None)?;
             if bytes.len() <= MAX_JPEG + sid.len() {
                 return Ok(bytes);
             }
@@ -81,6 +108,131 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_reuses_confirmed_pixels_and_replaces_cursor_and_exposed_strip() {
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let mut tx = Sender::default();
+        let mut rx = crate::live::transport::regions::Decoder::default();
+        let mut flow = Flow {
+            regions: true,
+            atlas: true,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let mut send = |offset: i32, ms, flow: &Flow| {
+            let pixels = RgbImage::from_fn(1280, 720, |x, y| {
+                let mut v = 212;
+                if (80..1200).contains(&x) && (48..688).contains(&y) {
+                    // Grayscale document rows interspersed with text.
+                    let y = (y as i32 + offset + 128) as u32;
+                    v = if x % 12 < 6 && y % 24 < 14 { 35 } else { 225 };
+                    v += (y / 4 * 7 + x / 32 * 13 + y / 16 * x / 48) % 27;
+                }
+                if (896..912).contains(&x) && (272..288).contains(&y) {
+                    v = 0;
+                }
+                image::Rgb([v as u8; 3])
+            });
+            tx.next(
+                sid,
+                Arc::new(pixels),
+                72,
+                Some((1280, 720)),
+                flow,
+                start + Duration::from_millis(ms),
+            )
+            .unwrap()
+        };
+        let key = send(0, 0, &flow);
+        let (_, _, ack) = rx.decode(&key[36..], true, true).unwrap().unwrap();
+        flow.ack.store(ack.unwrap(), Ordering::Release);
+        for (i, offset) in [32, -64].into_iter().enumerate() {
+            flow.atlas = true;
+            let scroll = send(offset, i as u64 * 80 + 25, &flow);
+            assert_eq!(&scroll[36..40], b"LPS1");
+            let (frame, _, _) = rx.decode(&scroll[36..], true, true).unwrap().unwrap();
+            flow.atlas = false;
+            let full = send(offset, i as u64 * 80 + 50, &flow);
+            let (expected, _, _) = rx.decode(&full[36..], true, false).unwrap().unwrap();
+            assert!(frame.as_bytes(0) == expected.as_bytes(0));
+            println!(
+                "720p scroll {offset}px: full={} scroll={}",
+                full.len(),
+                scroll.len()
+            );
+            assert!(scroll.len() * 3 < full.len());
+        }
+    }
+
+    #[test]
+    fn distant_pointer_updates_match_a_full_frame_after_a_dropped_atlas() {
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let mut tx = Sender::default();
+        let mut rx = crate::live::transport::regions::Decoder::default();
+        let mut flow = Flow {
+            regions: true,
+            atlas: true,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let source = Some((1280, 720));
+        let mut send = |x, y, ms, flow: &Flow| {
+            // Grayscale, MCU-aligned changes allow byte-exact comparison
+            // against a full JPEG without chroma interpolation at seams.
+            let pixels = RgbImage::from_fn(1280, 720, |u, v| {
+                let gray = if (x..x + 16).contains(&u) && (y..y + 32).contains(&v) {
+                    0
+                } else if u % 12 < 5 && v % 32 < 16 {
+                    96
+                } else {
+                    240
+                };
+                image::Rgb([gray; 3])
+            });
+            tx.next(
+                sid,
+                Arc::new(pixels),
+                72,
+                source,
+                flow,
+                start + Duration::from_millis(ms),
+            )
+            .unwrap()
+        };
+        let key = send(16, 16, 0, &flow);
+        let (base, _, ack) = rx.decode(&key[36..], true, true).unwrap().unwrap();
+        flow.ack.store(ack.unwrap(), Ordering::Release);
+        let first = send(1120, 608, 33, &flow);
+        let (prior, _, _) = rx.decode(&first[36..], true, true).unwrap().unwrap();
+        let lost = send(1152, 640, 66, &flow);
+        let latest = send(1232, 672, 99, &flow);
+        for packet in [&first, &lost, &latest] {
+            assert_eq!(&packet[36..40], b"LPA1");
+            assert_eq!(packet[36 + 12], 2);
+        }
+        let (result, actual, ack) = rx.decode(&latest[36..], true, true).unwrap().unwrap();
+        assert_eq!(actual, source);
+        assert_eq!(ack, None);
+        assert!(result.as_bytes(0) != base.as_bytes(0));
+        assert!(result.as_bytes(0) != prior.as_bytes(0));
+
+        // A peer supporting only single rectangles must receive an ordinary
+        // JPEG here: the bounding box covers more than 2/3 of the screen.
+        flow.atlas = false;
+        let full = send(1232, 672, 132, &flow);
+        assert!(full[36..].starts_with(&[0xff, 0xd8]));
+        let (expected, _, _) = rx.decode(&full[36..], true, false).unwrap().unwrap();
+        assert!(result.as_bytes(0).unwrap() == expected.as_bytes(0).unwrap());
+        println!(
+            "720p distant pointer, including session ID: full={} atlas={} key={}",
+            full.len(),
+            latest.len(),
+            key.len()
+        );
+        assert!(latest.len() * 4 < full.len());
+    }
+
     #[test]
     fn office_pointer_updates_wait_for_ack_and_ignore_dropped_patches() {
         let mut tx = Sender::default();

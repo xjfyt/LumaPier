@@ -1,6 +1,8 @@
 //! Stateful rate control and stateless JPEG packets. The wire format
 //! (36-byte session id + JPEG) also works with the deployed relay.
+mod atlas;
 mod regions;
+mod scroll;
 mod updates;
 use super::*;
 use image::RgbImage;
@@ -20,6 +22,7 @@ pub(super) fn bounded(p: Profile, modern: bool) -> Profile {
             quality: 74,
             fps: 12,
             auto: false,
+            mbps: 0,
         };
     }
     Profile {
@@ -30,6 +33,7 @@ pub(super) fn bounded(p: Profile, modern: bool) -> Profile {
         fps: p.fps.clamp(5, 60),
         quality: p.quality.clamp(30, 95),
         auto: p.auto,
+        mbps: p.mbps.min(100),
     }
 }
 
@@ -285,6 +289,7 @@ mod tests {
             fps: 60,
             quality: 95,
             auto: true,
+            mbps: 0,
         };
         let legacy = bounded(high, false);
         assert_eq!(legacy.fps, 12);
@@ -296,6 +301,7 @@ mod tests {
                 fps: 0,
                 quality: 0,
                 auto: false,
+                mbps: 0,
             },
             true,
         );
@@ -312,6 +318,7 @@ mod tests {
             fps: 45,
             quality: 88,
             auto: true,
+            mbps: 0,
         };
         let now = Instant::now();
         let mut pressure = Pressure::default();
@@ -344,6 +351,7 @@ mod tests {
                 quality: 72,
                 fps: 30,
                 auto: true,
+                mbps: 0,
             };
             let start = Instant::now();
             let mut adaptive = Pressure::default();

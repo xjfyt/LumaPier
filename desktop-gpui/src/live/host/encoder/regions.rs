@@ -3,14 +3,21 @@
 use image::RgbImage;
 
 // The encoder uses JPEG 4:2:0. Preserve the block grid at both crop edges.
-const MCU: usize = 16;
+pub(super) const MCU: usize = 16;
 const BLOCK: usize = MCU * 3;
 
 fn differs((a, b): (&[u8], &[u8])) -> bool {
     a != b
 }
 
-pub(super) fn crop(base: &RgbImage, current: &RgbImage) -> Option<(u16, u16, RgbImage)> {
+pub(super) enum Update {
+    Single(u16, u16, RgbImage),
+    // Destination x/y, actual width/height, and source x/y in the atlas.
+    Atlas(Vec<[u16; 6]>, RgbImage),
+    Scroll([u16; 6], Vec<[u16; 6]>, RgbImage),
+}
+
+pub(super) fn plan(base: &RgbImage, current: &RgbImage, atlas: bool) -> Option<Update> {
     let (w, h) = current.dimensions();
     if base.dimensions() != (w, h) || !(1..=3840).contains(&w) || !(1..=2160).contains(&h) {
         return None;
@@ -32,7 +39,9 @@ pub(super) fn crop(base: &RgbImage, current: &RgbImage) -> Option<(u16, u16, Rgb
     let bottom = (last + 1).next_multiple_of(MCU).min(height);
     let mut left = stride;
     let mut right = 0;
-    for y in first..=last {
+    // Check the two extremes first. A long cursor jump can then skip a
+    // redundant scan of all the unchanged rows between the two positions.
+    for y in [first, last].into_iter().chain(first + 1..last) {
         let start = y * stride;
         let a = &before[start..start + stride];
         let b = &after[start..start + stride];
@@ -51,14 +60,19 @@ pub(super) fn crop(base: &RgbImage, current: &RgbImage) -> Option<(u16, u16, Rgb
                 .rposition(differs)?;
             right = (right + (end + 1) * BLOCK).min(stride);
         }
-        // For large scrolls avoid paying for a copy as well as a near-full
-        // JPEG. A new full frame will also rebase subsequent local changes.
-        if (right - left) * (bottom - top) * 3 >= len * 2 {
-            return None;
-        }
         if left == 0 && right == stride {
             break;
         }
+    }
+    let bytes = (right - left) * (bottom - top);
+    if atlas
+        && bytes >= 128 * 128 * 3
+        && let Some(update) = super::atlas::pack(base, current, [left / 3, top, right / 3, bottom])
+    {
+        return Some(update);
+    }
+    if bytes * 3 >= len * 2 {
+        return None;
     }
     extract(after, stride, left, top, right, bottom)
 }
@@ -70,7 +84,7 @@ fn extract(
     top: usize,
     right: usize,
     bottom: usize,
-) -> Option<(u16, u16, RgbImage)> {
+) -> Option<Update> {
     let width = right - left;
     let height = bottom - top;
     let mut pixels = Vec::with_capacity(width * height);
@@ -78,13 +92,22 @@ fn extract(
         pixels.extend_from_slice(&row[left..right]);
     }
     let region = RgbImage::from_raw((width / 3) as u32, height as u32, pixels)?;
-    Some(((left / 3) as u16, top as u16, region))
+    Some(Update::Single((left / 3) as u16, top as u16, region))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::{Rgb, imageops};
+
+    fn crop(base: &RgbImage, current: &RgbImage) -> Option<(u16, u16, RgbImage)> {
+        match plan(base, current, false)? {
+            Update::Single(x, y, patch) => Some((x, y, patch)),
+            Update::Atlas(..) | Update::Scroll(..) => {
+                panic!("multi-region output without negotiation")
+            }
+        }
+    }
 
     fn reconstruct(base: &RgbImage, current: &RgbImage) -> (u16, u16, u32, u32) {
         let (x, y, patch) = crop(base, current).unwrap();

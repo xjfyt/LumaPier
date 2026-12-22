@@ -59,6 +59,8 @@ struct Profile {
     quality: u8,
     fps: u8,
     auto: bool,
+    #[serde(default)]
+    mbps: u16,
 }
 impl Default for Profile {
     fn default() -> Self {
@@ -67,6 +69,7 @@ impl Default for Profile {
             quality: 72,
             fps: 30,
             auto: true,
+            mbps: 0,
         }
     }
 }
@@ -75,6 +78,7 @@ impl Profile {
         matches!(self.height, 540 | 720 | 900 | 1080 | 1440 | 2160)
             && (30..=95).contains(&self.quality)
             && (5..=60).contains(&self.fps)
+            && self.mbps <= 100
     }
 }
 
@@ -129,6 +133,7 @@ pub(super) struct Live {
     profile_notice: Option<&'static str>,
     modern: bool,
     regions: bool,
+    atlas: bool,
     stats: Stats,
     controls: screen::Controls,
     image: Option<Arc<RenderImage>>,
@@ -154,8 +159,14 @@ impl Live {
         false
     }
     fn send_profile(&self, p: Profile) -> bool {
-        self.viewing() && self.modern && p.valid() &&
-            self.signal(json!({"type":"profile","sid":self.sid,"quality":p.quality,"height":p.height,"fps":p.fps,"auto":p.auto}))
+        if !self.viewing() || !self.modern || !p.valid() {
+            return false;
+        }
+        let mut value = json!({"type":"profile","sid":self.sid,"quality":p.quality,"height":p.height,"fps":p.fps,"auto":p.auto});
+        if self.atlas && p.mbps != 0 {
+            value["mbps"] = p.mbps.into();
+        }
+        self.signal(value)
     }
     fn send_input(&self, event: Input) {
         if self.viewing() && !self.watch {
@@ -184,6 +195,7 @@ impl Live {
         self.stats = Stats::default();
         self.modern = false;
         self.regions = false;
+        self.atlas = false;
         self.profile = Profile::default();
         self.preference = None;
         self.profile_notice = None;
@@ -359,9 +371,11 @@ impl Desktop {
                 v,
                 same,
                 regions,
+                atlas,
             }) if sid == self.live.sid => {
                 self.live.modern = v == 2;
                 self.live.regions = self.live.modern && regions;
+                self.live.atlas = self.live.regions && atlas;
                 match self.live.phase {
                     Phase::Waiting => {
                         self.live.phase = Phase::Viewing;
@@ -393,6 +407,7 @@ impl Desktop {
                                 self.live.modern,
                                 self.live.same && same,
                                 self.live.regions,
+                                self.live.atlas,
                             ) {
                                 Ok(grant) => {
                                     self.live.sharing = Some(grant);
@@ -448,7 +463,10 @@ impl Desktop {
                 self.live.stats = stats;
             }
             Update::Message(Signal::Profile { sid, settings })
-                if self.live.modern && self.live.sid == sid && settings.valid() =>
+                if self.live.modern
+                    && self.live.sid == sid
+                    && settings.valid()
+                    && (self.live.atlas || settings.mbps == 0) =>
             {
                 if let Some(host) = &self.live.sharing {
                     host.configure(settings);
@@ -549,7 +567,7 @@ impl Desktop {
         }
     }
 
-    fn stop_live(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_live(&mut self, cx: &mut Context<Self>) {
         if self.live.engaged() {
             self.release_live_input();
             if !self.live.sid.is_empty() {
@@ -611,6 +629,40 @@ impl Desktop {
 mod tests {
     use super::*;
     #[test]
+    fn saved_bandwidth_requires_negotiation_and_missing_values_restore_automatic_pacing() {
+        let (link, actions) = transport::tests::test_link();
+        let mut live = Live {
+            link: Some(link),
+            phase: Phase::Viewing,
+            modern: true,
+            regions: true,
+            sid: "test".into(),
+            ..Default::default()
+        };
+        let manual = Profile {
+            mbps: 8,
+            ..Profile::default()
+        };
+        for atlas in [false, true] {
+            live.atlas = atlas;
+            assert!(live.send_profile(manual));
+            let Outbound::Signal(msg) = actions.try_recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(msg.get("mbps").is_some(), atlas);
+            let Signal::Profile { settings, .. } = serde_json::from_value(msg).unwrap() else {
+                panic!()
+            };
+            assert_eq!(settings.mbps, if atlas { 8 } else { 0 });
+        }
+        assert!(!live.send_profile(Profile {
+            mbps: 101,
+            ..manual
+        }));
+        assert!(actions.is_empty());
+    }
+
+    #[test]
     fn desktop_flow_resets_authority_and_ignores_stale_signals() {
         use gpui_kit::{AppContext, HeadlessAppContext, px, size};
         let mut cx = HeadlessAppContext::with_asset_source(
@@ -637,9 +689,9 @@ mod tests {
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["watch"]==true));
             let sid=uuid::Uuid::new_v4().to_string();
             v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
-            v.receive_live(Update::Message(Signal::Started{regions:false,v:1,same:false,sid:"stale".into()}),cx);
+            v.receive_live(Update::Message(Signal::Started{atlas:false,regions:false,v:1,same:false,sid:"stale".into()}),cx);
             assert!(!v.live.viewing());
-            v.receive_live(Update::Message(Signal::Started{regions:false,v:1,same:false,sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{atlas:false,regions:false,v:1,same:false,sid:sid.clone()}),cx);
             assert!(v.live.viewing());
             v.live.send_input(Input::Move{x:10,y:20});
             assert!(actions.is_empty());
@@ -649,7 +701,7 @@ mod tests {
             if cfg!(any(windows,target_os="macos")){
                 v.receive_live(Update::Message(Signal::Offer{sid:sid.clone(),id:other.into(),name:"Visitor".into(),same:false,watch:false}),cx);
                 assert!(actions.is_empty());
-                v.receive_live(Update::Message(Signal::Started{regions:false,v:1,same:false,sid}),cx);
+                v.receive_live(Update::Message(Signal::Started{atlas:false,regions:false,v:1,same:false,sid}),cx);
                 assert!(v.live.sharing.is_none());
                 v.stop_live(cx);
             }
@@ -712,7 +764,7 @@ mod tests {
             v.open_remote_app(app.clone(),cx);
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["id"]==mac));
             v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
-            v.receive_live(Update::Message(Signal::Started{regions:false,v:2,same:true,sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{atlas:false,regions:false,v:2,same:true,sid:sid.clone()}),cx);
             assert!(actions.is_empty());
             for _ in 0..2 {
                 let frame=Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(8,8))]));

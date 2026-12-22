@@ -359,6 +359,7 @@ impl Desktop {
             quality: 85,
             fps: 30,
             auto: false,
+            mbps: 0,
         };
         let stats = &self.live.stats;
         let controls = &self.live.controls;

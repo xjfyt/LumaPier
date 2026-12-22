@@ -82,6 +82,7 @@ mod tests {
             quality: 85,
             fps: 45,
             auto: false,
+            mbps: 8,
         };
         let path = std::env::temp_dir().join(format!("lp-video-{}.json", uuid::Uuid::new_v4()));
         save(&path, p).unwrap();

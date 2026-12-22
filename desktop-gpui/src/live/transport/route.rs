@@ -79,7 +79,7 @@ struct Decoder {
     decoded: Arc<AtomicU32>,
 }
 impl Decoder {
-    fn start(sid: String, sink: Events, regions: bool) -> Self {
+    fn start(sid: String, sink: Events, regions: bool, atlas: bool) -> Self {
         let (frames, rx) = async_channel::bounded::<Vec<u8>>(1);
         let micros = Arc::new(AtomicU32::new(0));
         let decoded = Arc::new(AtomicU32::new(0));
@@ -100,7 +100,7 @@ impl Decoder {
                 let packet = rx.try_recv().unwrap_or(packet);
                 let start = Instant::now();
                 let result = tokio::task::spawn_blocking(move || {
-                    let frame = decoder.decode(&packet[36..], regions, false);
+                    let frame = decoder.decode(&packet[36..], regions, atlas);
                     (decoder, frame)
                 })
                 .await;
@@ -167,6 +167,7 @@ impl Active {
         modern: bool,
         same: bool,
         regions: bool,
+        atlas: bool,
         sink: &Events,
     ) -> Self {
         let direct = (modern && same).then(|| Direct::start(viewer));
@@ -180,7 +181,14 @@ impl Active {
             modern,
             direct,
             stats,
-            decoder: viewer.then(|| Decoder::start(sid.into(), sink.clone(), regions && modern)),
+            decoder: viewer.then(|| {
+                Decoder::start(
+                    sid.into(),
+                    sink.clone(),
+                    regions && modern,
+                    atlas && regions && modern,
+                )
+            }),
             start: Instant::now(),
             sample: Instant::now(),
             bytes: 0,
@@ -196,7 +204,10 @@ impl Active {
         {
             self.bytes += data.len() as u64;
             self.frames += 1;
-            if data[36..].starts_with(b"LPR1") {
+            if data[36..].starts_with(b"LPR1")
+                || data[36..].starts_with(b"LPA1")
+                || data[36..].starts_with(b"LPS1")
+            {
                 self.regions += 1;
             }
             d.frames.force_send(data).map_err(|_| INVALID)?;
@@ -523,6 +534,7 @@ impl<'a> Route<'a> {
                         v,
                         same,
                         regions,
+                        atlas,
                     } => {
                         let viewer = self.waiting.as_ref() == Some(sid);
                         let host =
@@ -536,8 +548,15 @@ impl<'a> Route<'a> {
                         }
                         let same =
                             *same && (viewer || self.offered.as_ref().is_some_and(|(_, s)| *s));
-                        self.active =
-                            Some(Active::new(sid, viewer, *v == 2, same, *regions, self.sink));
+                        self.active = Some(Active::new(
+                            sid,
+                            viewer,
+                            *v == 2,
+                            same,
+                            *regions,
+                            *atlas,
+                            self.sink,
+                        ));
                         self.accepted = false;
                         self.offered = None;
                         self.waiting = None;
@@ -649,7 +668,7 @@ mod tests {
         // Stand in for the QUIC writer without opening any network sockets.
         let (send, rx) = Direct::queue(viewer);
         let (notices, events) = mpsc::channel(1);
-        let mut active = Active::new(sid, viewer, true, false, false, route.sink);
+        let mut active = Active::new(sid, viewer, true, false, false, false, route.sink);
         active.direct = Some(Direct {
             task: tokio::spawn(async move { notices.closed().await }),
             peer: None,
@@ -795,7 +814,7 @@ mod tests {
     async fn busy_ui_preserves_control_messages_and_the_last_still_frame() {
         let (events, updates) = async_channel::bounded(3);
         let sid = uuid::Uuid::new_v4().to_string();
-        let decoder = Decoder::start(sid.clone(), events.clone(), false);
+        let decoder = Decoder::start(sid.clone(), events.clone(), false, false);
         let frame = |width| {
             let mut packet = sid.as_bytes().to_vec();
             image::codecs::jpeg::JpegEncoder::new(&mut packet)
