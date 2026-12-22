@@ -17,6 +17,8 @@ pub(super) enum Signal {
     Ready {
         #[serde(default)]
         tools: bool,
+        #[serde(default)]
+        catalog: bool,
         id: String,
     },
     Waiting {
@@ -82,6 +84,7 @@ pub(super) enum Update {
     File(crate::transfer::Event),
     Chunk(Vec<u8>),
     Power(crate::power::Event),
+    Catalog(crate::catalog::Event),
     Stats(String, Stats),
     Message(Signal),
     Image(String, Arc<RenderImage>),

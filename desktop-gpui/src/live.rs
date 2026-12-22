@@ -104,7 +104,9 @@ enum Phase {
 pub(super) struct Live {
     pub(super) ready: bool,
     pub(super) tools: bool,
-    pending_app: Option<&'static str>,
+    pub(super) catalog: bool,
+    pending_app: Option<crate::catalog::AppEntry>,
+    app_title: String,
     launched: Option<String>,
     app_notice: Option<(std::time::Instant, String)>,
     pub(super) id: String,
@@ -157,6 +159,7 @@ impl Live {
     fn end(&mut self, cx: &mut Context<Desktop>) {
         self.sharing = None;
         self.pending_app = None;
+        self.app_title.clear();
         self.launched = None;
         self.app_notice = None;
         self.phase = Phase::Idle;
@@ -251,7 +254,7 @@ impl Desktop {
         match event {
             Update::File(msg) => {
                 if let crate::transfer::Event::FileOffer { sid, .. } = &msg
-                    && (self.power.busy() || self.live.engaged())
+                    && (self.power.busy() || self.catalog.busy() || self.live.engaged())
                 {
                     self.live.signal(json!({"type":"file_end","sid":sid}));
                 } else {
@@ -259,10 +262,13 @@ impl Desktop {
                 }
             }
             Update::Chunk(packet) => self.receive_chunk(packet, cx),
+            Update::Catalog(msg) => self.on_catalog(msg, cx),
             Update::Power(msg) => self.receive_power(msg, cx),
             Update::Failed(error) => {
+                self.catalog_lost(cx);
                 self.reset_tasks();
                 self.live.tools = false;
+                self.live.catalog = false;
                 if error == account::EXPIRED {
                     self.forget_login();
                     self.clear_session(cx);
@@ -284,8 +290,9 @@ impl Desktop {
                     self.refresh(cx);
                 }
             }
-            Update::Message(Signal::Ready { tools, .. }) => {
+            Update::Message(Signal::Ready { tools, catalog, .. }) => {
                 self.live.tools = tools;
+                self.live.catalog = catalog && tools;
                 if self.notice == self.live.status {
                     self.notice.clear();
                 }
@@ -321,6 +328,7 @@ impl Desktop {
                 }
                 self.chrome.dismiss();
                 self.live.peer = format!("{} · {}", name.chars().take(22).collect::<String>(), id);
+                self.live.target = id;
                 self.live.sid = sid;
                 self.live.watch = watch;
                 self.live.same = same;
@@ -622,6 +630,8 @@ mod tests {
             v.live.link=Some(link);
             v.live.ready=true;
             v.live.tools=true;
+            v.live.catalog=true;
+            let app=crate::catalog::AppEntry{id:"a".repeat(32),name:"预览".into(),icon:String::new()};
             v.live.id="1234567890".into();
             let other="2234567890";
             let sid=uuid::Uuid::new_v4().to_string();
@@ -632,25 +642,58 @@ mod tests {
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="end"));
             assert!(!v.live.engaged());
             v.reset_tasks();
+            v.page=crate::Page::Device;
+            let mac="3234567890";
+            v.directory.devices=vec![account::fixture(other,"书房电脑","Windows",Some(true)),account::fixture(mac,"笔记本","macOS",Some(true))];
+            v.directory.selected=Some(other.into());
+            assert!(v.request_catalog(cx));
+            let Outbound::Signal(msg)=actions.try_recv().unwrap() else{panic!()};
+            assert_eq!(msg["peer"],other);
+            let rid=msg["rid"].as_str().unwrap().to_owned();
+            v.cancel_catalog(cx);
+            assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="catalog_cancel"));
+            v.directory.selected=Some(mac.into());
+            assert!(v.request_catalog(cx));
+            let Outbound::Signal(msg)=actions.try_recv().unwrap() else{panic!()};
+            assert_eq!(msg["peer"],mac);
+            v.receive_live(Update::Catalog(crate::catalog::Event::Result{rid,apps:vec![app.clone()]}),cx);
+            assert!(v.catalog.waiting());
+            v.receive_live(Update::Catalog(crate::catalog::Event::Error{rid:msg["rid"].as_str().unwrap().to_owned()}),cx);
+            assert!(!v.task_busy());
+            v.open_remote_app(app.clone(),cx);
+            assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["id"]==mac));
+            v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{v:2,same:true,sid:sid.clone()}),cx);
+            assert!(actions.is_empty());
+            for _ in 0..2 {
+                let frame=Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(8,8))]));
+                v.receive_live(Update::Image(sid.clone(),frame),cx);
+            }
+            assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="app" && msg["app"]==app.id));
+            assert!(actions.is_empty());
+            v.receive_live(Update::Message(Signal::AppResult{sid:sid.clone(),app:app.id.clone(),ok:false}),cx);
+            assert!(v.live.app_notice.as_ref().unwrap().1.contains("无法打开"));
+            v.stop_live(cx);
+            assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="end"));
             v.live.phase=Phase::Viewing;
             v.live.sid=sid.clone();
             v.live.modern=true;
             v.live.same=true;
             v.live.watch=true;
-            v.start_pending_app("files",cx);
+            v.start_pending_app(app.clone(),cx);
             assert!(actions.is_empty());
             v.live.watch=false;
             v.live.same=false;
-            v.start_pending_app("files",cx);
+            v.start_pending_app(app.clone(),cx);
             assert!(actions.is_empty());
             v.live.same=true;
-            v.start_pending_app("unsupported",cx);
+            v.start_pending_app(crate::catalog::AppEntry{id:"unsupported".into(),..app.clone()},cx);
             assert!(actions.is_empty());
-            v.start_pending_app("files",cx);
-            assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="app" && msg["app"]=="files" && msg["sid"]==sid));
+            v.start_pending_app(app.clone(),cx);
+            assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="app" && msg["app"]==app.id && msg["sid"]==sid));
             v.stop_live(cx);
             assert!(v.live.app_notice.is_none() && v.live.launched.is_none());
-            v.live.pending_app=Some("notes");
+            v.live.pending_app=Some(app);
             v.receive_live(Update::Failed("closed".into()),cx);
             assert!(v.live.pending_app.is_none() && !v.task_busy() && !v.live.tools);
             v.clear_session(cx);

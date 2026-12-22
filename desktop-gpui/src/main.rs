@@ -2,6 +2,8 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod account;
+mod catalog;
+mod catalog_consent;
 mod chrome;
 mod detail;
 mod directory;
@@ -213,6 +215,7 @@ struct Desktop {
     live: live::Live,
     transfer: transfer::Transfer,
     power: power::Power,
+    catalog: catalog::Catalog,
     window: AnyWindowHandle,
     devices_expanded: bool,
     assist_expanded: bool,
@@ -359,6 +362,7 @@ impl Desktop {
             live: Default::default(),
             transfer: Default::default(),
             power: Default::default(),
+            catalog: Default::default(),
             window: window.window_handle(),
             devices_expanded: true,
             assist_expanded: true,

@@ -365,13 +365,23 @@ impl<'a> Route<'a> {
 
     pub(super) fn incoming(&mut self, packet: Message) -> Reply {
         match packet {
-            Message::Text(data) if data.len() <= 4096 => {
+            Message::Text(data) if data.len() <= 416 * 1024 => {
                 #[derive(Deserialize)]
                 struct Tag<'a> {
                     #[serde(rename = "type")]
                     kind: &'a str,
                 }
                 let tag: Tag<'_> = serde_json::from_str(&data).map_err(|_| INVALID)?;
+                if data.len() > 4096 && tag.kind != "catalog_result" {
+                    return Err(INVALID.into());
+                }
+                if self.ready && tag.kind.starts_with("catalog_") {
+                    let event = serde_json::from_str(&data).map_err(|_| INVALID)?;
+                    self.sink
+                        .try_send(Update::Catalog(event))
+                        .map_err(|_| LOST)?;
+                    return Ok(None);
+                }
                 if self.ready && (tag.kind.starts_with("file_") || tag.kind.starts_with("power_")) {
                     let message = if tag.kind.starts_with("file_") {
                         Update::File(serde_json::from_str(&data).map_err(|_| INVALID)?)
@@ -639,6 +649,26 @@ mod tests {
             updates.try_recv(),
             Ok(Update::Message(Signal::Ready { tools: true, .. }))
         ));
+        let rid = "b".repeat(32);
+        receive(
+            &mut route,
+            json!({"type":"catalog_offer","peer":"1234567891","rid":rid}),
+        );
+        assert!(
+            matches!(updates.try_recv(),Ok(Update::Catalog(crate::catalog::Event::Offer{peer,..})) if peer=="1234567891")
+        );
+        let large = json!({"type":"catalog_result","rid":rid,"apps":[{"id":"c".repeat(32),"name":"预览","icon":"A".repeat(6000)}]});
+        receive(&mut route, large);
+        assert!(
+            matches!(updates.try_recv(),Ok(Update::Catalog(crate::catalog::Event::Result{apps,..})) if apps.len()==1)
+        );
+        assert!(
+            route
+                .incoming(Message::text(
+                    json!({"type":"catalog_offer","rid":rid,"peer":"A".repeat(6000)}).to_string()
+                ))
+                .is_err()
+        );
         receive(&mut route, json!({"type":"power_ended","reason":"busy"}));
         assert!(matches!(
             updates.try_recv(),

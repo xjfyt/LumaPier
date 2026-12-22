@@ -2,23 +2,15 @@
 //! request is consumed once, after the host has produced its first frame.
 use super::*;
 
-fn app_name(key: &str) -> Option<&'static str> {
-    match key {
-        "calculator" => Some("计算器"),
-        "notes" => Some("文本编辑器"),
-        "files" => Some("文件管理器"),
-        "monitor" => Some("系统监视器"),
-        _ => None,
-    }
-}
-
+use crate::catalog::AppEntry;
 impl Desktop {
     pub(crate) fn task_busy(&self) -> bool {
-        self.transfer.busy() || self.power.busy()
+        self.transfer.busy() || self.power.busy() || self.catalog.busy()
     }
     pub(super) fn reset_tasks(&mut self) {
         self.transfer = Default::default();
         self.power = Default::default();
+        self.catalog = Default::default();
     }
 
     pub(crate) fn transfer_send(&self, value: serde_json::Value) -> bool {
@@ -69,75 +61,109 @@ impl Desktop {
             self.offer_file(id, name, cx)
         }
     }
-    pub(crate) fn open_remote_app(&mut self, app: &'static str, cx: &mut Context<Self>) {
-        if app_name(app).is_some()
-            && let Some((id, name)) = self.selected_for_tool(true, cx)
-        {
+    pub(crate) fn open_remote_app(&mut self, app: AppEntry, cx: &mut Context<Self>) {
+        if !self.live.catalog || !app.valid() {
+            self.notice = "无法启动，请检查服务端版本或重新添加应用".into();
+            cx.notify();
+            return;
+        }
+        if let Some((id, name)) = self.selected_for_tool(true, cx) {
             self.call_live(id, name, false, cx);
             if self.live.phase == Phase::Calling {
                 self.live.pending_app = Some(app);
             }
         }
     }
-
-    pub(super) fn start_pending_app(&mut self, app: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn start_pending_app(&mut self, app: AppEntry, cx: &mut Context<Self>) {
         if self.live.viewing()
+            && self.live.catalog
             && self.live.modern
             && self.live.same
             && !self.live.watch
-            && let Some(name) = app_name(app)
+            && app.valid()
             && self
                 .live
-                .signal(json!({"type":"app","sid":self.live.sid,"app":app}))
+                .signal(json!({"type":"app","sid":self.live.sid,"app":app.id}))
         {
-            self.live.launched = Some(app.into());
-            self.app_message(format!("正在打开{name}…"), cx);
+            self.live.launched = Some(app.id.clone());
+            self.live.app_title = app.name.clone();
+            self.app_message(format!("正在打开{}…", app.name), cx);
+            let sid = self.live.sid.clone();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(15))
+                    .await;
+                let _ = this.update(cx, |v, cx| {
+                    if v.live.sid == sid && v.live.launched.as_ref() == Some(&app.id) {
+                        v.live.launched = None;
+                        v.app_message(format!("未收到{}的启动结果，请查看远程桌面", app.name), cx);
+                    }
+                });
+            })
+            .detach();
         } else {
-            self.app_message("对方版本不支持快速启动，请升级后再试".into(), cx);
+            self.app_message("快速启动不可用，请确认双方已升级并允许控制".into(), cx);
         }
     }
-
+    fn can_launch(&self) -> bool {
+        self.live.phase == Phase::Sharing
+            && self.live.catalog
+            && self.live.same
+            && !self.live.watch
+            && self.live.modern
+            && self.live.sharing.is_some()
+    }
     pub(super) fn run_host_app(&mut self, app: String, cx: &mut Context<Self>) {
-        if self.live.phase != Phase::Sharing
-            || !self.live.same
-            || self.live.watch
-            || !self.live.modern
-            || self.live.sharing.is_none()
-            || self.live.launched.is_some()
-            || app_name(&app).is_none()
-        {
+        if !self.can_launch() || self.live.launched.is_some() {
             return;
         }
         self.live.launched = Some(app.clone());
         let sid = self.live.sid.clone();
-        let ok = crate::known_apps::launch(&app).is_ok();
-        self.live
-            .signal(json!({"type":"app_result","sid":sid,"app":app,"ok":ok}));
-        if !ok {
-            self.notice = "无法打开所选应用".into();
-            cx.notify();
+        if !self.app_permitted(&self.live.target, &app) {
+            self.live
+                .signal(json!({"type":"app_result","sid":sid,"app":app,"ok":false}));
+            return;
         }
+        cx.spawn(async move |this, cx| {
+            let key = app.clone();
+            let resolved = cx
+                .background_executor()
+                .spawn(async move { crate::known_apps::resolve(&key) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if v.live.sid != sid || !v.can_launch() || v.live.launched.as_ref() != Some(&app) {
+                    return;
+                }
+                let ok = v.app_permitted(&v.live.target, &app)
+                    && resolved.and_then(|a| a.launch()).is_ok();
+                v.live
+                    .signal(json!({"type":"app_result","sid":sid,"app":app,"ok":ok}));
+                if !ok {
+                    v.notice = "未能打开分享的应用，请确认应用仍在本机".into();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
-
     pub(super) fn app_result(&mut self, app: String, ok: bool, cx: &mut Context<Self>) {
         if self.live.viewing()
             && self.live.same
             && !self.live.watch
-            && self.live.launched.as_deref() == Some(app.as_str())
-            && let Some(name) = app_name(&app)
+            && self.live.launched.as_ref() == Some(&app)
         {
             self.live.launched = None;
+            let name = std::mem::take(&mut self.live.app_title);
             self.app_message(
                 if ok {
-                    format!("已请求打开{name}")
+                    format!("已向系统请求打开{name}")
                 } else {
-                    format!("无法打开{name}，请在远程桌面中检查")
+                    format!("无法打开{name}，请检查应用和分享授权")
                 },
                 cx,
             )
         }
     }
-
     fn app_message(&mut self, text: String, cx: &mut Context<Self>) {
         let sent = std::time::Instant::now();
         self.live.app_notice = Some((sent, text));

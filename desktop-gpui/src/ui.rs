@@ -341,6 +341,9 @@ impl Render for Desktop {
             .when(self.transfer.busy(), |root| {
                 root.child(self.transfer_banner(cx))
             })
+            .when(self.catalog.offer().is_some(), |root| {
+                root.child(self.catalog_banner(cx))
+            })
             .when(self.power.busy(), |root| root.child(self.power_banner(cx)))
             .child(
                 h_flex()

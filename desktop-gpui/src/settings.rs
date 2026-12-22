@@ -573,6 +573,14 @@ impl Desktop {
                     .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
             ));
             page = page.child(item(
+                Glyph::LayoutDashboard,
+                "本机应用分享",
+                "撤销所有设备通过快速启动打开本机应用的权限。",
+                Button::new("revoke-shares")
+                    .label("撤销授权")
+                    .on_click(cx.listener(|v, _, _, cx| v.revoke_shares(cx))),
+            ));
+            page = page.child(item(
                 Glyph::ArrowRight,
                 "退出当前账号",
                 format!("{} · 退出后本机将停止接收连接", session.username),
