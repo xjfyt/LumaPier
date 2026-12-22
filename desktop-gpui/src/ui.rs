@@ -138,6 +138,19 @@ impl Desktop {
                         .disabled(self.busy())
                         .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
                 );
+            if self.restore_retry && self.settings.remember_login {
+                card = card.child(
+                    Button::new("restore-login")
+                        .label("重试上次登录")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|v, _, _, cx| v.resume_login(cx))),
+                );
+            }
+            if self.settings.allow_account && cfg!(any(windows, target_os = "macos")) {
+                card = card.child(hint(
+                    "登录后，同账号设备可直接控制本机。可在设置 → 安全中关闭。",
+                ));
+            }
             if self.providers.is_empty() {
                 card = card.child(
                     Button::new("discover")

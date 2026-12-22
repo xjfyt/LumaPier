@@ -2,7 +2,7 @@
 //! presentation data and can be shared by multiple devices on the same account.
 use super::*;
 use component::{
-    Disableable, IconName as Glyph,
+    Disableable, IconName as Glyph, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     switch::Switch,
@@ -26,6 +26,16 @@ impl Desktop {
             && (self.live.id == id || self.local_peer.as_ref().is_some_and(|d| d.id == id))
     }
 
+    pub(super) fn access_button(&self, key: &'static str, cx: &Context<Self>) -> Button {
+        Button::new(key)
+            .small()
+            .ghost()
+            .icon(chrome::extra_icon(gpui_kit_assets::IconName::LockKeyhole))
+            .label(self.local_status())
+            .tooltip("管理本机的远程访问权限")
+            .on_click(cx.listener(|v, _, _, cx| v.open_security(cx)))
+    }
+
     pub(super) fn local_status(&self) -> &'static str {
         if !self.live.ready {
             return if self.live.status.is_empty() {
@@ -43,19 +53,21 @@ impl Desktop {
         }
     }
 
+    pub(super) fn copy_local_id(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.local_device_id() {
+            cx.write_to_clipboard(ClipboardItem::new_string(id.to_owned()));
+            self.notice = "本机 ID 已复制".into();
+            cx.notify();
+        }
+    }
+
     pub(super) fn copy_local_button(&self, key: &'static str, cx: &Context<Self>) -> Button {
         Button::new(key)
             .ghost()
             .icon(Glyph::Copy)
             .label("复制 ID")
             .disabled(self.local_device_id().is_none())
-            .on_click(cx.listener(|v, _, _, cx| {
-                if let Some(id) = v.local_device_id() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(id.to_owned()));
-                    v.notice = "本机 ID 已复制".into();
-                    cx.notify();
-                }
-            }))
+            .on_click(cx.listener(|v, _, _, cx| v.copy_local_id(cx)))
     }
 
     pub(super) fn local_peer_setting(&self, cx: &Context<Self>) -> Div {
@@ -67,7 +79,7 @@ impl Desktop {
                 div(),
             );
         }
-        let enabled = self.live.allow;
+        let enabled = self.settings.allow_account;
         let name = "允许同账号免确认连接本机";
         let control = h_flex()
             .flex_none()
@@ -77,20 +89,19 @@ impl Desktop {
                 Switch::new("allow-account-control")
                     .accessibility_label(name)
                     .checked(enabled)
-                    .disabled(self.live.engaged() || (!enabled && !self.live.ready))
+                    .disabled(self.live.engaged() || self.busy())
                     .color(rgb(ui::BLUE))
                     .on_click(cx.listener(|v, checked: &bool, _, cx| {
-                        if !v.live.engaged() && v.session.is_some() && (v.live.ready || !*checked) {
-                            // Do not write this grant to disk or reuse it across logins.
-                            v.live.allow = *checked;
-                            cx.notify();
+                        if !v.live.engaged() && !v.busy() {
+                            v.live.allow = *checked && v.session.is_some();
+                            v.change_preference(cx, |s| s.allow_account = *checked);
                         }
                     })),
             );
         settings::item(
             Glyph::CircleCheck,
             name,
-            "本次登录允许同账号直接观看和控制本机。其他账号仍需确认。",
+            "开启后，同账号可直接观看和控制本机。其他账号需确认。",
             control,
         )
     }

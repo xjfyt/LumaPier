@@ -1,11 +1,9 @@
 use super::*;
-use crate::detail::{device_badge, device_toolbar};
-use crate::ui::{
-    BLUE, LINE, device_name, glyph, hint, panel, platform_badge, platform_icon, status, title,
-};
+use crate::detail::{banner_action, device_badge, device_toolbar};
+use crate::ui::{BLUE, LINE, device_name, glyph, hint, panel, platform_icon, status, title};
 use component::{
     Disableable, IconName as Glyph,
-    button::{Button, ButtonCustomVariant, ButtonVariants},
+    button::{Button, ButtonVariants},
     h_flex,
     input::Input,
     popover::Popover,
@@ -98,9 +96,9 @@ impl Desktop {
     }
 
     pub(super) fn local_page(&self, cx: &Context<Self>) -> Div {
-        let Some(session) = self.session.as_ref() else {
+        if self.session.is_none() {
             return panel().child(hint("请先登录"));
-        };
+        }
         let menu = Popover::new("local-more")
             .anchor(Anchor::TopRight)
             .p(px(4.))
@@ -116,44 +114,41 @@ impl Desktop {
                 v_flex()
                     .w(px(192.))
                     .child(
-                        h_flex()
-                            .p_2()
-                            .gap_2()
-                            .child(platform_icon(account::local_platform(), false))
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(div().truncate().child(session.username.clone()))
-                                    .child(hint(format!(
-                                        "{} · {}",
-                                        account::local_platform(),
-                                        self.local_status()
-                                    ))),
-                            ),
+                        hint(format!(
+                            "{}  ·  ID {}",
+                            account::local_platform(),
+                            self.local_device_id().unwrap_or("等待分配")
+                        ))
+                        .truncate()
+                        .p_2(),
                     )
                     .child(chrome::divider())
                     .child(
                         chrome::action(
                             "local-displays",
-                            "无线副屏",
+                            "显示器布局",
                             component::Icon::default().data(chrome::TWO_SCREENS),
                         )
                         .on_click(cx.listener(|v, _, _, cx| v.go(Page::Displays, cx))),
                     )
                     .child(
                         chrome::action(
-                            "local-signout",
-                            "退出登录",
-                            chrome::extra_icon(Extra::LogOut),
+                            "local-access",
+                            "安全设置",
+                            chrome::extra_icon(Extra::LockKeyhole),
                         )
-                        .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
+                        .on_click(cx.listener(|v, _, _, cx| v.open_security(cx))),
                     ),
             );
+        let state = if self.live.ready {
+            "在线"
+        } else {
+            self.local_status()
+        };
         let title_row = h_flex()
             .h(px(36.))
             .gap_2()
-            .child(device_badge(self.local_status(), self.live.ready))
+            .child(device_badge(state, self.live.ready))
             .child(
                 div()
                     .min_w_0()
@@ -163,52 +158,19 @@ impl Desktop {
                     .font_weight(FontWeight::BOLD)
                     .child(self.local_name.clone()),
             )
-            .child(menu);
-        let os = account::local_platform();
-        let status = format!(
-            "{os}  ·  本机 ID  {}",
-            self.local_device_id().unwrap_or("等待分配")
-        );
-        let identity = h_flex()
-            .w_full()
-            .px_6()
-            .gap_3()
-            .text_color(white())
-            .child(platform_badge(os, false, 36.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(session.username.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(0xe9f3ff))
-                            .truncate()
-                            .child(status),
-                    ),
+            .child(menu)
+            .child(div().flex_1())
+            .when(self.live.ready, |row| {
+                row.child(self.access_button("local-policy", cx))
+            });
+        let copy_id = banner_action("local-copy-id", "复制本机 ID", Glyph::Copy, cx)
+            .disabled(self.local_device_id().is_none())
+            .tooltip(
+                self.local_device_id()
+                    .unwrap_or("正在获取本机 ID")
+                    .to_owned(),
             )
-            .child(
-                Button::new("local-sessions")
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .color(rgba(0x08142084).into())
-                            .foreground(white())
-                            .hover(rgba(0x081420bd).into())
-                            .active(rgba(0x081420e0).into()),
-                    )
-                    .h(px(36.))
-                    .icon(Glyph::CircleUser)
-                    .label("登录设备")
-                    .disabled(self.busy())
-                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
-            );
+            .on_click(cx.listener(|v, _, _, cx| v.copy_local_id(cx)));
         let toolbar = device_toolbar([
             Button::new("local-devices")
                 .ghost()
@@ -220,7 +182,11 @@ impl Desktop {
                 .icon(chrome::extra_icon(Extra::Clock))
                 .label("最近打开")
                 .on_click(cx.listener(|v, _, _, cx| v.go(Page::Recent, cx))),
-            self.copy_local_button("copy-local", cx),
+            Button::new("local-layout")
+                .ghost()
+                .icon(component::Icon::default().data(chrome::TWO_SCREENS))
+                .label("显示器布局")
+                .on_click(cx.listener(|v, _, _, cx| v.go(Page::Displays, cx))),
             Button::new("local-settings")
                 .ghost()
                 .icon(Glyph::Settings)
@@ -229,7 +195,7 @@ impl Desktop {
         ]);
         v_flex()
             .child(title_row.mb(px(20.)))
-            .child(self.device_hero(false, identity, toolbar))
+            .child(self.device_hero(false, copy_id, toolbar))
             .when(!self.live.status.is_empty() && !self.live.ready, |page| {
                 page.child(
                     hint(self.live.status.clone())
@@ -237,7 +203,6 @@ impl Desktop {
                         .text_color(rgb(0x86610d)),
                 )
             })
-            .child(self.local_peer_setting(cx).mt_3())
             .child(self.favorite_launchers(cx).mt_4())
     }
 

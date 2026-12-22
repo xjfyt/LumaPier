@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "lumapier-desktop"
-version = "0.1.1"
+version = "0.1.2"
 publish = false
 edition = "2024"
 rust-version = "1.97"
@@ -14,6 +14,11 @@ name = "LumaPier"
 path = "src/main.rs"
 
 [dependencies]
+quinn = { version = "0.11.11", default-features = false, features = ["runtime-tokio","rustls-aws-lc-rs"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
+if-addrs = "0.13.4"
+base64 = "0.22.1"
+jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 async-channel = "2.5"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 gethostname = "1.1.0"
@@ -36,10 +41,13 @@ serde_json = "1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 windows = { version = "0.62.2", features = [
-    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader",
+    "Win32_Foundation", "Win32_Security_Credentials", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
 ] }
 

@@ -357,7 +357,7 @@ impl Desktop {
                 )
             })
             .child(
-                self.title_tool("displays", "无线副屏")
+                self.title_tool("displays", "显示器布局")
                     .child(svg().data(TWO_SCREENS).size(px(19.)).text_color(rgb(
                         if self.page == Page::Displays {
                             BLUE

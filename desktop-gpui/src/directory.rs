@@ -277,7 +277,7 @@ impl Desktop {
                 .child("1. 在另一台 Windows 或 Mac 电脑打开新版 LumaPier。")
                 .child("2. 在「设置 → 网络」核对站点，登录同一账号。")
                 .child("3. 等待自动同步或点击刷新，再点「进入桌面」。")
-                .child(hint("可在对方的「开始协助」中允许同账号免确认连接。"));
+                .child(hint("对方可在「设置 → 安全」中管理同账号免确认连接。"));
         } else {
             text = text.child("在同一站点登录同一账号，其他电脑就会自动出现在这里。");
         }
@@ -506,7 +506,9 @@ impl Desktop {
             .bg(white())
             .hover(|el| el.border_color(rgb(0xa4c8ff)).bg(rgb(0xfafdff)))
             .child(label);
-        if device.is_some_and(|d| !d.can_host()) {
+        if device.is_none() {
+            card = card.child(self.access_button("directory-access", cx));
+        } else if device.is_some_and(|d| !d.can_host()) {
             card = card.child(hint("仅可主控").flex_none());
         } else if let Some(device) = device.filter(|d| d.online == Some(true)) {
             let target = device.id.clone();

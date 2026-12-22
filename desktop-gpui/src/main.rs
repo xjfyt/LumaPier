@@ -238,6 +238,8 @@ struct Desktop {
     logo: Arc<Image>,
     landscape: Arc<Image>,
     waiting_browser: bool,
+    restore_retry: bool,
+    vault_epoch: Arc<std::sync::atomic::AtomicU64>,
 }
 
 struct ResetInputs;
@@ -335,7 +337,7 @@ impl Desktop {
             })
             .detach();
         }
-        Self {
+        let mut desktop = Self {
             page: Page::Login,
             settings,
             details: detail::DetailState::new(window, cx),
@@ -380,6 +382,91 @@ impl Desktop {
                 include_bytes!("../assets/lumapier-landscape.webp").to_vec(),
             )),
             waiting_browser: false,
+            restore_retry: false,
+            vault_epoch: Default::default(),
+        };
+        if !cfg!(test) && desktop.settings.remember_login {
+            desktop.resume_login(cx);
+        }
+        desktop
+    }
+
+    fn resume_login(&mut self, cx: &mut Context<Self>) {
+        if self.busy() || self.session.is_some() || !self.settings.remember_login {
+            return;
+        }
+        let site = self.settings.site_or_default();
+        self.restore_retry = false;
+        self.action(
+            "正在验证本机登录",
+            cx,
+            move || Ok(account::restore(&site)),
+            |v, result, cx| match result {
+                Ok(Some(session)) if v.settings.remember_login => {
+                    v.accept(LoginStep::SignedIn(session), cx)
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    v.restore_retry = error != account::EXPIRED;
+                    v.notice = error;
+                }
+            },
+        );
+    }
+
+    fn clear_saved_site(&mut self, cx: &mut Context<Self>) {
+        self.set_remember_login(false, cx);
+    }
+
+    fn set_remember_login(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        use std::sync::atomic::Ordering;
+        self.restore_retry = false;
+        let epoch = self.vault_epoch.clone();
+        let ticket = epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let site = self.site.read(cx).value().to_string();
+        let session = self.session.clone();
+        if !account::CAN_REMEMBER {
+            return;
+        }
+        // Serialize vault writes across rapid checkbox changes. A late task
+        // must not save an older account after the user signed out or switched.
+        let job = cx.background_executor().spawn(async move {
+            static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = WRITES
+                .lock()
+                .map_err(|_| String::from("本机登录信息保存失败"))?;
+            if ticket != epoch.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            if enabled {
+                if let Some(s) = session {
+                    s.remember()?;
+                }
+            } else {
+                account::forget_site(&site)?;
+            }
+            Ok::<_, String>(())
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = job.await {
+                let _ = this.update(cx, |v, cx| {
+                    if ticket == v.vault_epoch.load(Ordering::SeqCst) {
+                        v.notice = e;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn forget_login(&mut self) {
+        self.vault_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(s) = &self.session
+            && s.forget().is_err()
+        {
+            eprintln!("无法清理本机登录，正在结束会话");
         }
     }
 
@@ -411,6 +498,7 @@ impl Desktop {
                     Ok(value) => done(view, value, cx),
                     Err(reason) => {
                         if reason == account::EXPIRED {
+                            view.forget_login();
                             view.clear_session(cx);
                         }
                         view.waiting_browser = false;
@@ -550,6 +638,10 @@ impl Desktop {
                 cx.emit(ResetInputs);
                 self.providers.clear();
                 self.session = Some(session.clone());
+                self.restore_retry = false;
+                self.live.allow =
+                    self.settings.allow_account && cfg!(any(windows, target_os = "macos"));
+                self.set_remember_login(self.settings.remember_login, cx);
                 #[cfg(windows)]
                 if let Some(tray) = &self.tray {
                     tray.set_signed_in(true);
@@ -562,6 +654,7 @@ impl Desktop {
 
     fn clear_session(&mut self, cx: &mut Context<Self>) {
         self.requests.invalidate();
+        self.restore_retry = false;
         self.waiting_browser = false;
         self.session = None;
         self.reset_live(cx);
@@ -592,6 +685,7 @@ impl Desktop {
     }
 
     fn lock(&mut self, cx: &mut Context<Self>) {
+        self.forget_login();
         let session = self.session.take();
         self.clear_session(cx);
         self.notice = "已安全锁定，请重新登录".into();
@@ -608,6 +702,7 @@ impl Desktop {
     }
 
     fn logout(&mut self, cx: &mut Context<Self>) {
+        self.forget_login();
         let session = self.session.take();
         self.clear_session(cx);
         if let Some(session) = session {
@@ -703,6 +798,7 @@ impl Desktop {
                 match result {
                     Ok(devices) => v.apply_directory(devices, cx),
                     Err(msg) if msg == account::EXPIRED => {
+                        v.forget_login();
                         v.clear_session(cx);
                         v.notice = msg;
                     }

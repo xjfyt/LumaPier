@@ -141,7 +141,7 @@ impl Desktop {
             .text_color(rgb(INK))
             .child(
                 h_flex()
-                    .child(title("无线副屏"))
+                    .child(title("显示器布局"))
                     .child(div().flex_1())
                     .child(
                         Button::new("refresh-displays")
@@ -155,7 +155,7 @@ impl Desktop {
             .child(instructions())
             .child(
                 h_flex().gap_2().child(glyph(Glyph::Info, MUTED)).child(
-                    hint("使用系统投影时，无需登录。LumaPier 移动端暂不支持接收副屏。")
+                    hint("这里显示系统识别的屏幕。LumaPier 暂不支持将手机或平板用作副屏。")
                         .flex_1()
                         .min_w_0(),
                 ),

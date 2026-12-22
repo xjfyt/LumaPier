@@ -53,6 +53,8 @@ pub(super) struct Settings {
     pub(super) reduce_motion: bool,
     pub(super) show_offline: bool,
     pub(super) remember_devices: bool,
+    pub(super) remember_login: bool,
+    pub(super) allow_account: bool,
     pub(super) close_to_tray: bool,
     pub(super) auto_refresh: bool,
     shortcuts: bool,
@@ -72,6 +74,8 @@ impl Default for Settings {
             reduce_motion: false,
             show_offline: true,
             remember_devices: true,
+            remember_login: account::CAN_REMEMBER,
+            allow_account: true,
             close_to_tray: true,
             auto_refresh: true,
             shortcuts: true,
@@ -177,6 +181,8 @@ impl Settings {
             ..Self::default()
         };
         let Some(path) = &settings.storage else {
+            settings.remember_login = false;
+            settings.allow_account = false;
             settings.warning = Some("本机配置目录不可用，设置只在本次运行生效。");
             return settings;
         };
@@ -185,6 +191,8 @@ impl Settings {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return settings,
             Err(_) => {
                 settings.storage = None;
+                settings.remember_login = false;
+                settings.allow_account = false;
                 settings.warning = Some("无法读取已有配置，已保留原文件。本次修改不会写入磁盘。");
                 return settings;
             }
@@ -197,6 +205,11 @@ impl Settings {
         settings.show_offline = value["show_offline"].as_bool().unwrap_or(true);
         settings.close_to_tray = value["close_to_tray"].as_bool().unwrap_or(true);
         settings.remember_devices = value["remember_devices"].as_bool().unwrap_or(true);
+        // Missing keys are normal when upgrading from 0.1.1. An explicit
+        // opt-out or a malformed value must never enable unattended access.
+        let default_on = |key: &str| value.get(key).is_none_or(|v| v.as_bool() == Some(true));
+        settings.allow_account = default_on("allow_account");
+        settings.remember_login = account::CAN_REMEMBER && default_on("remember_login");
         settings.auto_refresh = value["auto_refresh"].as_bool().unwrap_or(true);
         settings.shortcuts = value["shortcuts"].as_bool().unwrap_or(true);
         if let Ok(keys) = serde_json::from_value::<[u8; 4]>(value["keys"].clone())
@@ -219,6 +232,7 @@ impl Settings {
             "version": 1, "home": self.home_index, "reduce_motion": self.reduce_motion,
             "show_offline": self.show_offline,
             "remember_devices": self.remember_devices, "close_to_tray": self.close_to_tray,
+            "remember_login": self.remember_login, "allow_account": self.allow_account,
             "auto_refresh": self.auto_refresh, "shortcuts": self.shortcuts,
             "keys": self.keys, "site": self.site,
         });
@@ -361,7 +375,11 @@ impl Desktop {
             )
     }
 
-    fn change_preference(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+    pub(super) fn change_preference(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Settings),
+    ) {
         change(&mut self.settings);
         self.settings.save();
         cx.notify();
@@ -482,10 +500,41 @@ impl Desktop {
         ))
     }
 
+    fn remember_login_setting(&self, cx: &Context<Self>) -> Div {
+        let name = "保持登录";
+        let enabled = self.settings.remember_login && account::CAN_REMEMBER;
+        let note = if account::CAN_REMEMBER {
+            "系统凭据库仅保存登录状态。安全锁定或退出后需重新登录。"
+        } else {
+            "当前系统暂不支持安全保存登录状态，仅本次运行有效。"
+        };
+        let control = h_flex()
+            .flex_none()
+            .gap_2()
+            .child(if enabled { "开" } else { "关" })
+            .child(
+                Switch::new("remember-login")
+                    .accessibility_label(name)
+                    .checked(enabled)
+                    .disabled(!account::CAN_REMEMBER || self.busy() || self.live.engaged())
+                    .color(rgb(ui::BLUE))
+                    .on_click(cx.listener(|v, checked: &bool, _, cx| {
+                        if account::CAN_REMEMBER && !v.busy() && !v.live.engaged() {
+                            v.change_preference(cx, |s| s.remember_login = *checked);
+                            v.set_remember_login(*checked, cx);
+                        }
+                    })),
+            );
+        item(Glyph::CircleUser, name, note, control)
+    }
+
     fn settings_security(&self, cx: &Context<Self>) -> Div {
-        let mut page = v_flex().gap(px(6.)).flex_none();
+        let mut page = v_flex()
+            .gap(px(6.))
+            .flex_none()
+            .child(self.local_peer_setting(cx))
+            .child(self.remember_login_setting(cx));
         if let Some(session) = &self.session {
-            page = page.child(self.local_peer_setting(cx));
             page = page.child(item(
                 Glyph::Network,
                 "登录设备管理",
@@ -497,7 +546,7 @@ impl Desktop {
             page = page.child(item(
                 Glyph::ArrowRight,
                 "退出当前账号",
-                format!("{} · 仅在本次运行中保持登录", session.username),
+                format!("{} · 退出后本机将停止接收连接", session.username),
                 Button::new("security-logout")
                     .label("退出登录")
                     .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
@@ -631,6 +680,11 @@ impl Desktop {
         settings
     }
 
+    pub(super) fn open_security(&mut self, cx: &mut Context<Self>) {
+        self.settings.select_tab(Tab::Security);
+        self.go(Page::Settings, cx);
+    }
+
     pub(super) fn open_network(&mut self, cx: &mut Context<Self>) {
         self.settings.select_tab(Tab::Network);
         self.go(Page::Settings, cx);
@@ -671,6 +725,7 @@ impl Desktop {
         if self.site.read(cx).value().as_ref() != site.as_str() {
             // Invalidate pending browser callbacks and clear all login fields
             // before the next login can use the newly selected origin.
+            self.clear_saved_site(cx);
             self.clear_session(cx);
             self.site
                 .update(cx, |s, cx| s.set_value(site.clone(), window, cx));
@@ -855,8 +910,37 @@ mod tests {
         assert!(s.storage.is_none());
         assert!(s.show_offline && s.auto_refresh);
         assert!(s.remember_devices && s.close_to_tray);
+        assert!(s.allow_account);
+        assert_eq!(s.remember_login, crate::account::CAN_REMEMBER);
         assert!(!s.reduce_motion);
         assert!(s.home() == Page::Directory);
+    }
+
+    #[test]
+    fn access_preferences_migrate_without_losing_explicit_opt_out() {
+        let path = isolated_file();
+        write_config(&path, &json!({"version": 1, "reduce_motion": true})).unwrap();
+        let mut upgraded = Settings::load_path(Some(path.clone()));
+        assert!(upgraded.allow_account && upgraded.reduce_motion);
+        assert_eq!(upgraded.remember_login, crate::account::CAN_REMEMBER);
+        upgraded.allow_account = false;
+        upgraded.remember_login = false;
+        upgraded.save();
+        let mut reloaded = Settings::load_path(Some(path.clone()));
+        assert!(!reloaded.allow_account && !reloaded.remember_login);
+        reloaded
+            .write_site(Some("https://qa.example.org"), "https://example.org")
+            .unwrap();
+        let from_disk = Settings::load_path(Some(path.clone()));
+        assert!(!from_disk.allow_account && !from_disk.remember_login);
+        write_config(
+            &path,
+            &json!({"version": 1, "allow_account": null, "remember_login":"yes"}),
+        )
+        .unwrap();
+        let malformed = Settings::load_path(Some(path.clone()));
+        assert!(!malformed.allow_account && !malformed.remember_login);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -875,7 +959,7 @@ mod tests {
         s.auto_refresh = false;
         s.save();
         let saved = read_config(&path).unwrap();
-        assert_eq!(saved.as_object().unwrap().len(), 10);
+        assert_eq!(saved.as_object().unwrap().len(), 12);
         assert!(saved.get("allow").is_none());
         let snapshot = Settings::load_path(Some(path.clone()));
         fs::remove_file(path).unwrap();
@@ -911,6 +995,7 @@ mod tests {
         write_config(&path, &data).unwrap();
         let mut s = Settings::load_path(Some(path.clone()));
         assert!(s.warning.is_some() && s.shortcuts);
+        assert!(!s.allow_account && !s.remember_login);
         s.save();
         assert_eq!(
             read_config(&path).unwrap_err().kind(),

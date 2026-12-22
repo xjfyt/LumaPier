@@ -15,9 +15,11 @@ use url::Url;
 
 mod identity;
 mod login_devices;
+mod remembered;
 mod socket;
 pub use identity::{local_name, local_platform};
 pub use login_devices::LoginDevice;
+pub use remembered::{CAN_REMEMBER, forget_site, restore};
 
 #[cfg(test)]
 mod tests;
@@ -58,6 +60,7 @@ pub fn normalize_site(site: &str) -> Result<String, String> {
 struct Api {
     origin: String,
     client: Client,
+    installation: OnceLock<String>,
 }
 
 impl Api {
@@ -71,7 +74,11 @@ impl Api {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(|_| "无法初始化安全连接")?;
-        Ok(Self { origin, client })
+        Ok(Self {
+            origin,
+            client,
+            installation: OnceLock::new(),
+        })
     }
 
     fn get(&self, endpoint: &str) -> RequestBuilder {
@@ -129,11 +136,13 @@ fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| BAD_RESPONSE.to_string())
 }
 
-// Keep secrets private, in memory only, and out of Debug representations.
+// Keep secrets private and out of Debug representations. Only the native
+// vault may persist a completed session, never a password or MFA challenge.
 #[derive(Clone)]
 pub struct Session {
     api: Api,
     token: Arc<str>,
+    persistence: Arc<remembered::Persistence>,
     local_id: Arc<OnceLock<String>>,
     pub site: String,
     pub username: String,
@@ -169,6 +178,7 @@ fn login_step(api: &Api, result: &Value) -> Result<LoginStep, String> {
         {
             Ok(LoginStep::SignedIn(Session {
                 api: api.clone(),
+                persistence: Arc::default(),
                 local_id: Arc::default(),
                 token: required(result, "access_token")?.into(),
                 site: api.origin.clone(),
@@ -197,9 +207,13 @@ fn device_info(api: &Api) -> Result<Value, String> {
     // The installation UUID supports registration on the authenticated account.
     // Only the server-issued ID can route a call. Never route by this label.
     let name = local_name();
+    let installation = identity::login_id(&api.origin)?;
+    if api.installation.get_or_init(|| installation.clone()) != &installation {
+        return Err("本机标识已变化，请重新登录".into());
+    }
     Ok(json!({
         "id": format!("{}{name}", identity::PREFIX),
-        "uuid": identity::login_id(&api.origin)?,
+        "uuid": installation,
         "deviceInfo": {"type":"client", "name":name, "os":local_platform()}
     }))
 }
@@ -368,6 +382,7 @@ pub fn fixture_session() -> Session {
         site: api.origin.clone(),
         api,
         token: "test-token".into(),
+        persistence: Arc::default(),
         local_id: Arc::default(),
         username: "Alex".into(),
         guid: "123".into(),

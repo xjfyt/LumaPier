@@ -36,7 +36,12 @@ fn hero_button(id: &'static str, label: &'static str, cx: &App) -> Button {
     banner_action(id, label, Glyph::ArrowRight, cx)
 }
 
-fn banner_action(id: &'static str, label: &'static str, icon: Glyph, cx: &App) -> Button {
+pub(super) fn banner_action(
+    id: &'static str,
+    label: &'static str,
+    icon: Glyph,
+    cx: &App,
+) -> Button {
     Button::new(id)
         .custom(
             ButtonCustomVariant::new(cx)
@@ -476,8 +481,6 @@ impl Desktop {
                     .child(device_name(d)),
             )
             .child(menu)
-            .child(div().flex_1())
-            .child(hint(format!("ID  {}", d.id)).flex_none())
     }
 
     fn shortcut_area(&self, d: &Device, cx: &Context<Self>) -> Div {

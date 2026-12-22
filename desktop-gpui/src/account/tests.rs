@@ -60,16 +60,17 @@ fn discover_providers_and_validate_authorization_origins() {
     }
 }
 
-struct Request {
+pub(super) struct Request {
     start: String,
     headers: String,
     body: Value,
 }
 
 /// A loopback fixture with synthetic responses. No credentials or live site are needed.
-fn mock(responses: Vec<(u16, Value)>) -> (Api, thread::JoinHandle<Vec<Request>>) {
+pub(super) fn mock(responses: Vec<(u16, Value)>) -> (Api, thread::JoinHandle<Vec<Request>>) {
     let server = TcpListener::bind("127.0.0.1:0").expect("bind");
     let api = Api {
+        installation: OnceLock::new(),
         origin: format!("http://{}", server.local_addr().expect("address")),
         client: Client::builder()
             .no_proxy()

@@ -195,6 +195,7 @@ impl Desktop {
         match event {
             Update::Failed(error) => {
                 if error == account::EXPIRED {
+                    self.forget_login();
                     self.clear_session(cx);
                     self.notice = error;
                     return;
