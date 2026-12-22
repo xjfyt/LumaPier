@@ -6,12 +6,14 @@ mod chrome;
 mod detail;
 mod directory;
 mod displays;
+mod known_apps;
 mod launch;
 mod live;
 mod local_peer;
 mod mac_guide;
 mod media;
 mod permissions;
+mod power;
 mod rail;
 mod recent;
 #[cfg(windows)]
@@ -19,6 +21,7 @@ mod resident;
 mod settings;
 #[cfg(test)]
 mod tests;
+mod transfer;
 #[cfg(windows)]
 mod tray;
 mod ui;
@@ -208,6 +211,8 @@ struct Desktop {
     local_name: String,
     local_peer: Option<Device>,
     live: live::Live,
+    transfer: transfer::Transfer,
+    power: power::Power,
     window: AnyWindowHandle,
     devices_expanded: bool,
     assist_expanded: bool,
@@ -297,7 +302,7 @@ impl Desktop {
         let password = cx.new(|cx| InputState::new(window, cx).placeholder("密码").masked(true));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("验证码"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、编号或系统"));
-        let remote = cx.new(|cx| InputState::new(window, cx).placeholder("对方的 10 位设备 ID"));
+        let remote = cx.new(|cx| InputState::new(window, cx).placeholder("输入对方的设备 ID"));
         cx.subscribe(&search, |v, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 v.listing.reset_scroll();
@@ -352,6 +357,8 @@ impl Desktop {
             local_name: account::local_name(),
             local_peer: None,
             live: Default::default(),
+            transfer: Default::default(),
+            power: Default::default(),
             window: window.window_handle(),
             devices_expanded: true,
             assist_expanded: true,

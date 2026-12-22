@@ -3,6 +3,7 @@
 #import <Accelerate/Accelerate.h>
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreServices/CoreServices.h>
 #import <Foundation/Foundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
@@ -310,4 +311,20 @@ bool lp_mac_pointer(double x, double y, uint8_t button, uint8_t action,
         if (event && action < 2) CGEventSetIntegerValueField(event, kCGMouseEventClickState, clicks);
     }
     return postEvent(event, flags);
+}
+
+// Local UI approval precedes this request. Only show the system dialog.
+bool lp_mac_power_dialog(bool restart) {
+    @autoreleasepool {
+        if (![NSThread isMainThread] || !NSApp.isActive) return false;
+        NSAppleEventDescriptor *target = [NSAppleEventDescriptor descriptorWithBundleIdentifier:@"com.apple.loginwindow"];
+        if (!target) return false;
+        NSAppleEventDescriptor *event = [NSAppleEventDescriptor appleEventWithEventClass:kCoreEventClass
+            eventID:(restart ? kAEShowRestartDialog : kAEShowShutdownDialog) targetDescriptor:target
+            returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+        NSError *error = nil;
+        [event sendEventWithOptions:NSAppleEventSendNoReply | NSAppleEventSendCanInteract
+                            timeout:5.0 error:&error];
+        return event != nil && error == nil;
+    }
 }

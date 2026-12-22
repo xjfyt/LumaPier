@@ -332,6 +332,17 @@ impl<'a> Route<'a> {
                 }
                 Ok(Some(Message::text(value.to_string())))
             }
+            Outbound::Chunk(bytes) => {
+                if self.active.is_none()
+                    && self.ready
+                    && bytes.starts_with(b"LPF1")
+                    && (49..=65584).contains(&bytes.len())
+                {
+                    Ok(Some(Message::binary(bytes)))
+                } else {
+                    Err(INVALID.into())
+                }
+            }
             Outbound::Frame(bytes) => {
                 let Some(a) = &mut self.active else {
                     return Ok(None);
@@ -355,9 +366,26 @@ impl<'a> Route<'a> {
     pub(super) fn incoming(&mut self, packet: Message) -> Reply {
         match packet {
             Message::Text(data) if data.len() <= 4096 => {
+                #[derive(Deserialize)]
+                struct Tag<'a> {
+                    #[serde(rename = "type")]
+                    kind: &'a str,
+                }
+                let tag: Tag<'_> = serde_json::from_str(&data).map_err(|_| INVALID)?;
+                if self.ready && (tag.kind.starts_with("file_") || tag.kind.starts_with("power_")) {
+                    let message = if tag.kind.starts_with("file_") {
+                        Update::File(serde_json::from_str(&data).map_err(|_| INVALID)?)
+                    } else {
+                        Update::Power(serde_json::from_str(&data).map_err(|_| INVALID)?)
+                    };
+                    self.sink.try_send(message).map_err(|_| LOST)?;
+                    return Ok(None);
+                }
                 let msg: Signal = serde_json::from_str(&data).map_err(|_| INVALID)?;
                 match &msg {
-                    Signal::Ready { id } if !self.ready && id == self.local => self.ready = true,
+                    Signal::Ready { id, .. } if !self.ready && id == self.local => {
+                        self.ready = true
+                    }
                     Signal::Ready { .. } => return Err(INVALID.into()),
                     _ if !self.ready => return Err(INVALID.into()),
                     Signal::Pong => {
@@ -451,6 +479,17 @@ impl<'a> Route<'a> {
                     _ => {}
                 }
                 forward(self.sink, msg)
+            }
+            Message::Binary(data)
+                if self.ready
+                    && self.active.is_none()
+                    && data.starts_with(b"LPF1")
+                    && (49..=65584).contains(&data.len()) =>
+            {
+                self.sink
+                    .try_send(Update::Chunk(data.to_vec()))
+                    .map_err(|_| LOST)?;
+                Ok(None)
             }
             Message::Binary(data) if data.len() > 36 => {
                 if let Some(a) = &mut self.active
@@ -585,5 +624,52 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn desktop_tools_use_typed_wss_messages_and_never_enter_the_frame_decoder() {
+        let (events, updates) = async_channel::bounded(12);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        receive(
+            &mut route,
+            json!({"type":"ready","id":"1234567890","tools":true}),
+        );
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(Update::Message(Signal::Ready { tools: true, .. }))
+        ));
+        receive(&mut route, json!({"type":"power_ended","reason":"busy"}));
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(Update::Power(crate::power::Event::Ended { sid: None, .. }))
+        ));
+        receive(
+            &mut route,
+            json!({"type":"file_offer","id":"1234567891","peer":"Work","sid":sid,"name":"note.txt","size":1,"sha256":"0".repeat(64)}),
+        );
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(Update::File(crate::transfer::Event::FileOffer {
+                size: 1,
+                ..
+            }))
+        ));
+        let mut packet = b"LPF1".to_vec();
+        packet.extend_from_slice(sid.as_bytes());
+        packet.extend_from_slice(&0u64.to_be_bytes());
+        packet.push(32);
+        let wire = route
+            .outgoing(Outbound::Chunk(packet.clone()))
+            .unwrap()
+            .unwrap();
+        route.incoming(wire).unwrap();
+        assert!(matches!(updates.try_recv(),Ok(Update::Chunk(data)) if data==packet));
+        receive(&mut route, json!({"type":"waiting","sid":sid}));
+        receive(
+            &mut route,
+            json!({"type":"started","v":2,"same":false,"sid":sid}),
+        );
+        assert!(route.outgoing(Outbound::Chunk(packet)).is_err());
     }
 }

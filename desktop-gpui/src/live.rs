@@ -1,5 +1,6 @@
 //! Sign-in owns the connection. A distinct, accepted invitation owns each
 //! session. LAN endpoints exist only during accepted same-account sessions.
+mod desktop_tools;
 mod host;
 mod lan;
 #[cfg(target_os = "macos")]
@@ -102,6 +103,10 @@ enum Phase {
 #[derive(Default)]
 pub(super) struct Live {
     pub(super) ready: bool,
+    pub(super) tools: bool,
+    pending_app: Option<&'static str>,
+    launched: Option<String>,
+    app_notice: Option<(std::time::Instant, String)>,
     pub(super) id: String,
     pub(super) status: String,
     pub(super) allow: bool,
@@ -151,6 +156,9 @@ impl Live {
     }
     fn end(&mut self, cx: &mut Context<Desktop>) {
         self.sharing = None;
+        self.pending_app = None;
+        self.launched = None;
+        self.app_notice = None;
         self.phase = Phase::Idle;
         self.sid.clear();
         self.target.clear();
@@ -169,6 +177,7 @@ impl Live {
 
 impl Desktop {
     pub(super) fn reset_live(&mut self, cx: &mut Context<Self>) {
+        self.reset_tasks();
         self.live.end(cx);
         self.live = Live {
             generation: self.live.generation.wrapping_add(1),
@@ -240,7 +249,20 @@ impl Desktop {
 
     fn receive_live(&mut self, event: Update, cx: &mut Context<Self>) {
         match event {
+            Update::File(msg) => {
+                if let crate::transfer::Event::FileOffer { sid, .. } = &msg
+                    && (self.power.busy() || self.live.engaged())
+                {
+                    self.live.signal(json!({"type":"file_end","sid":sid}));
+                } else {
+                    self.receive_transfer(msg, cx);
+                }
+            }
+            Update::Chunk(packet) => self.receive_chunk(packet, cx),
+            Update::Power(msg) => self.receive_power(msg, cx),
             Update::Failed(error) => {
+                self.reset_tasks();
+                self.live.tools = false;
                 if error == account::EXPIRED {
                     self.forget_login();
                     self.clear_session(cx);
@@ -262,7 +284,8 @@ impl Desktop {
                     self.refresh(cx);
                 }
             }
-            Update::Message(Signal::Ready { .. }) => {
+            Update::Message(Signal::Ready { tools, .. }) => {
+                self.live.tools = tools;
                 if self.notice == self.live.status {
                     self.notice.clear();
                 }
@@ -288,6 +311,7 @@ impl Desktop {
                 watch,
             }) => {
                 if self.live.engaged()
+                    || self.task_busy()
                     || id == self.live.id
                     || !account::valid_id(&id)
                     || !cfg!(any(windows, target_os = "macos"))
@@ -306,11 +330,12 @@ impl Desktop {
                     self.accept_live();
                 }
             }
-            Update::Message(Signal::Started { sid, v, .. }) if sid == self.live.sid => {
+            Update::Message(Signal::Started { sid, v, same }) if sid == self.live.sid => {
                 self.live.modern = v == 2;
                 match self.live.phase {
                     Phase::Waiting => {
                         self.live.phase = Phase::Viewing;
+                        self.live.same = same;
                         let id = self.live.target.clone();
                         let row = self
                             .directory
@@ -388,7 +413,16 @@ impl Desktop {
                 self.stop_live(cx);
                 self.notice = error;
             }
+            Update::Message(Signal::App { sid, app }) if self.live.sid == sid => {
+                self.run_host_app(app, cx);
+            }
+            Update::Message(Signal::AppResult { sid, app, ok }) if self.live.sid == sid => {
+                self.app_result(app, ok, cx);
+            }
             Update::Image(sid, image) if self.live.viewing() && self.live.sid == sid => {
+                if let Some(app) = self.live.pending_app.take() {
+                    self.start_pending_app(app, cx);
+                }
                 if let Some(old) = self.live.image.replace(image) {
                     cx.drop_image(old, None);
                 }
@@ -397,7 +431,7 @@ impl Desktop {
         }
     }
 
-    fn foreground(&self, cx: &mut Context<Self>) {
+    pub(super) fn foreground(&self, cx: &mut Context<Self>) {
         let focus = self.focus.clone();
         let _ = self.window.update(cx, move |_, w, cx| {
             #[cfg(windows)]
@@ -418,10 +452,10 @@ impl Desktop {
         watch: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.live.engaged() {
-            self.notice = "请先结束当前会话".into();
+        if self.live.engaged() || self.task_busy() {
+            self.notice = "请先结束当前操作".into();
         } else if !account::valid_id(&id) || self.is_local_id(&id, cx) {
-            self.notice = "请填写其他电脑的 10 位设备 ID".into();
+            self.notice = "请检查对方的设备 ID".into();
         } else if !self.live.ready
             || !self
                 .live
@@ -565,6 +599,61 @@ mod tests {
             v.clear_session(cx);
             assert!(!v.live.ready && !v.live.allow && !v.live.engaged() && v.live.id.is_empty());
             assert!(actions.is_closed());
+        }).unwrap();
+    }
+
+    #[test]
+    fn tools_do_not_share_authority_with_view_only_and_ended_sessions() {
+        use gpui_kit::{AppContext, HeadlessAppContext, px, size};
+        let mut cx = HeadlessAppContext::with_asset_source(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_kit_assets::Assets),
+        );
+        cx.allow_parking();
+        cx.update(gpui_kit::init);
+        let window = cx
+            .open_window(size(px(920.), px(680.)), |w, cx| {
+                cx.new(|cx| Desktop::new(w, cx))
+            })
+            .unwrap();
+        window.update(&mut cx,|v,_,cx|{
+            let (link,actions)=transport::tests::test_link();
+            v.session=Some(account::fixture_session());
+            v.live.link=Some(link);
+            v.live.ready=true;
+            v.live.tools=true;
+            v.live.id="1234567890".into();
+            let other="2234567890";
+            let sid=uuid::Uuid::new_v4().to_string();
+            v.power=crate::power::Power::Waiting{sid:Some(sid.clone())};
+            v.call_live(other.into(),"Remote".into(),false,cx);
+            assert!(actions.is_empty());
+            v.receive_live(Update::Message(Signal::Offer{sid:sid.clone(),id:other.into(),name:"Work".into(),same:true,watch:false}),cx);
+            assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="end"));
+            assert!(!v.live.engaged());
+            v.reset_tasks();
+            v.live.phase=Phase::Viewing;
+            v.live.sid=sid.clone();
+            v.live.modern=true;
+            v.live.same=true;
+            v.live.watch=true;
+            v.start_pending_app("files",cx);
+            assert!(actions.is_empty());
+            v.live.watch=false;
+            v.live.same=false;
+            v.start_pending_app("files",cx);
+            assert!(actions.is_empty());
+            v.live.same=true;
+            v.start_pending_app("unsupported",cx);
+            assert!(actions.is_empty());
+            v.start_pending_app("files",cx);
+            assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="app" && msg["app"]=="files" && msg["sid"]==sid));
+            v.stop_live(cx);
+            assert!(v.live.app_notice.is_none() && v.live.launched.is_none());
+            v.live.pending_app=Some("notes");
+            v.receive_live(Update::Failed("closed".into()),cx);
+            assert!(v.live.pending_app.is_none() && !v.task_busy() && !v.live.tools);
+            v.clear_session(cx);
         }).unwrap();
     }
 

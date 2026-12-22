@@ -15,6 +15,8 @@ const LIMIT: Duration = Duration::from_secs(5);
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Signal {
     Ready {
+        #[serde(default)]
+        tools: bool,
         id: String,
     },
     Waiting {
@@ -63,11 +65,23 @@ pub(super) enum Signal {
         sid: Option<String>,
         reason: String,
     },
+    App {
+        sid: String,
+        app: String,
+    },
+    AppResult {
+        sid: String,
+        app: String,
+        ok: bool,
+    },
     Pong,
 }
 
 pub(super) enum Update {
     Registered(String),
+    File(crate::transfer::Event),
+    Chunk(Vec<u8>),
+    Power(crate::power::Event),
     Stats(String, Stats),
     Message(Signal),
     Image(String, Arc<RenderImage>),
@@ -78,6 +92,7 @@ pub(super) enum Update {
 pub(super) enum Outbound {
     Signal(serde_json::Value),
     Frame(Vec<u8>),
+    Chunk(Vec<u8>),
 }
 
 fn decode(jpeg: &[u8]) -> Result<Arc<RenderImage>, String> {

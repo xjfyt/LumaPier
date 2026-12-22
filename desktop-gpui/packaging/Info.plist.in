@@ -2,6 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSAppleEventsUsageDescription</key><string>仅在你同意后，请求系统显示重启或关机确认窗口。</string>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
     <key>CFBundleExecutable</key><string>LumaPier</string>
     <key>CFBundleIdentifier</key><string>cn.xjfyt.lumapier.desktop</string>
