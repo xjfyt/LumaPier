@@ -2,12 +2,17 @@
 //! previous patches, so the transport may always discard a stale packet.
 use super::*;
 
+const RENEW: Duration = Duration::from_millis(400);
+
 struct Reference {
     id: u32,
     pixels: Arc<RgbImage>,
     source: (u32, u32),
     quality: u8,
     created: Instant,
+    key_size: usize,
+    scroll_bytes: usize,
+    fast_ack: bool,
 }
 
 #[derive(Default)]
@@ -31,12 +36,25 @@ impl Sender {
         let Some(size) = source.filter(|_| flow.regions) else {
             return self.budget.encode(sid, &pixels, quality, source);
         };
-        if let Some(base) = &self.reference
+        let ack = flow.ack.load(Ordering::Acquire);
+        if let Some(base) = &mut self.reference {
+            // On a slow link an extra key can cost several full frames
+            // waiting for its ACK. Only rebase proactively if the previous
+            // key was confirmed before the very next picture.
+            base.fast_ack &= base.id == ack;
+        }
+        if let Some(base) = &mut self.reference
             && base.source == size
             && base.quality == quality
-            && base.id == flow.ack.load(Ordering::Acquire)
+            && base.id == ack
             && now.saturating_duration_since(base.created) < Duration::from_secs(8)
             && let Some(update) = regions::plan(&base.pixels, &pixels, flow.atlas)
+            // A scrolling viewport exposes an ever larger strip relative
+            // to a fixed base. Amortize a new key against repeated strips.
+            && !(base.fast_ack
+                && base.scroll_bytes >= base.key_size * 2
+                && now.saturating_duration_since(base.created) >= RENEW
+                && matches!(update, regions::Update::Scroll(..)))
         {
             let mut bytes = Vec::with_capacity(4096);
             bytes.extend_from_slice(sid.as_bytes());
@@ -74,6 +92,11 @@ impl Sender {
             };
             encode(&mut bytes, &jpeg, quality, None, None)?;
             if bytes.len() <= MAX_JPEG + sid.len() {
+                base.scroll_bytes = if copy.is_some() {
+                    base.scroll_bytes.saturating_add(bytes.len())
+                } else {
+                    0
+                };
                 return Ok(bytes);
             }
         }
@@ -81,7 +104,7 @@ impl Sender {
         // Periodically renew the reference in case the key or ACK was lost.
         let renew = self
             .issued
-            .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_millis(400));
+            .is_none_or(|last| now.saturating_duration_since(last) >= RENEW);
         if renew {
             self.next_id = self.next_id.wrapping_add(1).max(1);
             self.budget.key = Some(self.next_id);
@@ -100,12 +123,18 @@ impl Sender {
                     source: size,
                     quality,
                     created: now,
+                    key_size: packet.len(),
+                    scroll_bytes: 0,
+                    fast_ack: true,
                 });
             }
         }
         Ok(packet)
     }
 }
+
+#[cfg(all(test, not(debug_assertions)))]
+mod motion_test;
 
 #[cfg(test)]
 mod tests {
