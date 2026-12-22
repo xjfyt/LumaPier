@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "lumapier-desktop"
-version = "0.1.2"
+version = "0.1.3"
 publish = false
 edition = "2024"
 rust-version = "1.97"
