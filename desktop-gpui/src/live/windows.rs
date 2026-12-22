@@ -1,5 +1,6 @@
 //! Primary monitor only. The live session owns this host for the duration of
 //! the user's grant. Capture never switches desktops or changes privileges.
+mod rows;
 use super::Input;
 use image::RgbImage;
 use std::time::{Duration, Instant};
@@ -250,7 +251,6 @@ struct Surface {
     memory: HDC,
     bitmap: HBITMAP,
     bits: *mut std::ffi::c_void,
-    scratch: Option<RgbImage>,
 }
 
 impl Drop for Surface {
@@ -270,7 +270,6 @@ impl Surface {
     fn new(dc: HDC, width: i32, height: i32) -> Result<Self, String> {
         let mut target = Surface {
             size: (width, height),
-            scratch: None,
             ..Default::default()
         };
         let info = BITMAPINFO {
@@ -350,30 +349,25 @@ impl Surface {
             if !GdiFlush().as_bool() {
                 return Err(CAPTURE_ERROR.into());
             }
-            // Reuse the staging allocation across idle polls. Only a changed
-            // image needs its own buffer for the asynchronous encoder.
-            let rgb = self
-                .scratch
-                .get_or_insert_with(|| RgbImage::new(width as u32, height as u32));
             let row = width as usize * 3;
             let stride = row.next_multiple_of(4);
-            for (i, line) in rgb.chunks_exact_mut(row).enumerate() {
-                let src = std::slice::from_raw_parts(bits.cast::<u8>().add(i * stride), row);
-                for (dst, &[b, g, r]) in line
-                    .as_chunks_mut::<3>()
-                    .0
-                    .iter_mut()
-                    .zip(src.as_chunks::<3>().0)
-                {
-                    *dst = [r, g, b];
-                }
-            }
-            if previous == Some(&*rgb) {
-                return Ok(None);
-            }
-            Ok(self.scratch.take())
+            let lines = (0..height as usize)
+                .map(|i| std::slice::from_raw_parts(bits.cast::<u8>().add(i * stride), row));
+            Ok(rows::convert(
+                (width as u32, height as u32),
+                lines,
+                previous,
+            ))
         }
     }
+}
+
+// Keep the image origin and hotspot on the same scale, including at
+// fractional desktop scales. Cursor bitmaps may differ from system defaults.
+fn cursor_axis(pos: i32, hotspot: u32, extent: i32, src: i32, dst: i32) -> (i32, i32) {
+    let scaled = |n: i64| ((n * i64::from(dst) + i64::from(src) / 2) / i64::from(src)) as i32;
+    let origin = scaled(i64::from(pos)).min(dst - 1) - scaled(i64::from(hotspot));
+    (origin, scaled(i64::from(extent)).max(1))
 }
 
 fn draw_cursor(dc: HDC, w: i32, h: i32, width: i32, height: i32) {
@@ -396,17 +390,31 @@ fn draw_cursor(dc: HDC, w: i32, h: i32, width: i32, height: i32) {
         if GetIconInfo(icon, &mut info).is_err() {
             return;
         }
-        let _ = DrawIconEx(
-            dc,
-            (p.x - info.xHotspot as i32) * width / w,
-            (p.y - info.yHotspot as i32) * height / h,
-            icon,
-            (GetSystemMetrics(SM_CXCURSOR) * width / w).max(1),
-            (GetSystemMetrics(SM_CYCURSOR) * height / h).max(1),
-            0,
-            None,
-            DI_NORMAL,
-        );
+        let mut shape = BITMAP::default();
+        let mono = info.hbmColor.is_invalid();
+        let bitmap = if mono { info.hbmMask } else { info.hbmColor };
+        let actual = !bitmap.is_invalid()
+            && GetObjectW(
+                bitmap.into(),
+                size_of::<BITMAP>() as i32,
+                Some((&raw mut shape).cast()),
+            ) > 0;
+        // A monochrome icon stores both AND and XOR masks vertically.
+        let (cw, ch) = if actual && shape.bmWidth > 0 && shape.bmHeight > 0 {
+            (
+                shape.bmWidth,
+                if mono {
+                    shape.bmHeight / 2
+                } else {
+                    shape.bmHeight
+                },
+            )
+        } else {
+            (GetSystemMetrics(SM_CXCURSOR), GetSystemMetrics(SM_CYCURSOR))
+        };
+        let (left, cw) = cursor_axis(p.x, info.xHotspot, cw, w, width);
+        let (top, ch) = cursor_axis(p.y, info.yHotspot, ch, h, height);
+        let _ = DrawIconEx(dc, left, top, icon, cw, ch, 0, None, DI_NORMAL);
         for bitmap in [info.hbmMask, info.hbmColor] {
             if !bitmap.is_invalid() {
                 let _ = DeleteObject(bitmap.into());
@@ -550,6 +558,14 @@ mod tests {
             (1366, 768)
         );
         assert!(primary_size((0, 0), Some((1920, 1080))).is_err());
+    }
+
+    #[test]
+    fn scaled_cursor_follows_hotspot_through_edges_and_fractional_fit() {
+        assert_eq!(cursor_axis(0, 8, 48, 1920, 1280), (-5, 32));
+        assert_eq!(cursor_axis(1919, 0, 32, 1920, 960), (959, 16));
+        assert_eq!(cursor_axis(900, 12, 48, 1920, 1280), (592, 32));
+        assert_eq!(cursor_axis(71, 7, 64, 1920, 1920), (64, 64));
     }
 
     #[test]

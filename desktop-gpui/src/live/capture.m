@@ -1,5 +1,5 @@
-// ScreenCaptureKit stays on its own serial queue. Only a full RGB frame is
-// retained, never a borrowed IOSurface, and no audio output is attached.
+// Own one complete ScreenCaptureKit buffer between reads. The consumer
+// requests only the latest frame, never a backlog of RGB conversions.
 #import <Accelerate/Accelerate.h>
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -12,18 +12,32 @@ API_AVAILABLE(macos(12.3))
 @interface LPDesktopFrames : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(nonatomic, strong) SCStream *stream;
 @property(nonatomic, strong) dispatch_semaphore_t first;
-@property(nonatomic, strong) NSMutableData *rgb;
+@property(nonatomic, assign) CVPixelBufferRef latest;
 @property(nonatomic) size_t width, height;
 @property(nonatomic) CGDirectDisplayID display;
 @property(nonatomic) CGRect bounds;
 @property(nonatomic) BOOL ended, dirty;
+- (void)replaceBuffer:(CVPixelBufferRef)buffer;
 @end
 
 @implementation LPDesktopFrames
+// Called while holding the output lock. Retain first, even if a surface
+// is reused. A snapshot held by the consumer remains valid independently.
+- (void)replaceBuffer:(CVPixelBufferRef)buffer {
+    CVPixelBufferRef old = _latest;
+    _latest = buffer ? CVPixelBufferRetain(buffer) : NULL;
+    self.dirty = buffer != NULL;
+    if (old) CVPixelBufferRelease(old);
+}
+
+- (void)dealloc {
+    if (_latest) CVPixelBufferRelease(_latest);
+}
+
 - (void)finish {
     @synchronized (self) {
         self.ended = YES;
-        self.rgb = nil;
+        [self replaceBuffer:NULL];
         dispatch_semaphore_signal(self.first);
     }
 }
@@ -46,31 +60,19 @@ API_AVAILABLE(macos(12.3))
         default: [self finish]; return;
     }
     CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
-    if (!pixels || CVPixelBufferGetPixelFormatType(pixels) != kCVPixelFormatType_32BGRA ||
-        CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+    if (!pixels || CVPixelBufferGetPixelFormatType(pixels) != kCVPixelFormatType_32BGRA) {
         [self finish];
         return;
     }
     @synchronized (self) {
-        // Configuration changes can leave samples with the old dimensions
-        // in flight. Only convert frames matching the current allocation.
+        // Configuration changes can leave samples with old dimensions in flight.
         if (!self.ended && CVPixelBufferGetWidth(pixels) == self.width &&
             CVPixelBufferGetHeight(pixels) == self.height) {
-            BOOL first = !self.rgb;
-            if (first) self.rgb = [NSMutableData dataWithLength:self.width * self.height * 3];
-            vImage_Buffer src = { CVPixelBufferGetBaseAddress(pixels), self.height,
-                                  self.width, CVPixelBufferGetBytesPerRow(pixels) };
-            vImage_Buffer dst = { self.rgb.mutableBytes, self.height, self.width, self.width * 3 };
-            if (!src.data || !dst.data || src.rowBytes < self.width * 4 ||
-                vImageConvert_BGRA8888toRGB888(&src, &dst, kvImageNoFlags) != kvImageNoError) {
-                [self finish];
-            } else {
-                self.dirty = YES;
-                if (first) dispatch_semaphore_signal(self.first);
-            }
+            BOOL first = !self.latest;
+            [self replaceBuffer:pixels];
+            if (first) dispatch_semaphore_signal(self.first);
         }
     }
-    CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
 }
 
 - (void)close {
@@ -178,7 +180,7 @@ bool lp_mac_configure(void *handle, uint32_t width, uint32_t height, uint8_t fps
                 if (output.width != width || output.height != height) {
                     output.width = width;
                     output.height = height;
-                    output.rgb = nil;
+                    [output replaceBuffer:NULL];
                 }
             }
             [output.stream updateConfiguration:configuration(width, height, fps)
@@ -233,7 +235,7 @@ void *lp_mac_open(uint32_t displayID, uint32_t width, uint32_t height, uint8_t f
                 return NULL;
             }
             @synchronized (output) {
-                if (!output.ended && output.rgb) return (__bridge_retained void *)output;
+                if (!output.ended && output.latest) return (__bridge_retained void *)output;
             }
             [output close];
         }
@@ -257,17 +259,33 @@ int lp_mac_read(void *handle, uint8_t *bytes, size_t length, bool force) {
             if (output.display != CGMainDisplayID() ||
                 !CGRectEqualToRect(output.bounds, CGDisplayBounds(output.display)) ||
                 !CGPreflightScreenCaptureAccess()) return -1;
+            CVPixelBufferRef pixels;
             @synchronized (output) {
                 if (output.ended) return -1;
-                if (!output.rgb) return 0;
-                if (output.rgb.length != length) return -1;
-                // Idle samples don't need another full-size RGB copy. A
-                // quality change or lost packet can still request the latest
-                // complete frame without waiting for movement on screen.
+                if (!output.latest) return 0;
+                if (!bytes || length != output.width * output.height * 3) return -1;
                 if (!output.dirty && !force) return 2;
-                [output.rgb getBytes:bytes length:length];
+                pixels = CVPixelBufferRetain(output.latest);
                 output.dirty = NO;
-                return 1;
+            }
+            // Avoid blocking sample delivery while Accelerate writes directly
+            // to the Rust-owned RGB allocation. Never retain the Rust pointer.
+            int result = -1;
+            if (CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
+                size_t width = CVPixelBufferGetWidth(pixels);
+                size_t height = CVPixelBufferGetHeight(pixels);
+                vImage_Buffer src = { CVPixelBufferGetBaseAddress(pixels), height, width,
+                                      CVPixelBufferGetBytesPerRow(pixels) };
+                vImage_Buffer dst = { bytes, height, width, width * 3 };
+                if (src.data && src.rowBytes >= width * 4 && length == width * height * 3 &&
+                    vImageConvert_BGRA8888toRGB888(&src, &dst, kvImageNoFlags) == kvImageNoError) {
+                    result = 1;
+                }
+                CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+            }
+            CVPixelBufferRelease(pixels);
+            @synchronized (output) {
+                return output.ended ? -1 : result;
             }
         }
     }
