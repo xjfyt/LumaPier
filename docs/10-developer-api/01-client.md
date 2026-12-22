@@ -91,7 +91,7 @@ Windows 和 macOS 默认通过[系统凭据库](../../desktop-gpui/src/account/r
 
 旧站点不支持兑换或当前登录不具备兑换资格时，客户端仅在明确收到 HTTP 404、405 或 403 后沿用原会话和原到期时间。若网络中断导致兑换结果不明，请重新登录。关闭「保持登录」清除本地保存的登录信息，登录后再打开需等下次完整登录才申请续期。
 
-反向代理需向上游转发授权请求头和 `X-LumaPier-Desktop: 2`，允许 `/api/desktop/live` 的 WebSocket 升级和长连接。登录服务检测成功只能说明 HTTP 接口可达。在线状态和会话路由在服务端进程内维护，应将所有桌面请求送至同一实例。服务端重启会断开活动会话，恢复在线后需重新发起。
+反向代理需向上游转发授权请求头、`X-LumaPier-Desktop: 2` 和 `X-LumaPier-Catalog: 1`，允许 `/api/desktop/live` 的 WebSocket 升级和长连接。登录服务检测成功只能说明 HTTP 接口可达。在线状态和会话路由在服务端进程内维护，应将所有桌面请求送至同一实例。服务端重启会断开活动会话，恢复在线后需重新发起。
 
 被控端依据站点返回的账号关系决定是否弹出确认。两端声明支持协议 v2，且服务端在接受后的 `started` 返回 `v=2`，才启用 `profile` 画面参数和 `probe`、`echo` 往返测量。与 v0.1.1 混用时继续走原有 WSS 中转。
 
@@ -103,9 +103,21 @@ Windows 和 macOS 默认通过[系统凭据库](../../desktop-gpui/src/account/r
 
 | 操作 | 请求与处理 |
 | --- | --- |
-| [快速启动](../../desktop-gpui/src/live/desktop_tools.rs) | 点击快捷项先建立同账号控制会话，收到 `started` 后发送一次 `app`，包含 `sid` 和 `app` 枚举值。仅支持 `files`、`notes`、`calculator`、`monitor`。目标按[本地应用映射](../../desktop-gpui/src/known_apps.rs)处理并回送 `app_result`。观看模式不能调用 |
+| [快速启动](../../desktop-gpui/src/live/desktop_tools.rs) | 主控点击已分享的快捷项，建立同账号控制会话，首帧到达后发送一次 `app`。字段 `app` 为目标电脑分配的应用标识。目标端检查授权并重新匹配本机应用，返回 `app_result`。观看模式和旧版不能调用 |
 | [单文件传输](../../desktop-gpui/src/transfer.rs) | 从空闲设备发 `file_offer`，携带目标 `id`、基础文件名 `name`、字节数 `size` 和小写十六进制 `sha256`。收到 `file_waiting` 后等待目标主动选择新路径并发 `file_accept`。双方收到 `file_started` 后开始逐块传输 |
 | [电源请求](../../desktop-gpui/src/power.rs) | 从空闲设备发 `power_request`，携带目标 `id` 和 `action`（`restart` 或 `shutdown`）。目标收到 `power_offer` 后手动批准，回送 `power_result`。收到 `power_ended` 且原因为 `completed` 才尝试打开系统窗口。此结果不能用来判断电脑是否已经重启或关机 |
+
+### 1、应用分享和启动
+
+`ready.tools` 只声明桌面工具。应用目录还需要双方声明版本头 `X-LumaPier-Catalog: 1` 且站点在 `ready` 中返回 `catalog=true`。缺少目录能力时保留基本桌面连接，不发送旧版固定应用名。
+
+1. 两端空闲时，主控发 `catalog_request`，携带目标设备 `peer` 和本次请求编号 `rid`。目标收到 `catalog_offer`，其中 `peer` 是请求设备。请求端可以用 `catalog_cancel` 和 `rid` 取消。
+2. [目标端](../../desktop-gpui/src/catalog.rs)首次通过[应用分享确认](../../desktop-gpui/src/catalog_consent.rs)按站点、账号和请求设备保存用户勾选的应用。再次请求时只返回仍获许可的应用。`catalog_result` 携带 `rid` 和最多 48 项的 `apps`。每项仅含 `id`、`name` 和 `icon`。应用标识和请求编号均为 32 个小写十六进制字符。拒绝、取消或超时由 `catalog_error` 结束。
+3. 请求端将快捷项与排序保存在本机，移除快捷项不会撤销目标端授权。目标端可从安全设置清除当前站点和账号在此电脑上对所有请求设备的授权。再次点击旧快捷项时，目标端按请求设备核验授权和本机目标，拒绝未授权的标识。`app_result.ok` 仅表示是否将打开请求交给操作系统。
+
+[Windows](../../desktop-gpui/src/known_apps/windows.rs) 与 [macOS](../../desktop-gpui/src/known_apps/macos.rs) 分别在目标端查找本地应用，应用路径、快捷方式及启动参数只在目标端处理。应用目录由服务端经 WSS 转发，服务端可以看到分享的名称和图标。目录请求和应用启动分属两次操作，获得目录不授予控制权。
+
+### 2、文件和电源
 
 文件和电源请求使用独立任务编号，双方不能同时处于远控或其他任务中。使用 `file_end`、`power_end` 取消或拒绝。超时、取消、断线后需重新发起。
 

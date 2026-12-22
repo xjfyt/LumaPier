@@ -10,7 +10,10 @@ use component::{
     v_flex,
 };
 use gpui_kit::prelude::*;
+mod apps;
 mod layout;
+use crate::catalog::AppEntry;
+pub(crate) use layout::{app_badge, app_icon};
 mod palette;
 use component::Icon;
 use layout::Layout;
@@ -177,6 +180,7 @@ pub(super) struct DetailState {
     menu: bool,
     edit: Option<Device>,
     alias: Entity<InputState>,
+    picker: Option<WeakEntity<apps::Picker>>,
     layouts: RefCell<HashMap<String, Layout>>,
 }
 
@@ -200,6 +204,7 @@ impl DetailState {
             menu: false,
             edit: None,
             alias,
+            picker: None,
             layouts: Default::default(),
         }
     }
