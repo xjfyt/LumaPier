@@ -5,6 +5,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 use uuid::Uuid;
 
@@ -31,29 +32,65 @@ pub(super) fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-pub(super) fn selected(path: &Path) -> Result<(String, Vec<u8>, String), &'static str> {
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .filter(|s| valid_name(s))
-        .ok_or("文件名不适合传输，请修改名称后重试")?;
-    if !path.is_absolute() || !fs::symlink_metadata(path).map_err(|_| READ)?.is_file() {
-        return Err(READ);
+// Pin the exact file chosen by the sender; opening its path again after a
+// long wait could silently switch to a replacement file or a symlink.
+pub(super) struct Source {
+    file: File,
+    pub name: String,
+    pub size: usize,
+    modified: SystemTime,
+}
+
+impl Source {
+    pub fn open(path: &Path) -> Result<Self, &'static str> {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| valid_name(s))
+            .ok_or("文件名不适合传输，请修改名称后重试")?;
+        if !path.is_absolute() || !fs::symlink_metadata(path).map_err(|_| READ)?.is_file() {
+            return Err(READ);
+        }
+        let file = File::open(path).map_err(|_| READ)?;
+        let meta = file.metadata().map_err(|_| READ)?;
+        if !meta.is_file() || !(1..=LIMIT as u64).contains(&meta.len()) {
+            return Err(SIZE);
+        }
+        Ok(Self {
+            file,
+            name: name.into(),
+            size: meta.len() as usize,
+            modified: meta.modified().map_err(|_| READ)?,
+        })
     }
-    let file = File::open(path).map_err(|_| READ)?;
-    let meta = file.metadata().map_err(|_| READ)?;
-    if !meta.is_file() || !(1..=LIMIT as u64).contains(&meta.len()) {
-        return Err(SIZE);
+
+    fn unchanged(&self) -> Result<(), &'static str> {
+        let meta = self.file.metadata().map_err(|_| READ)?;
+        if meta.len() != self.size as u64 || meta.modified().map_err(|_| READ)? != self.modified {
+            return Err("文件已变化，请重新选择");
+        }
+        Ok(())
     }
-    let mut data = Vec::with_capacity(meta.len() as usize);
-    file.take(meta.len() + 1)
-        .read_to_end(&mut data)
-        .map_err(|_| READ)?;
-    if data.len() as u64 != meta.len() {
-        return Err("文件已变化，请重新选择");
+
+    pub fn read(mut self) -> Result<(Vec<u8>, String), &'static str> {
+        self.unchanged()?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(self.size)
+            .map_err(|_| "可用内存不足")?;
+        data.resize(self.size, 0);
+        self.file.read_exact(&mut data).map_err(|_| READ)?;
+        self.unchanged()?;
+        let sha = digest(&data);
+        Ok((data, sha))
     }
-    let sha = digest(&data);
-    Ok((name.to_owned(), data, sha))
+}
+
+#[cfg(test)]
+fn selected(path: &Path) -> Result<(String, Vec<u8>, String), &'static str> {
+    let source = Source::open(path)?;
+    let name = source.name.clone();
+    let (data, sha) = source.read()?;
+    Ok((name, data, sha))
 }
 
 pub(super) fn destination(path: &Path) -> Result<(), &'static str> {

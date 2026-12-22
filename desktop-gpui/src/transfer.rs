@@ -1,6 +1,9 @@
 //! One explicitly approved, same-account transfer per desktop. Only the file
 //! picker can supply a local path. The peer cannot browse or open local files.
+mod panel;
+mod queue;
 mod storage;
+use queue::{Queue, ResultKind};
 mod wire;
 
 use crate::{Desktop, account};
@@ -28,6 +31,10 @@ const BAD: &str = "文件传输异常，已取消";
 enum Stage {
     Picking,
     Review,
+    Preparing,
+    Paused,
+    Skipping,
+    Stopping,
     Offering,
     Waiting,
     Sending,
@@ -45,6 +52,7 @@ struct Job {
     sid: Option<String>,
     peer: String,
     target: String,
+    queue: Queue,
     stage: Stage,
     name: String,
     total: usize,
@@ -54,6 +62,16 @@ struct Job {
     path: Option<PathBuf>,
 }
 
+fn size_label(total: usize) -> String {
+    if total < 1024 {
+        format!("{} B", total)
+    } else if total < 1024 * 1024 {
+        format!("{:.1} KB", total as f64 / 1024.)
+    } else {
+        format!("{:.1} MB", total as f64 / 1048576.)
+    }
+}
+
 impl Job {
     fn new(stage: Stage, peer: String) -> Self {
         Self {
@@ -61,6 +79,7 @@ impl Job {
             sid: None,
             peer,
             target: String::new(),
+            queue: Queue::default(),
             stage,
             name: String::new(),
             total: 0,
@@ -70,20 +89,10 @@ impl Job {
             path: None,
         }
     }
-    fn size_label(&self) -> String {
-        if self.total < 1024 {
-            format!("{} B", self.total)
-        } else if self.total < 1024 * 1024 {
-            format!("{:.1} KB", self.total as f64 / 1024.)
-        } else {
-            format!("{:.1} MB", self.total as f64 / 1048576.)
-        }
-    }
-
     // The destination and immutable snapshot both belong to the same review.
     // A stale action must not send a subsequent selection to a different peer.
     fn confirm(&mut self, ticket: Uuid) -> Option<serde_json::Value> {
-        if ticket != self.ticket || self.stage != Stage::Review {
+        if ticket != self.ticket || self.stage != Stage::Preparing {
             return None;
         }
         self.stage = Stage::Offering;
@@ -168,6 +177,7 @@ impl Desktop {
         let Some(job) = self.transfer.0.as_mut() else {
             return;
         };
+        let retry = job.stage == Stage::Paused;
         job.stage = Stage::Picking;
         job.ticket = Uuid::new_v4();
         let ticket = job.ticket;
@@ -176,8 +186,15 @@ impl Desktop {
         let choice = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
-            prompt: Some("选择要发送的文件".into()),
+            multiple: !retry,
+            prompt: Some(
+                if retry {
+                    "重新选择失败的文件"
+                } else {
+                    "选择文件（最多 32 个）"
+                }
+                .into(),
+            ),
         });
         cx.spawn(async move |this, cx| {
             let picked = choice.await;
@@ -188,9 +205,9 @@ impl Desktop {
                 return;
             }
             let result = match picked {
-                Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => {
                     cx.background_executor()
-                        .spawn(async move { storage::selected(&paths[0]) })
+                        .spawn(async move { Queue::selected(paths) })
                         .await
                 }
                 Ok(Ok(None)) => Err(""),
@@ -207,18 +224,25 @@ impl Desktop {
                 let Some(job) = v.transfer.0.as_mut() else {
                     return;
                 };
+                if retry {
+                    job.stage = Stage::Paused;
+                    v.notice = result
+                        .and_then(|q| job.select_retry(q))
+                        .err()
+                        .unwrap_or_default()
+                        .into();
+                    cx.notify();
+                    return;
+                }
                 match result {
-                    Err(note) if !job.data.is_empty() => {
+                    Err(note) if !job.queue.rows.is_empty() => {
                         job.stage = Stage::Review;
                         v.notice = note.into();
                         cx.notify();
                     }
                     Err(note) => v.cancel_transfer(note, cx),
-                    Ok((name, data, sha256)) => {
-                        job.name = name;
-                        job.total = data.len();
-                        job.data = data;
-                        job.checksum = sha256;
+                    Ok(queue) => {
+                        job.queue = queue;
                         job.stage = Stage::Review;
                         v.notice.clear();
                         cx.notify();
@@ -227,33 +251,6 @@ impl Desktop {
             });
         })
         .detach();
-    }
-
-    fn confirm_file(&mut self, ticket: Uuid, cx: &mut Context<Self>) {
-        let Some(job) = self.transfer.0.as_ref() else {
-            return;
-        };
-        if !self.transfer.pending(ticket, Stage::Review) {
-            return;
-        }
-        if !self.can_transfer(&job.target, cx)
-            || !self
-                .directory
-                .devices
-                .iter()
-                .any(|d| d.id == job.target && d.online == Some(true))
-        {
-            self.cancel_transfer("对方暂时无法接收，请确认设备在线", cx);
-            return;
-        }
-        if let Some(offer) = self.transfer.0.as_mut().and_then(|j| j.confirm(ticket)) {
-            if self.transfer_send(offer) {
-                self.notice.clear();
-                cx.notify();
-            } else {
-                self.cancel_transfer(LOST, cx);
-            }
-        }
     }
 
     fn choose_destination(&mut self, ticket: Uuid, cx: &mut Context<Self>) {
@@ -329,11 +326,21 @@ impl Desktop {
             }
             Event::Waiting { sid } => {
                 if let Some(job) = &mut self.transfer.0
-                    && job.stage == Stage::Offering
+                    && matches!(
+                        job.stage,
+                        Stage::Offering | Stage::Skipping | Stage::Stopping
+                    )
                     && wire::valid_sid(&sid)
                 {
+                    let abort = job.stage != Stage::Offering;
+                    let all = job.stage == Stage::Stopping;
+                    let ticket = job.ticket;
                     job.sid = Some(sid);
+                    job.queue.last = Some(std::time::Instant::now());
                     job.stage = Stage::Waiting;
+                    if abort {
+                        self.cancel_queue(ticket, all, cx);
+                    }
                 } else {
                     self.transfer_send(json!({"type":"file_end","sid":sid}));
                 }
@@ -386,11 +393,30 @@ impl Desktop {
             }
             Event::Ended { sid, reason } => {
                 let Some(job) = &self.transfer.0 else { return };
-                if job.sid != sid || (sid.is_none() && job.stage != Stage::Offering) {
+                if job.sid != sid
+                    || (sid.is_none()
+                        && !matches!(
+                            job.stage,
+                            Stage::Offering | Stage::Skipping | Stage::Stopping
+                        ))
+                {
                     return;
                 }
-                self.notice = job.finished(&reason).into();
-                self.transfer.0 = None;
+                if job.queue.rows.is_empty() {
+                    self.notice = job.finished(&reason).into();
+                    self.transfer.0 = None;
+                } else if job.stage == Stage::Stopping {
+                    self.cancel_transfer("已取消发送", cx);
+                } else {
+                    let result = match job.stage {
+                        Stage::Skipping => ResultKind::Skipped,
+                        Stage::Sending if reason == "completed" && job.offset == job.total => {
+                            ResultKind::Sent
+                        }
+                        _ => ResultKind::Failed(job.finished(&reason)),
+                    };
+                    self.finish_file(result, cx);
+                }
             }
         }
         cx.notify();
@@ -450,104 +476,6 @@ impl Desktop {
         cx.notify();
     }
 
-    fn file_review(&self, job: &Job, cx: &Context<Self>) -> Div {
-        let ticket = job.ticket;
-        let pane = |icon: Glyph, title: &'static str, text: &str, sub: String| {
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .py_2()
-                .px_3()
-                .gap_1()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(0xdfe8f4))
-                .bg(white())
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .text_color(rgb(0x516887))
-                        .text_size(px(12.))
-                        .child(Icon::new(icon).size(px(16.)).text_color(rgb(0x3277f6)))
-                        .child(title)
-                        .child(div().flex_1())
-                        .child(sub),
-                )
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .text_color(rgb(0x141f2e))
-                        .truncate()
-                        .child(text.to_owned()),
-                )
-        };
-        v_flex()
-            .flex_none()
-            .px_4()
-            .py_3()
-            .gap_2()
-            .bg(rgb(0xf0f6fe))
-            .border_b_1()
-            .border_color(rgb(0xdce8f7))
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(pane(
-                        Glyph::FileText,
-                        "本机文件",
-                        &job.name,
-                        job.size_label(),
-                    ))
-                    .child(
-                        Icon::new(Glyph::ArrowRight)
-                            .size(px(19.))
-                            .text_color(rgb(0x3277f6)),
-                    )
-                    .child(pane(
-                        Glyph::Monitor,
-                        "接收设备",
-                        &job.peer,
-                        format!("ID {}", job.target),
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("pick-file-again")
-                            .ghost()
-                            .label("重新选择")
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                if v.transfer.pending(ticket, Stage::Review) {
-                                    v.pick_source(cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(0x516887))
-                            .child("对方同意后开始传输"),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("cancel-file-review")
-                            .label("取消")
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                if v.transfer.pending(ticket, Stage::Review) {
-                                    v.cancel_transfer("", cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("confirm-file")
-                            .primary()
-                            .label("确认发送")
-                            .on_click(cx.listener(move |v, _, _, cx| v.confirm_file(ticket, cx))),
-                    ),
-            )
-    }
-
     pub(super) fn transfer_banner(&self, cx: &Context<Self>) -> Div {
         let Some(job) = &self.transfer.0 else {
             return div();
@@ -556,9 +484,14 @@ impl Desktop {
         let invited = job.stage == Stage::Invited;
         let action = match job.stage {
             Stage::Picking => "选择要发送的文件",
-            Stage::Review => return self.file_review(job, cx),
-            Stage::Offering | Stage::Waiting => "等待对方接收",
-            Stage::Sending => "正在发送",
+            Stage::Review
+            | Stage::Preparing
+            | Stage::Paused
+            | Stage::Skipping
+            | Stage::Stopping
+            | Stage::Offering
+            | Stage::Waiting
+            | Stage::Sending => return self.file_review(job, cx),
             Stage::Invited => "想发送文件给你",
             Stage::Choosing => "选择保存位置",
             Stage::Accepted | Stage::Receiving => "正在接收",
@@ -568,9 +501,9 @@ impl Desktop {
         let label = if job.name.is_empty() {
             "单个文件不超过 64 MB".to_owned()
         } else {
-            format!("{} · {}", job.name, job.size_label())
+            format!("{} · {}", job.name, size_label(job.total))
         };
-        let sending = matches!(job.stage, Stage::Sending | Stage::Receiving);
+        let sending = job.stage == Stage::Receiving;
         let progress = job.offset as f32 / job.total.max(1) as f32;
         h_flex()
             .gap_3()
@@ -595,6 +528,7 @@ impl Desktop {
                         div()
                             .text_size(gpui_kit::px(13.))
                             .text_color(rgb(0x456080))
+                            .truncate()
                             .child(label),
                     )
                     .when(sending, |v| {
@@ -617,30 +551,27 @@ impl Desktop {
                         .on_click(cx.listener(move |v, _, _, cx| v.choose_destination(ticket, cx))),
                 )
             })
-            .when(
-                !matches!(job.stage, Stage::Offering | Stage::Saved),
-                |bar| {
-                    bar.child(
-                        Button::new("cancel-file")
-                            .label(if invited { "拒绝" } else { "取消" })
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                if v.transfer
-                                    .0
-                                    .as_ref()
-                                    .is_some_and(|active| active.ticket == ticket)
-                                {
-                                    v.cancel_transfer("文件传输已取消", cx);
-                                }
-                            })),
-                    )
-                },
-            )
+            .when(job.stage != Stage::Saved, |bar| {
+                bar.child(
+                    Button::new("cancel-file")
+                        .label(if invited { "拒绝" } else { "取消" })
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if v.transfer
+                                .0
+                                .as_ref()
+                                .is_some_and(|active| active.ticket == ticket)
+                            {
+                                v.cancel_transfer("文件传输已取消", cx);
+                            }
+                        })),
+                )
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Job, Stage, Uuid, storage};
+    use super::{Job, Stage, Uuid, size_label, storage};
 
     #[test]
     fn only_current_review_can_offer_the_chosen_snapshot_once() {
@@ -654,7 +585,9 @@ mod tests {
         job.total = job.data.len();
         job.checksum = storage::digest(&job.data);
         job.stage = Stage::Review;
-        assert_eq!(job.size_label(), "4.0 KB");
+        assert!(job.confirm(job.ticket).is_none());
+        job.stage = Stage::Preparing;
+        assert_eq!(size_label(job.total), "4.0 KB");
         assert!(job.confirm(first).is_none());
         let message = job.confirm(job.ticket).unwrap();
         assert_eq!(message["type"], "file_offer");
