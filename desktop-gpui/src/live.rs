@@ -6,6 +6,7 @@ mod host;
 mod lan;
 #[cfg(target_os = "macos")]
 mod macos;
+mod preferences;
 mod screen;
 mod transport;
 #[cfg(windows)]
@@ -122,6 +123,8 @@ pub(super) struct Live {
     watch: bool,
     same: bool,
     profile: Profile,
+    preference: Option<std::path::PathBuf>,
+    profile_notice: Option<&'static str>,
     modern: bool,
     stats: Stats,
     controls: screen::Controls,
@@ -146,6 +149,10 @@ impl Live {
             link.tx.close();
         }
         false
+    }
+    fn send_profile(&self, p: Profile) -> bool {
+        self.viewing() && self.modern && p.valid() &&
+            self.signal(json!({"type":"profile","sid":self.sid,"quality":p.quality,"height":p.height,"fps":p.fps,"auto":p.auto}))
     }
     fn send_input(&self, event: Input) {
         if self.viewing() && !self.watch {
@@ -174,6 +181,8 @@ impl Live {
         self.stats = Stats::default();
         self.modern = false;
         self.profile = Profile::default();
+        self.preference = None;
+        self.profile_notice = None;
         self.source_size = None;
         if let Some(old) = self.image.take() {
             cx.drop_image(old, None);
@@ -354,6 +363,7 @@ impl Desktop {
                             .iter()
                             .find(|d| d.id == id)
                             .and_then(|d| d.row_id);
+                        self.begin_profile(row);
                         let mode = if self.live.watch {
                             Target::Watch
                         } else {
@@ -485,13 +495,16 @@ impl Desktop {
     }
 
     fn change_profile(&mut self, profile: Profile, cx: &mut Context<Self>) {
-        if !self.live.viewing() || !self.live.modern || !profile.valid() {
+        if !self.live.viewing() || !profile.valid() {
             return;
         }
-        if self.live.signal(json!({"type":"profile","sid":self.live.sid,"quality":profile.quality,"height":profile.height,"fps":profile.fps,"auto":profile.auto})){
-            self.live.profile=profile;
-            cx.notify();
+        if self.live.modern && !self.live.send_profile(profile) {
+            self.live.profile_notice = Some("传输设置未送达，请重新连接");
+        } else {
+            self.live.profile = profile;
+            self.persist_profile();
         }
+        cx.notify();
     }
 
     fn accept_live(&mut self) {

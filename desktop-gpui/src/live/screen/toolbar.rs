@@ -69,11 +69,17 @@ impl Desktop {
         let narrow = width < px(885.);
         let mode = if self.live.watch {
             "仅观看"
+        } else if self.live.controls.paused {
+            "控制已暂停"
         } else {
             "远程控制"
         };
         let stats = &self.live.stats;
-        let latency = latency(stats);
+        let latency = if self.live.modern {
+            latency(stats)
+        } else {
+            "兼容模式".into()
+        };
         let menu = self.live.controls.menu;
         let diag = self.live.controls.diagnostics;
         let primary = if menu { 0x2065dc } else { INK };
@@ -104,14 +110,17 @@ impl Desktop {
                     .bg(white())
                     .child(svg().data(SCREEN).size(px(16.)).text_color(rgb(INK)))
                     .child("显示屏 1")
-                    .when(!narrow || self.live.watch, |row| {
-                        row.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(0x2363ca))
-                                .child(mode),
-                        )
-                    }),
+                    .when(
+                        !narrow || self.live.watch || self.live.controls.paused,
+                        |row| {
+                            row.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(0x2363ca))
+                                    .child(mode),
+                            )
+                        },
+                    ),
             )
             .child(
                 Button::new("live-info")
@@ -236,6 +245,7 @@ impl Desktop {
         let stats = &self.live.stats;
         v_flex()
             .absolute()
+            .occlude()
             .bottom_3()
             .right_3()
             .rounded_lg()
@@ -257,7 +267,14 @@ impl Desktop {
                     ("时长", elapsed(stats.elapsed)),
                     ("帧率", format!("{:.0} fps", stats.fps)),
                     ("码率", bitrate(stats.kbps)),
-                    ("往返", latency(stats)),
+                    (
+                        "往返",
+                        if self.live.modern {
+                            latency(stats)
+                        } else {
+                            "不支持".into()
+                        },
+                    ),
                     ("解码", format!("{:.1} ms", stats.decode_ms)),
                     ("丢包", loss(stats)),
                 ]

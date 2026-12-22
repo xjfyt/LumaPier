@@ -1,5 +1,7 @@
 //! Remote viewport. Use the image's actual GPUI layout for hit testing, including
 //! letterboxing, window decoration and DPI changes. Black bars are not targets.
+#[cfg(all(test, windows))]
+mod click_tests;
 mod panel;
 mod toolbar;
 
@@ -24,6 +26,9 @@ use std::{
 pub(crate) struct Controls {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     menu: bool,
+    paused: bool,
+    preset: bool,
+    copied: bool,
     diagnostics: bool,
     scale: Scale,
     pan: Point<f32>,
@@ -110,7 +115,11 @@ fn key_name(key: &str) -> Option<(String, bool)> {
 
 impl Desktop {
     fn can_control(&self) -> bool {
-        self.active && !self.live.watch && !self.live.controls.menu && self.live.image.is_some()
+        self.active
+            && !self.live.watch
+            && !self.live.controls.paused
+            && !self.live.controls.menu
+            && self.live.image.is_some()
     }
 
     pub(crate) fn release_live_input(&mut self) {
@@ -160,14 +169,6 @@ impl Desktop {
     }
 
     fn live_key(&mut self, stroke: &Keystroke, down: bool, cx: &mut Context<Self>) {
-        if self.live.controls.menu {
-            if down && stroke.key == "escape" {
-                self.live.controls.menu = false;
-                cx.notify();
-                cx.stop_propagation();
-            }
-            return;
-        }
         if self.can_control()
             && let Some((key, shift)) = key_name(&stroke.key)
         {
@@ -190,6 +191,11 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.live.controls.menu && event.keystroke.key == "escape" {
+            self.show_center(false, w, cx);
+            cx.stop_propagation();
+            return;
+        }
         let mods = event.keystroke.modifiers;
         if event.keystroke.key.eq_ignore_ascii_case("f")
             && mods.control
@@ -221,7 +227,7 @@ impl Desktop {
     // Collapse bursts without losing the final pointer position. Clicks and
     // scrolls already carry a position and supersede any delayed move.
     fn live_motion(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if !self.can_control() {
+        if !self.can_control() || self.live.controls.adjusting {
             return;
         }
         let controls = &mut self.live.controls;
@@ -290,6 +296,11 @@ impl Desktop {
     fn show_center(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.release_live_input();
         self.live.controls.menu = show;
+        if !show {
+            self.live.controls.preset = false;
+            self.live.controls.copied = false;
+            self.live.profile_notice = None;
+        }
         w.focus(&self.focus, cx);
         cx.notify();
     }
@@ -336,7 +347,7 @@ impl Desktop {
                     .h(source.height);
                 if source.width > view.width || source.height > view.height {
                     navigator = Some(self.navigator(view, source, cx));
-                    if self.live.watch && !controls.menu {
+                    if (self.live.watch || controls.paused) && !controls.menu {
                         stage = stage
                             .cursor_pointer()
                             .on_mouse_down(
@@ -387,7 +398,7 @@ impl Desktop {
                         bounds.set(fit().get_bounds(rect, dimensions));
                     }
                 });
-            if !self.live.watch && !controls.menu {
+            if !self.live.watch && !controls.paused && !controls.menu {
                 stage = stage
                     .on_mouse_move(cx.listener(|v, event, _, cx| v.live_motion(event, cx)))
                     .on_scroll_wheel(cx.listener(|v, event, _, _| v.live_wheel(event)));
@@ -429,7 +440,7 @@ impl Desktop {
             .child(stage)
             .children(navigator)
             .when(
-                self.live.watch && !controls.menu && self.live.image.is_some(),
+                (self.live.watch || controls.paused) && !controls.menu && self.live.image.is_some(),
                 |c| c.child(self.zoom_tools(cx)),
             )
             .when(controls.diagnostics && !controls.menu, |c| {
@@ -445,6 +456,7 @@ impl Desktop {
                         .justify_center()
                         .child(
                             div()
+                                .occlude()
                                 .max_w(px(380.))
                                 .rounded_lg()
                                 .bg(rgba(0x101721ec))
@@ -521,6 +533,7 @@ impl Desktop {
                         MouseButton::Left,
                         cx.listener(move |v, e: &MouseDownEvent, w, cx| {
                             w.prevent_default();
+                            v.live.controls.reset_motion();
                             v.live.controls.adjusting = true;
                             press(v, e.position, cx);
                         }),

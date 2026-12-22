@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use gpui_kit::component::{
-    Disableable,
+    Disableable, Sizable,
     button::{Button, ButtonVariants},
     switch::Switch,
 };
@@ -148,7 +148,10 @@ impl Desktop {
     fn profile_section(&self, cx: &Context<Self>) -> Div {
         let profile = self.live.profile;
         let action = |v: &mut Self, profile: Profile, cx: &mut Context<Self>| {
-            if v.live.modern && v.live.controls.menu && v.live.profile != profile {
+            if (v.live.modern || v.live.controls.preset)
+                && v.live.controls.menu
+                && v.live.profile != profile
+            {
                 v.change_profile(profile, cx);
                 cx.notify();
             }
@@ -158,7 +161,7 @@ impl Desktop {
             (720, "720p"),
             (900, "900p"),
             (1080, "1080p"),
-            (1440, "2K"),
+            (1440, "1440p"),
             (2160, "4K"),
         ];
         let quality = [
@@ -179,18 +182,41 @@ impl Desktop {
         v_flex()
             .gap(px(7.))
             .child(
-                row("传输分辨率").child(
-                    div()
-                        .text_color(rgb(MUTED))
-                        .text_size(px(12.))
-                        .child(self.frame_size_label()),
-                ),
+                row(if self.live.modern {
+                    "分辨率上限"
+                } else {
+                    "下次连接的分辨率上限"
+                })
+                .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(
+                    if self.live.modern {
+                        match self.live.source_size {
+                            Some((w, h)) => {
+                                format!("原屏 {w}×{h}  ·  实收 {}", self.frame_size_label())
+                            }
+                            None => format!("实收 {}", self.frame_size_label()),
+                        }
+                    } else {
+                        String::new()
+                    },
+                )),
             )
             .child(choices(
                 "传输分辨率",
                 &height,
                 profile.height,
-                move |v, height, cx| action(v, Profile { height, ..profile }, cx),
+                // Even reselecting the current cap must turn off adaptive
+                // resizing on a 0.1.2 host.
+                move |v, height, cx| {
+                    action(
+                        v,
+                        Profile {
+                            height,
+                            auto: false,
+                            ..profile
+                        },
+                        cx,
+                    )
+                },
                 cx,
             ))
             .child(row("画质"))
@@ -233,15 +259,107 @@ impl Desktop {
                 div()
                     .text_size(px(12.))
                     .text_color(rgb(MUTED))
-                    .child(if profile.auto {
-                        "网络拥堵时自动降档，不改变对方的系统分辨率。"
-                    } else {
-                        "按所选上限传输，静止画面自动减少发帧。"
+                    .child(self.profile_hint(profile)),
+            )
+    }
+
+    fn profile_hint(&self, profile: Profile) -> &'static str {
+        if let Some(note) = self.live.profile_notice {
+            return note;
+        }
+        if !self.live.modern {
+            return "仅保存到本机，对方升级并重连后生效。";
+        }
+        if let Some((sw, sh)) = self.live.source_size
+            && let Some(image) = &self.live.image
+        {
+            let size = image.size(0);
+            let cap = u32::from(profile.height);
+            let max_w = cap * 16 / 9;
+            if sw <= max_w && sh < cap && size.height.0 == sh as i32 {
+                return "已收到原屏画面，传输分辨率不会超过对方屏幕。";
+            }
+            let scale = (cap as f64 / sh as f64)
+                .min(max_w as f64 / sw as f64)
+                .min(1.);
+            if (size.height.0 as f64 + 1.) < scale * sh as f64 {
+                return "实收低于目标，正在切换或单帧数据量过大。";
+            }
+        }
+        if profile.auto {
+            "网络繁忙时自动调节画质和帧率。"
+        } else {
+            "手动模式 · 已关闭自适应，不改变对方屏幕设置。"
+        }
+    }
+
+    fn compatibility_card(&self, cx: &Context<Self>) -> Div {
+        let ctl = &self.live.controls;
+        let description = if self.live.tools {
+            format!(
+                "「{}」未启用新版传输。请在对方电脑退出托盘中的旧版，升级或重启 LumaPier 后重新连接。",
+                self.live.peer.chars().take(20).collect::<String>()
+            )
+        } else {
+            "当前站点未启用新版传输，请联系管理员检查服务端版本和代理设置。".into()
+        };
+        v_flex()
+            .gap_2()
+            .child(row("实际接收画面").child(self.frame_size_label()))
+            .child(
+                div()
+                    .rounded_md()
+                    .p_3()
+                    .bg(rgb(0xfff5e7))
+                    .text_size(px(12.))
+                    .text_color(rgb(0x794619))
+                    .line_height(px(19.))
+                    .child(description)
+                    .child(div().child("当前只能调整本地显示和控制，无法改变对方画质。")),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("live-preset")
+                            .small()
+                            .flex_1()
+                            .label("预设下次画质")
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.live.controls.preset = !v.live.controls.preset;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.live.tools, |buttons| {
+                        buttons.child(
+                            Button::new("live-download")
+                                .small()
+                                .flex_1()
+                                .label(if ctl.copied {
+                                    "下载链接已复制"
+                                } else {
+                                    "复制下载链接"
+                                })
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                                        "{}/latest",
+                                        crate::chrome::RELEASES_URL
+                                    )));
+                                    v.live.controls.copied = true;
+                                    cx.notify();
+                                })),
+                        )
                     }),
             )
     }
 
     pub(super) fn center_panel(&self, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let full_hd = Profile {
+            height: 1080,
+            quality: 85,
+            fps: 30,
+            auto: false,
+        };
         let stats = &self.live.stats;
         let controls = &self.live.controls;
         let summary = h_flex()
@@ -252,10 +370,21 @@ impl Desktop {
             .gap_2()
             .children(
                 [
-                    (route(stats), latency(stats)),
+                    (
+                        route(stats),
+                        if self.live.modern {
+                            latency(stats)
+                        } else {
+                            "兼容模式".into()
+                        },
+                    ),
                     ("接收帧率", format!("{:.0} fps", stats.fps)),
                     ("接收码率", bitrate(stats.kbps)),
-                    ("丢包率", loss(stats)),
+                    if stats.lan {
+                        ("丢包率", loss(stats))
+                    } else {
+                        ("解码耗时", format!("{:.1} ms", stats.decode_ms))
+                    },
                 ]
                 .into_iter()
                 .map(|(label, value)| {
@@ -265,9 +394,12 @@ impl Desktop {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(value))
                 }),
             );
+        let compact = w.viewport_size().height < px(620.);
+        let preset = !self.live.modern && controls.preset;
         let body = v_flex()
-            .gap(px(10.))
-            .p(px(16.))
+            .gap(px(if compact { 5. } else { 10. }))
+            .px(px(16.))
+            .py(px(if compact { 8. } else { 16. }))
             .w_full()
             .child(
                 h_flex()
@@ -277,15 +409,37 @@ impl Desktop {
                             .flex_1()
                             .text_size(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("控制中心"),
+                            .child(if preset {
+                                "下次画质"
+                            } else {
+                                "控制中心"
+                            }),
                     )
-                    .when(self.live.modern, |r| {
+                    .when(self.live.modern || controls.preset, |r| {
                         r.child(
+                            Button::new("live-hd")
+                                .ghost()
+                                .h(px(25.))
+                                .px_2()
+                                .bg(rgb(0xeaf2ff))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(0x1662dd))
+                                        .child("1080p 清晰"),
+                                )
+                                .accessibility_label("清晰画质，1080p 上限，30 帧，关闭自适应")
+                                .disabled(self.live.profile == full_hd)
+                                .on_click(
+                                    cx.listener(move |v, _, _, cx| v.change_profile(full_hd, cx)),
+                                ),
+                        )
+                        .child(
                             Button::new("live-reset")
                                 .ghost()
                                 .h(px(25.))
                                 .px_2()
-                                .label("重置传输")
+                                .label("重置")
                                 .disabled(self.live.profile == Profile::default())
                                 .on_click(cx.listener(|v, _, _, cx| {
                                     v.change_profile(Profile::default(), cx)
@@ -303,57 +457,81 @@ impl Desktop {
                     ),
             )
             .child(summary)
-            .when_else(
-                self.live.modern,
-                |p| p.child(self.profile_section(cx)),
-                |p| {
+            .when(!self.live.modern && !preset, |p| {
+                p.child(self.compatibility_card(cx))
+            })
+            .when(self.live.modern || controls.preset, |p| {
+                p.child(self.profile_section(cx))
+            })
+            .child(div().h(px(1.)).bg(rgb(LINE)));
+        let body = if preset {
+            body.child(
+                Button::new("live-back")
+                    .small()
+                    .label("返回控制中心")
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.live.controls.preset = false;
+                        cx.notify();
+                    })),
+            )
+        } else {
+            body.child(row("显示比例"))
+                .child(choices(
+                    "显示比例",
+                    &[
+                        (Scale::Fit, "等比适应"),
+                        (Scale::Pixels(100), "1:1"),
+                        (Scale::Pixels(125), "125%"),
+                        (Scale::Pixels(150), "150%"),
+                        (Scale::Pixels(175), "175%"),
+                        (Scale::Stretch, "铺满窗口"),
+                    ],
+                    controls.scale,
+                    |v, scale, cx| {
+                        v.live.controls.scale = scale;
+                        v.live.controls.pan = point(0.5, 0.5);
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .when(matches!(controls.scale, Scale::Pixels(_)), |p| {
                     p.child(
                         div()
                             .text_color(rgb(MUTED))
-                            .child("当前连接未启用画质调节，请将两端和服务端更新到最新版本。"),
+                            .text_size(px(12.))
+                            .child("画面超出窗口时，拖动左下角的导航框查看其他区域。"),
                     )
-                },
-            )
-            .child(div().h(px(1.)).bg(rgb(LINE)))
-            .child(row("显示比例"))
-            .child(choices(
-                "显示比例",
-                &[
-                    (Scale::Fit, "等比适应"),
-                    (Scale::Pixels(100), "1:1"),
-                    (Scale::Pixels(125), "125%"),
-                    (Scale::Pixels(150), "150%"),
-                    (Scale::Pixels(175), "175%"),
-                    (Scale::Stretch, "铺满窗口"),
-                ],
-                controls.scale,
-                |v, scale, cx| {
-                    v.live.controls.scale = scale;
-                    v.live.controls.pan = point(0.5, 0.5);
-                    cx.notify();
-                },
-                cx,
-            ))
-            .when(matches!(controls.scale, Scale::Pixels(_)), |p| {
-                p.child(
-                    div()
-                        .text_color(rgb(MUTED))
-                        .text_size(px(12.))
-                        .child("画面超出窗口时，拖动左下角的导航框查看其他区域。"),
+                })
+                .when(!self.live.watch, |p| {
+                    p.child(
+                        row("允许本机键鼠控制").child(
+                            Switch::new("live-input")
+                                .accessibility_label("允许本机键鼠控制")
+                                .checked(!controls.paused)
+                                .color(rgb(0x347cff))
+                                .on_click(cx.listener(|v, enabled: &bool, w, cx| {
+                                    if !v.live.viewing() || v.live.watch {
+                                        return;
+                                    }
+                                    v.live.controls.paused = !*enabled;
+                                    v.show_center(false, w, cx);
+                                })),
+                        ),
+                    )
+                })
+                .child(
+                    row("显示实时连接信息").child(
+                        Switch::new("live-diagnostics")
+                            .accessibility_label("显示实时连接信息")
+                            .checked(controls.diagnostics)
+                            .color(rgb(0x347cff))
+                            .on_click(cx.listener(|v, checked: &bool, _, cx| {
+                                v.live.controls.diagnostics = *checked;
+                                cx.notify();
+                            })),
+                    ),
                 )
-            })
-            .child(
-                row("显示实时连接信息").child(
-                    Switch::new("live-diagnostics")
-                        .accessibility_label("显示实时连接信息")
-                        .checked(controls.diagnostics)
-                        .color(rgb(0x347cff))
-                        .on_click(cx.listener(|v, checked: &bool, _, cx| {
-                            v.live.controls.diagnostics = *checked;
-                            cx.notify();
-                        })),
-                ),
-            );
+        };
         // Animate only the overlay, not the stage or its hit-test coordinates.
         // A stable key survives incoming frames and in-place quality changes.
         let card = div()
