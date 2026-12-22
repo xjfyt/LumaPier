@@ -32,6 +32,7 @@ pub(crate) struct Controls {
     preset: bool,
     copied: bool,
     diagnostics: bool,
+    stats_copied: bool,
     scale: Scale,
     pan: Point<f32>,
     grab: Option<(Point<Pixels>, Point<f32>)>,
@@ -308,6 +309,7 @@ impl Desktop {
         if !show {
             self.live.controls.preset = false;
             self.live.controls.copied = false;
+            self.live.controls.stats_copied = false;
             self.live.profile_notice = None;
         }
         w.focus(&self.focus, cx);

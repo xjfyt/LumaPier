@@ -82,6 +82,11 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
         .unwrap()
         .into();
     let app = desktop.unwrap();
+    cx.update(|cx| {
+        let text = app.read(cx).diagnostics_summary();
+        assert!(!text.contains("test-session") && !text.contains("Test"));
+        assert!(text.contains("多区域与滚动") && text.contains("接收"));
+    });
     draw(&mut cx, h);
     click(&mut cx, h, 760., 20.);
     cx.update(|cx| assert!(app.read(cx).live.controls.menu));
@@ -312,6 +317,11 @@ fn center_gallery() {
                     v.active = true;
                     v.live.phase = Phase::Viewing;
                     v.live.peer = "设计工作站".into();
+                    v.live.stats = crate::live::Stats::default();
+                    if mode == "more" {
+                        v.live.stats.path = crate::live::MediaPath::Tailnet;
+                        v.live.stats.region_pct = Some(80);
+                    }
                     v.live.modern = modern;
                     v.live.regions = modern;
                     v.live.atlas = modern;

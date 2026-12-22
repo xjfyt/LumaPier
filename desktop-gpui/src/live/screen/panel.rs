@@ -322,6 +322,69 @@ impl Desktop {
         }
     }
 
+    // Only allowlisted local metrics, no peer names, addresses, session
+    // identifiers or server-provided text. Copy only on explicit click.
+    pub(super) fn diagnostics_summary(&self) -> String {
+        let l = &self.live;
+        let s = &l.stats;
+        let mut lines = vec![
+            format!(
+                "LumaPier {} · {}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS
+            ),
+            format!("连接方式　{}", route(s)),
+            format!("实收画面　{}", self.frame_size_label()),
+            format!(
+                "传输格式　JPEG · {}",
+                if l.atlas {
+                    "多区域与滚动"
+                } else if l.regions {
+                    "单区域"
+                } else {
+                    "完整画面"
+                }
+            ),
+            format!(
+                "接收 {:.1} fps · 解码 {:.1} fps · {}",
+                s.received_fps,
+                s.fps,
+                bitrate(s.kbps)
+            ),
+            format!(
+                "往返 {} · 最近解码 {:.1} ms · 本端 QUIC 丢包 {}",
+                latency(s),
+                s.decode_ms,
+                loss(s)
+            ),
+        ];
+        if let Some((w, h)) = l.source_size {
+            lines.push(format!("原屏　{w} × {h}"));
+        }
+        if l.modern {
+            let p = l.profile;
+            let rate = if l.atlas && p.mbps > 0 {
+                format!("{} Mbps", p.mbps)
+            } else {
+                "自动".to_owned()
+            };
+            lines.push(format!(
+                "上限 {}p / {} fps · 画质 {} · 带宽 {rate}",
+                p.height,
+                p.fps,
+                if p.auto {
+                    "自动".into()
+                } else {
+                    format!("Q{}", p.quality)
+                }
+            ));
+        }
+        if let Some(n) = s.region_pct {
+            lines.push(format!("局部帧占比　{n}%"));
+        }
+        lines.join("\n")
+    }
+
     fn flyout(&self, section: Section, cx: &Context<Self>) -> Div {
         let live = &self.live;
         let c = &live.controls;
@@ -539,7 +602,8 @@ impl Desktop {
                                 [
                                     ("连接方式", route(stats).to_owned()),
                                     ("画面", self.frame_size_label()),
-                                    ("接收帧率", format!("{:.0} fps", stats.fps)),
+                                    ("接收帧率", format!("{:.0} fps", stats.received_fps)),
+                                    ("解码帧率", format!("{:.0} fps", stats.fps)),
                                     ("接收码率", bitrate(stats.kbps)),
                                     (
                                         "往返延迟",
@@ -550,7 +614,7 @@ impl Desktop {
                                         },
                                     ),
                                     ("解码用时", format!("{:.1} ms", stats.decode_ms)),
-                                    ("丢包率", loss(stats)),
+                                    ("本端丢包率", loss(stats)),
                                 ]
                                 .into_iter()
                                 .map(|(k, v)| row(k).child(v)),
@@ -560,7 +624,26 @@ impl Desktop {
                             }),
                     ),
                 )
-                .when_some(stats.relay_reason, |b, text| b.child(note(text))),
+                .when(stats.path == crate::live::MediaPath::Tailnet, |b| {
+                    b.child(note(
+                        "画面通过 Tailscale 传输。底层可能直连或经 Tailscale 中继。",
+                    ))
+                })
+                .when_some(stats.relay_reason, |b, text| b.child(note(text)))
+                .child(separator())
+                .child(
+                    item("copy-diagnostics", cx, |v, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(v.diagnostics_summary()));
+                        v.live.controls.stats_copied = true;
+                        cx.notify();
+                    })
+                    .child(crate::ui::glyph(Glyph::Copy, INK))
+                    .child(if c.stats_copied {
+                        "已复制连接信息"
+                    } else {
+                        "复制连接信息"
+                    }),
+                ),
         }
     }
 
@@ -679,6 +762,7 @@ impl Desktop {
                 let top = match s {
                     Display => 0.,
                     Quality => 9.,
+                    More => (f32::from(available) - 392.).clamp(0., 169.),
                     _ => 9. + s as usize as f32 * ROW,
                 };
                 overlay.child(
