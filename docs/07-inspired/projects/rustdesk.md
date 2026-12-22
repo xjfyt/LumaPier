@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行上游版本记录<br>
 > **对应代码** — [原始便携格式](../../../libs/portable/src/bin_reader.rs)、[配置解析](../../../src/custom_server.rs)、[LumaPier 构建脚本](../../../tools/lumapier-windows/build.ps1)<br>
 > **维护提示** — 变更上游源码、子模块、便携文件和运行目录指纹时，核对精确版本差异和回退方式。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-22（补充本仓视频质量控制源码对照，历史分发信息沿用原验证）
 
 ## 一、各版本分别用于什么
 
@@ -28,5 +28,11 @@ LumaPier 发行标签、独立启动器版本和 RustDesk 原版版本分别维�
 ## 三、上游资料
 
 [原版英文首页](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/README.md)和[原版中文首页](https://github.com/rustdesk/rustdesk/blob/f8c0e7424c33d368f6ebae2a379c55099064316f/docs/README-ZH.md)保留原工程构建步骤、多语言入口和截图。仓内可查阅 [AGPL v3 许可](../../../LICENCE)、[上游中文贡献说明](../../CONTRIBUTING-ZH.md)、[上游中文行为准则](../../CODE_OF_CONDUCT-ZH.md)和[LumaPier 与上游的安全报告渠道](../../SECURITY.md)。
+
+## 四、视频质量控制参考
+
+本仓保留的 [RustDesk 画质控制](../../../src/server/video_qos.rs)会比较测得的延迟和当前连接的基线，根据连续反馈调整帧率与码率，并在压力减轻后逐步恢复。相关测试覆盖[低带宽](../../../src/server/video_qos/tests/low_bandwidth.rs)及[恢复过程](../../../src/server/video_qos/tests/recovery.rs)。此处核对本仓文件，不推断原版便携程序具有相同行为。
+
+LumaPier 桌面工作区使用独立的 [JPEG 编码流程](../../../desktop-gpui/src/live/host/encoder.rs)。本地开发版结合持续的队列积压、实际入队字节数及带宽目标调整采集间隔与压缩质量。一次大画面后仍为小幅变化保留响应机会，持续变化后再检查静止文字的清晰度恢复。控制中心的往返延迟用于观察连接，当前调节策略没有沿用上述 RustDesk 延迟基线算法。参见[回归步骤](../../08-progress/04-current.md)。
 
 [返回文档中心](../../README.md)

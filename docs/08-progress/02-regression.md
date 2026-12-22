@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行预发行版核对表<br>
 > **对应代码** — 对照客户端基线 [41fb7b97](https://github.com/xjfyt/LumaPier/commit/41fb7b97178c0d233849f3e8679b048f061f1ced)<br>
 > **维护提示** — 更换构建来源、平台、工具版本、预设或打包流程时逐项复核。<br>
-> **最后验证** — 2026-12-13
+> **最后验证** — 2026-12-22（桌面开发版，原有交付路径保留历史记录）
 
 ## 一、已有运行路径
 
@@ -38,4 +38,13 @@
 | `docs/CONTRIBUTING-ZH.md`、`docs/CODE_OF_CONDUCT-ZH.md`、`docs/SECURITY.md` | 中文入口标清适用项目，避免把光渡反馈误投给 RustDesk 上游。其他语言原始译文保留。 |
 | `docs/08-progress/01-changelog.md` | 分开登记本地结果、各平台托管验收、附件来源和未覆盖场景。 |
 
-[返回文档中心](../README.md)
+## 四、桌面控制中心与带宽
+
+| 已有路径 | 用户体验和回归范围 |
+| --- | --- |
+| `desktop-gpui/src/live/screen*`、`resident.rs` | 顶栏按钮移入控制中心。覆盖菜单切换、缩放、键鼠暂停、观看模式和退出消息。Windows 托盘驻留时另需手动检查窗口关闭行为。 |
+| `desktop-gpui/src/live.rs`、`account/socket.rs`、`live/preferences.rs` | 仅协商成功才发送带宽目标，旧偏好读为自动，结束后清除会话能力。 |
+| `desktop-gpui/src/live/host*`、`live/transport*` | 减少光标移动和滚动的冗余数据。覆盖确认、跳过中间帧、旧端回退、手动限速与空闲补画。 |
+| `desktop-gpui/src/live/windows*`、`live/capture.m` | 避免重复像素转换。Windows 覆盖逐行判重，macOS 仍需真机核验按需读取、分辨率变化和采集停止。 |
+
+[复验方法与样本边界](04-current.md) · [返回文档中心](../README.md)

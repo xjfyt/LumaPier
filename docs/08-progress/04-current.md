@@ -5,7 +5,7 @@
 > **维护提示** — 源码构建结束、独立验收完成或发布候选版本变化时，按提交和运行编号补记证据与未覆盖项。<br>
 > **最后验证** — 2026-12-22（v0.1.2 发行附件、v0.1.3 首轮源码与本地改动核对，历史验收按原日期）
 
-Windows 安装、设备首页与登录改动见第九节。第十节保留桌面工程的历史检查，第 7 项列出 v0.1.3 首轮源码的回归范围，第 8 项记录本地传输改动的验证边界。
+Windows 安装、设备首页与登录改动见第九节。第十节保留桌面工程的历史检查，第 7 项列出 v0.1.3 首轮源码的回归范围，第 8 项记录本地直连与单矩形更新验证，第 9 项补充多区域编码、带宽与新版控制中心。
 
 ## 一、早期回归范围
 
@@ -247,18 +247,48 @@ Windows x64 在 [桌面工程](../../desktop-gpui/README.md)运行 `cargo test -
 
 ### 8、本地开发中的直连、中转与区域编码
 
-本轮改动尚未推送。Windows 下执行 `cargo test --locked -- --include-ignored` 共 139 项通过，Clippy 严格模式通过。验证首选候选无响应时改用另一条已认证路径，以及中转写入阻塞时仍能收到键鼠释放和结束消息。
+本节记录新增多区域编码前的本地验证。Windows 下执行 `cargo test --locked -- --include-ignored` 共 139 项通过，Clippy 严格模式通过。验证首选候选无响应时改用另一条已认证路径，以及中转写入阻塞时仍能收到键鼠释放和结束消息。
 
 **本机回环复验**　在隔离副本中通过一对 QUIC 端点传输合成画面，按 720p、1080p、1440p、720p 切换。每次解码尺寸符合预期，随后各发送五次局部更新。底图确认在进程内传递，服务端另用独立数据库核对 WebSocket 协商与转发。这些结果未覆盖跨机网络和系统录屏。
 
 **单次鼠标移动**　在 1280 × 720 的合成桌面上，首次完整画面已经传送并确认。之后模拟一次鼠标位置变化，对同一次更新比较两种编码。完整 JPEG 为 59,926 字节，矩形更新为 1,779 字节。两者均不含共同的 36 字节会话编号和网络头。该样本未计入初始画面、后续刷新和确认消息，不能用于估算整场会话的带宽节省比例、帧率或延迟。
 
-**连续更新复验**　另有[独立的合成测试](../../desktop-gpui/src/live/host/encoder/updates.rs)，在桌面工作区运行 `cargo test --locked office_pointer_updates_wait_for_ack_and_ignore_dropped_patches -- --nocapture`。该用例确认底图前发送完整画面，确认后产生 12 次局部更新，每 4 次只解码最后一次，再检查底图过期后的刷新。该用例按含会话编号的消息长度统计，口径与前述单次样本不同。
+**连续更新复验**　另有[独立的合成测试](../../desktop-gpui/src/live/host/encoder/updates.rs)，在桌面工作区运行 `cargo test --locked office_pointer_updates_wait_for_ack_and_ignore_dropped_patches -- --nocapture`。该用例确认底图前发送完整画面，确认后产生 12 次局部更新，每 4 次只解码最后一次，再检查底图过期后的刷新。本机复验中，首帧为 120,567 字节，12 次局部更新合计 9,303 字节。对照值 1,446,804 字节按首帧大小乘以 12 估算。该用例按含会话编号的消息长度统计，口径与前述单次样本不同。
 
 **仍需跨机核验**
 
 - 同账号、同子网，在有线、无线和虚拟网卡并存的电脑上检查局域网直连。限制测试设备间的 UDP，再验证直连失败和已连接后中断两种情况下的回退原因、画面恢复及键鼠释放。
 - 两端及服务端均换用本地实现，分别测试直连和中转。对比移动鼠标、文字输入、连续滚动和视频播放时的实收尺寸、帧率、码率与「局部帧占比」。该占比按画面消息数计算，不代表节省的字节比例。
 - 分别换回旧端或不支持区域编码的服务端，核对画面能以完整 JPEG 继续传输。保持同一档画质测试经中转的输入响应，另验中断授权通道后共享停止。
+
+### 9、本地开发中的多区域更新与带宽控制
+
+Windows 桌面运行 `cargo test --locked -- --include-ignored` 通过 153 项，Clippy 严格检查通过。滚动复用的参考及适用范围见 [RDP 图形更新](../07-inspired/projects/rdp.md)。
+
+下列命令在 `desktop-gpui` 目录执行。局部帧测试使用合成画面，带宽测试使用模拟时钟，均不需要登录或连接真实设备。
+
+```shell
+cargo test --locked distant_pointer_updates_match_a_full_frame_after_a_dropped_atlas -- --nocapture
+cargo test --locked scrolling_reuses_confirmed_pixels -- --nocapture
+cargo test --locked sub_block_and_odd_scroll
+cargo test --locked selected_target_applies_to_both_paths_even_for_expensive_frames
+cargo test --locked idle_text_gets_one_sharp_repair_after_sustained_motion
+cargo test --locked control_center_updates_the_live_session_without_forwarding_clicks
+cargo test --locked center_gallery -- --ignored --nocapture
+```
+
+**已复验的滚动样本**　1280 × 720 合成灰度文档中，固定光标和边栏，正文分别滚动 32 和 −64 像素。整帧为 189,554 和 188,615 字节，复用底图对应为 10,125 和 17,493 字节，均含会话编号，不含初始底图和网络头。两次解码与同帧 JPEG 的解码结果逐像素一致。另在 743 × 429 原始像素上验证双向移动 1 至 103 像素和边缘编辑的重建。彩色压缩、缩放重采样、视频和连续长滚动的结果可能不同。
+
+**已复验的多区域样本**　[远距离指针移动](../../desktop-gpui/src/live/host/encoder/updates.rs)使用 1280 × 720 灰度图、JPEG 质量 72 和 16 × 32 的模拟指针。确认底图后，将指针从左上移到右下，跳过一次中间更新。最新拼图解码后与同一画面的整帧解码结果一致。底图为 111,018 字节，同一次远距离更新用完整 JPEG 为 110,213 字节，用两块矩形拼图为 773 字节。三者均含 36 字节会话编号，不含网络头。对比单次更新时不重复计入底图。该用例使用对齐的灰度图块，不能据此推断所有彩色画面逐像素一致。
+
+**带宽和菜单复验方法**
+
+- [带宽用例](../../desktop-gpui/src/live/host/rate.rs)在直连和中转两种配置下模拟 60 秒，分别指定 1、3、8、16 Mbps。用固定大帧和大小交替的消息核对累计字节数。另验连续大帧后降低质量，静止时恢复并请求一次清晰补帧。模拟不含真实编码、网络抖动、协议开销和显示延迟。
+- [控制中心测试](../../desktop-gpui/src/live/screen/click_tests.rs)检查菜单切换、画质、带宽、键鼠暂停和点击拦截。最后一个预览用例另需 GPU 与中文字体，输出到临时目录。检查 920 × 680 和 740 × 560 下的六个左侧子菜单、兼容提示及下次画质预设。
+- [Windows 采集](../../desktop-gpui/src/live/windows/rows.rs)按画面行比较变化，复用未变化行的像素。测试带行尾填充的画面，并在非整数缩放下核对光标尖端和点击落点。[macOS 采集](../../desktop-gpui/src/live/capture.m)保留最新的完整缓冲，读取时再转换为 RGB。需在 Mac 实机复验静止画面、切换尺寸及重新取得录屏权限，离线合成编码用例不覆盖系统采集。
+- 使用隔离站点和两台获授权的测试电脑，在「画质」选精细、60 帧，再单独把「带宽」改为 2 Mbps。确认画质和帧率上限保留。切换「画质 → 自动」应回到自动带宽。用 `Ctrl+Alt+F` 切换全屏，打开菜单时按两次 `Esc` 依次收起子菜单和主菜单。观看会话应显示「退出观看」，并且没有暂停键鼠选项。
+- 分别核对完整协商、仅有单矩形能力、仅有 v2 三种组合。只有第一种组合可以发送多区域更新和手动带宽目标。用相同画面和时长分别测试静止、输入文字、远距离移动指针、滚动与播放视频。记录连接路径、实收尺寸、接收码率和操作延迟。自动与手动档应分开记录。跨机表现仍待实测。
+
+设计参考见 [RustDesk 画质控制](../07-inspired/projects/rustdesk.md)、[TailRemote 会话码率](../07-inspired/projects/tailremote.md)与 [KuKu Remote 网络配置](../07-inspired/projects/kuku-remote.md)。本轮未对三个软件进行同机性能对比。
 
 [beta.11](06-beta11.md) · [历史变更记录](01-changelog.md) · [beta.10](05-beta10.md) · [历史 beta.9](03-beta9.md) · [返回文档中心](../README.md)
