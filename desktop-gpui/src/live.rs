@@ -82,6 +82,8 @@ impl Profile {
 struct Stats {
     lan: bool,
     negotiating: bool,
+    relay_reason: Option<&'static str>,
+    region_pct: Option<u8>,
     fps: f32,
     kbps: f32,
     rtt_ms: Option<u32>,
@@ -126,6 +128,7 @@ pub(super) struct Live {
     preference: Option<std::path::PathBuf>,
     profile_notice: Option<&'static str>,
     modern: bool,
+    regions: bool,
     stats: Stats,
     controls: screen::Controls,
     image: Option<Arc<RenderImage>>,
@@ -180,6 +183,7 @@ impl Live {
         self.controls = Default::default();
         self.stats = Stats::default();
         self.modern = false;
+        self.regions = false;
         self.profile = Profile::default();
         self.preference = None;
         self.profile_notice = None;
@@ -350,11 +354,18 @@ impl Desktop {
                     self.accept_live();
                 }
             }
-            Update::Message(Signal::Started { sid, v, same }) if sid == self.live.sid => {
+            Update::Message(Signal::Started {
+                sid,
+                v,
+                same,
+                regions,
+            }) if sid == self.live.sid => {
                 self.live.modern = v == 2;
+                self.live.regions = self.live.modern && regions;
                 match self.live.phase {
                     Phase::Waiting => {
                         self.live.phase = Phase::Viewing;
+                        self.live.stats.negotiating = self.live.modern && same;
                         self.live.same = same;
                         let id = self.live.target.clone();
                         let row = self
@@ -379,8 +390,9 @@ impl Desktop {
                                 sid,
                                 self.live.watch,
                                 link,
-                                Profile::default(),
                                 self.live.modern,
+                                self.live.same && same,
+                                self.live.regions,
                             ) {
                                 Ok(grant) => {
                                     self.live.sharing = Some(grant);
@@ -420,6 +432,18 @@ impl Desktop {
                     self.notice = "输入通道异常，共享已停止".into();
                 }
             }
+            Update::Path(sid, direct) if sid == self.live.sid => {
+                if let Some(host) = &self.live.sharing {
+                    host.path(direct);
+                }
+            }
+            Update::Message(Signal::FrameAck { sid, base })
+                if self.live.regions && self.live.sid == sid && base != 0 =>
+            {
+                if let Some(host) = &self.live.sharing {
+                    host.confirm(base);
+                }
+            }
             Update::Stats(sid, stats) if self.live.viewing() && self.live.sid == sid => {
                 self.live.stats = stats;
             }
@@ -440,7 +464,15 @@ impl Desktop {
             Update::Message(Signal::AppResult { sid, app, ok }) if self.live.sid == sid => {
                 self.app_result(app, ok, cx);
             }
-            Update::Image(sid, image, source) if self.live.viewing() && self.live.sid == sid => {
+            Update::Image(sid, image, source, ack)
+                if self.live.viewing() && self.live.sid == sid =>
+            {
+                if self.live.regions
+                    && let Some(base) = ack
+                {
+                    self.live
+                        .signal(json!({"type":"frame_ack","sid":sid,"base":base}));
+                }
                 self.live.source_size = source;
                 if let Some(app) = self.live.pending_app.take() {
                     self.start_pending_app(app, cx);
@@ -605,9 +637,9 @@ mod tests {
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["watch"]==true));
             let sid=uuid::Uuid::new_v4().to_string();
             v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
-            v.receive_live(Update::Message(Signal::Started{v:1,same:false,sid:"stale".into()}),cx);
+            v.receive_live(Update::Message(Signal::Started{regions:false,v:1,same:false,sid:"stale".into()}),cx);
             assert!(!v.live.viewing());
-            v.receive_live(Update::Message(Signal::Started{v:1,same:false,sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{regions:false,v:1,same:false,sid:sid.clone()}),cx);
             assert!(v.live.viewing());
             v.live.send_input(Input::Move{x:10,y:20});
             assert!(actions.is_empty());
@@ -617,7 +649,7 @@ mod tests {
             if cfg!(any(windows,target_os="macos")){
                 v.receive_live(Update::Message(Signal::Offer{sid:sid.clone(),id:other.into(),name:"Visitor".into(),same:false,watch:false}),cx);
                 assert!(actions.is_empty());
-                v.receive_live(Update::Message(Signal::Started{v:1,same:false,sid}),cx);
+                v.receive_live(Update::Message(Signal::Started{regions:false,v:1,same:false,sid}),cx);
                 assert!(v.live.sharing.is_none());
                 v.stop_live(cx);
             }
@@ -680,11 +712,11 @@ mod tests {
             v.open_remote_app(app.clone(),cx);
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["id"]==mac));
             v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
-            v.receive_live(Update::Message(Signal::Started{v:2,same:true,sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{regions:false,v:2,same:true,sid:sid.clone()}),cx);
             assert!(actions.is_empty());
             for _ in 0..2 {
                 let frame=Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(8,8))]));
-                v.receive_live(Update::Image(sid.clone(),frame,None),cx);
+                v.receive_live(Update::Image(sid.clone(),frame,None,None),cx);
             }
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="app" && msg["app"]==app.id));
             assert!(actions.is_empty());

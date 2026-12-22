@@ -1,4 +1,4 @@
-//! Optional JPEG APP15 metadata. Only affects captions. Never use peer
+//! Optional JPEG APP15 metadata. Dimensions only affect captions. Never use peer
 //! metadata for buffer sizes, input coordinates or granting control.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn marker((w, h): (u32, u32)) -> Option<Vec<u8>> {
@@ -8,7 +8,15 @@ pub(super) fn marker((w, h): (u32, u32)) -> Option<Vec<u8>> {
     Some(data)
 }
 
-pub(super) fn read(jpeg: &[u8]) -> Option<(u32, u32)> {
+#[cfg(any(windows, target_os = "macos", test))]
+pub(super) fn key_marker(size: (u32, u32), base: u32) -> Option<Vec<u8>> {
+    let mut data = marker(size)?;
+    data[..4].copy_from_slice(b"LPK1");
+    data.extend_from_slice(&base.to_be_bytes());
+    Some(data)
+}
+
+fn segment(jpeg: &[u8]) -> Option<&[u8]> {
     let mut data = jpeg.strip_prefix(&[0xff, 0xd8])?;
     // jpeg-encoder emits APP0 (JFIF) before application segments.
     if let Some(jfif) = data.strip_prefix(&[0xff, 0xe0]) {
@@ -18,7 +26,19 @@ pub(super) fn read(jpeg: &[u8]) -> Option<(u32, u32)> {
         }
         data = jfif.get(len..)?;
     }
-    let bytes = data.strip_prefix(b"\xff\xef\x00\x0aLPD1")?.get(..4)?;
+    data.strip_prefix(b"\xff\xef")
+}
+pub(super) fn base(jpeg: &[u8]) -> Option<u32> {
+    let data = segment(jpeg)?.strip_prefix(b"\x00\x0eLPK1")?;
+    let id = u32::from_be_bytes(data.get(4..8)?.try_into().ok()?);
+    (id != 0).then_some(id)
+}
+pub(super) fn read(jpeg: &[u8]) -> Option<(u32, u32)> {
+    let data = segment(jpeg)?;
+    let bytes = data
+        .strip_prefix(b"\x00\x0aLPD1")
+        .or_else(|| data.strip_prefix(b"\x00\x0eLPK1"))?
+        .get(..4)?;
     let width = u16::from_be_bytes([bytes[0], bytes[1]]);
     let height = u16::from_be_bytes([bytes[2], bytes[3]]);
     (width > 0 && height > 0).then_some((width.into(), height.into()))

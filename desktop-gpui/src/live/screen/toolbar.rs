@@ -262,6 +262,14 @@ impl Desktop {
                     .text_color(rgb(0xcbddf9))
                     .child(self.frame_size_label()),
             )
+            .when_some(stats.region_pct, |r, pct| {
+                r.child(
+                    h_flex()
+                        .justify_between()
+                        .child(div().text_color(rgb(0xc0cee0)).child("局部帧占比"))
+                        .child(format!("{pct}%")),
+                )
+            })
             .children(
                 [
                     ("时长", elapsed(stats.elapsed)),

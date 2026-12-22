@@ -24,6 +24,8 @@ impl Session {
             .insert("x-lumapier-desktop", header::HeaderValue::from_static("2"));
         req.headers_mut()
             .insert("x-lumapier-catalog", header::HeaderValue::from_static("1"));
+        req.headers_mut()
+            .insert("x-lumapier-regions", header::HeaderValue::from_static("1"));
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))

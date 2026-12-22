@@ -1,6 +1,7 @@
 //! One connection per registration. A closed connection never replays old
 //! invitations or queued inputs into a new session.
 use super::*;
+pub(super) mod regions;
 mod route;
 use futures_util::{SinkExt, StreamExt};
 use route::Route;
@@ -36,7 +37,13 @@ pub(super) enum Signal {
         #[serde(default)]
         v: u8,
         #[serde(default)]
+        regions: bool,
+        #[serde(default)]
         same: bool,
+    },
+    FrameAck {
+        sid: String,
+        base: u32,
     },
     Profile {
         sid: String,
@@ -87,7 +94,8 @@ pub(super) enum Update {
     Catalog(crate::catalog::Event),
     Stats(String, Stats),
     Message(Signal),
-    Image(String, Arc<RenderImage>, Option<(u32, u32)>),
+    Path(String, bool),
+    Image(String, Arc<RenderImage>, Option<(u32, u32)>, Option<u32>),
     HostFailure(String, String),
     Failed(String),
 }
@@ -173,7 +181,7 @@ async fn serve(
 }
 
 async fn pump<T>(
-    mut ws: tokio_tungstenite::WebSocketStream<T>,
+    ws: tokio_tungstenite::WebSocketStream<T>,
     local: &str,
     rx: async_channel::Receiver<Outbound>,
     sink: &async_channel::Sender<Update>,
@@ -188,20 +196,43 @@ where
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     heartbeat.tick().await;
     let mut route = Route::new(local, sink);
+    let (mut writer, mut reader) = ws.split();
+    let mut replies = std::collections::VecDeque::new();
     loop {
         let can_send = route.can_send();
-        let outgoing = tokio::select! {
-            _=timer.tick()=>route.tick()?,
-            _=heartbeat.tick()=>Some(Message::text(r#"{"type":"ping"}"#)),
-            cmd=rx.recv(), if can_send=>route.outgoing(cmd.map_err(|_|LOST)?)?,
-            event=route.next_lan()=>route.on_lan(event)?,
-            packet=ws.next()=>route.incoming(packet.ok_or(LOST)?.map_err(|_|LOST)?)?,
+        let outgoing = if let Some(reply) = replies.pop_front() {
+            Some(reply)
+        } else {
+            tokio::select! {
+                _=timer.tick()=>route.tick()?,
+                _=heartbeat.tick()=>Some(Message::text(r#"{"type":"ping"}"#)),
+                cmd=rx.recv(), if can_send=>route.outgoing(cmd.map_err(|_|LOST)?)?,
+                event=route.next_lan()=>route.on_lan(event)?,
+                packet=reader.next()=>route.incoming(packet.ok_or(LOST)?.map_err(|_|LOST)?)?,
+            }
         };
         if let Some(message) = outgoing {
-            timeout(LIMIT, ws.send(message))
-                .await
-                .map_err(|_| LOST)?
-                .map_err(|_| LOST)?;
+            // Never restart a partially written WebSocket frame. Keep the read
+            // half running during large uploads: a slow relay must not block
+            // remote input, revocation, frame acknowledgements or hangup.
+            let binary = message.is_binary();
+            let send = timeout(LIMIT, writer.send(message));
+            tokio::pin!(send);
+            loop {
+                tokio::select! {
+                    biased;
+                    sent=&mut send=>{
+                        sent.map_err(|_|LOST)?.map_err(|_|LOST)?;
+                        break;
+                    }
+                    packet=reader.next(),if binary=>{
+                        if let Some(reply)=route.incoming(packet.ok_or(LOST)?.map_err(|_|LOST)?)?{
+                            if replies.len()>=16 {return Err(LOST.into());}
+                            replies.push_back(reply);
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -247,12 +278,50 @@ pub(super) mod tests {
             for _ in 0..3{
                 assert!(matches!(updates.recv().await,Ok(Update::Message(_))));
             }
-            assert!(matches!(updates.recv().await,Ok(Update::Image(actual,image,_)) if actual==sid && image.size(0).width.0==120));
+            assert!(matches!(updates.recv().await,Ok(Update::Image(actual,image,_,_)) if actual==sid && image.size(0).width.0==120));
             tx.send(Outbound::Signal(json!({"type":"input","sid":sid,"event":Input::Release}))).await.unwrap();
             let message=server.next().await.unwrap().unwrap().into_text().unwrap();
             let value:serde_json::Value=serde_json::from_str(&message).unwrap();
             assert_eq!(value["event"]["kind"],"release");
             assert_eq!(value["sid"],sid);
+            server.close(None).await.unwrap();
+            assert!(task.await.unwrap().is_err());
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn relay_upload_does_not_delay_input_or_session_revocation() {
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        timeout(Duration::from_secs(3),async{
+            let (a,b)=tokio::io::duplex(4096);
+            let client=WebSocketStream::from_raw_socket(a,Role::Client,None).await;
+            let mut server=WebSocketStream::from_raw_socket(b,Role::Server,None).await;
+            let (tx,rx)=async_channel::bounded(4);
+            let (sink,updates)=async_channel::bounded(8);
+            let id="1234567890";
+            let sid=uuid::Uuid::new_v4().to_string();
+            let task=tokio::spawn(async move {pump(client,id,rx,&sink).await});
+            for value in [
+               json!({"type":"ready","id":id}),
+               json!({"type":"offer","id":"1234567891","sid":sid,"same":false,"watch":false,"name":"peer"})
+            ] {
+               server.send(Message::text(value.to_string())).await.unwrap();
+               updates.recv().await.unwrap();
+            }
+            tx.send(Outbound::Signal(json!({"type":"accept","sid":sid}))).await.unwrap();
+            assert!(server.next().await.unwrap().unwrap().is_text());
+            server.send(Message::text(json!({"type":"started","v":2,"same":false,"sid":sid}).to_string())).await.unwrap();
+            assert!(matches!(updates.recv().await.unwrap(),Update::Message(Signal::Started{..})));
+            let mut frame=sid.as_bytes().to_vec();
+            frame.resize(512*1024,1);
+            tx.send(Outbound::Frame(frame)).await.unwrap();
+            // The pending write cannot complete until this test reads the frame.
+            while !tx.is_empty(){tokio::task::yield_now().await;}
+            server.send(Message::text(json!({"type":"input","sid":sid,"event":Input::Release}).to_string())).await.unwrap();
+            server.send(Message::text(json!({"type":"ended","sid":sid,"reason":"closed"}).to_string())).await.unwrap();
+            assert!(matches!(updates.recv().await.unwrap(),Update::Message(Signal::Input{..})));
+            assert!(matches!(updates.recv().await.unwrap(),Update::Message(Signal::Ended{..})));
+            assert_eq!(server.next().await.unwrap().unwrap().len(),512*1024);
             server.close(None).await.unwrap();
             assert!(task.await.unwrap().is_err());
         }).await.unwrap();

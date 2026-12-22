@@ -457,6 +457,9 @@ impl Desktop {
                     ),
             )
             .child(summary)
+            .when_some(stats.relay_reason, |p, note| {
+                p.child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(note))
+            })
             .when(!self.live.modern && !preset, |p| {
                 p.child(self.compatibility_card(cx))
             })

@@ -1,5 +1,7 @@
 //! Stateful rate control and stateless JPEG packets. The wire format
 //! (36-byte session id + JPEG) also works with the deployed relay.
+mod regions;
+mod updates;
 use super::*;
 use image::RgbImage;
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
@@ -90,13 +92,15 @@ pub(super) fn run(
     out: async_channel::Sender<Outbound>,
     input: async_channel::Receiver<Input>,
     retry: &AtomicBool,
+    flow: &Flow,
 ) -> Result<(), String> {
-    let mut budget = Budget::default();
+    let mut updates = updates::Sender::default();
     while let Ok((rgb, quality, source)) = frames.recv_blocking() {
         if input.is_closed() || out.is_closed() || frames.is_closed() {
             break;
         }
-        let packet = budget.encode(sid, &rgb, quality, source)?;
+        let packet = updates.next(sid, rgb, quality, source, flow, Instant::now())?;
+        let bytes = packet.len();
         if input.is_closed() || out.is_closed() || frames.is_closed() {
             break;
         }
@@ -107,7 +111,11 @@ pub(super) fn run(
             continue;
         }
         match out.try_send(Outbound::Frame(packet)) {
-            Ok(()) => {}
+            Ok(()) => flow
+                .rate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .sent(bytes, Instant::now()),
             Err(async_channel::TrySendError::Closed(_)) => break,
             Err(async_channel::TrySendError::Full(_)) => retry.store(true, Ordering::Release),
         }
@@ -117,6 +125,7 @@ pub(super) fn run(
 
 #[derive(Default)]
 struct Budget {
+    key: Option<u32>,
     previous: Option<((u32, u32), u8)>,
     penalty: u8,
     fallback: Option<(u16, Instant)>,
@@ -130,7 +139,16 @@ impl Budget {
         quality: u8,
         source: Option<(u32, u32)>,
     ) -> Result<Vec<u8>, String> {
-        let encode = |packet: &mut Vec<u8>, image: &RgbImage, q| encode(packet, image, q, source);
+        let key = self.key.take();
+        let encode = |packet: &mut Vec<u8>, image: &RgbImage, q| {
+            encode(
+                packet,
+                image,
+                q,
+                source,
+                key.filter(|_| image.dimensions() == rgb.dimensions()),
+            )
+        };
         let shape = Some((rgb.dimensions(), quality));
         if self.previous != shape {
             self.penalty = 0;
@@ -234,9 +252,13 @@ fn encode(
     rgb: &RgbImage,
     quality: u8,
     source: Option<(u32, u32)>,
+    key: Option<u32>,
 ) -> Result<(), String> {
     let mut encoder = Encoder::new(packet, quality);
-    if let Some(data) = source.and_then(crate::live::dimensions::marker) {
+    if let Some(data) = source.and_then(|size| match key {
+        Some(id) => crate::live::dimensions::key_marker(size, id),
+        None => crate::live::dimensions::marker(size),
+    }) {
         encoder
             .add_app_segment(15, data)
             .map_err(|_| "无法写入画面尺寸")?;
@@ -394,7 +416,8 @@ mod tests {
         tx.try_send((Arc::new(RgbImage::new(80, 60)), 74, None))
             .unwrap();
         std::thread::scope(|scope| {
-            let encoder = scope.spawn(|| run("unroutable", frames, out, rx, &retry));
+            let encoder =
+                scope.spawn(|| run("unroutable", frames, out, rx, &retry, &Flow::default()));
             let start = Instant::now();
             while !retry.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(3) {
                 std::thread::sleep(Duration::from_millis(1));
@@ -414,7 +437,15 @@ mod tests {
         tx.try_send((Arc::new(RgbImage::new(80, 60)), 74, None))
             .unwrap();
         input.close();
-        run("unroutable", frames, out, rx, &AtomicBool::new(false)).unwrap();
+        run(
+            "unroutable",
+            frames,
+            out,
+            rx,
+            &AtomicBool::new(false),
+            &Flow::default(),
+        )
+        .unwrap();
         assert!(packets.is_empty());
     }
 

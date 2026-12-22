@@ -427,7 +427,11 @@ impl Desktop {
                 }
             }
         } else {
-            stage = stage.child("正在等待对方的桌面画面…");
+            stage = stage.child(if self.live.stats.negotiating {
+                "正在尝试局域网直连…"
+            } else {
+                "正在等待对方的桌面画面…"
+            });
         }
 
         let canvas = div()

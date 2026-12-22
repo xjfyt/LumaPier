@@ -14,11 +14,29 @@ use super::windows::Host;
 
 #[cfg(any(windows, target_os = "macos", test))]
 mod encoder;
+#[cfg(any(windows, target_os = "macos", test))]
+mod rate;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering as Order};
+
+const PENDING: u8 = 0;
+const RELAY: u8 = 1;
+const DIRECT: u8 = 2;
+
+#[derive(Default)]
+struct Flow {
+    path: AtomicU8,
+    ack: AtomicU32,
+    #[cfg(any(windows, target_os = "macos", test))]
+    regions: bool,
+    #[cfg(any(windows, target_os = "macos", test))]
+    rate: std::sync::Mutex<rate::Rate>,
+}
 
 pub(super) struct Grant {
     input: async_channel::Sender<Input>,
     settings: async_channel::Sender<Profile>,
     worker: std::thread::Thread,
+    flow: Arc<Flow>,
 }
 
 impl Grant {
@@ -36,13 +54,33 @@ impl Grant {
         }
     }
 
+    pub(super) fn path(&self, direct: bool) {
+        self.flow
+            .path
+            .store(if direct { DIRECT } else { RELAY }, Order::Release);
+        self.worker.unpark();
+    }
+    pub(super) fn confirm(&self, id: u32) {
+        self.flow.ack.store(id, Order::Release);
+    }
+
     pub(super) fn start(
         sid: String,
         watch: bool,
         link: &Link,
-        profile: Profile,
         modern: bool,
+        same: bool,
+        regions: bool,
     ) -> Result<Self, String> {
+        #[cfg(not(any(windows, target_os = "macos", test)))]
+        let _ = regions;
+        let flow = Arc::new(Flow {
+            path: AtomicU8::new(if modern && same { PENDING } else { RELAY }),
+            #[cfg(any(windows, target_os = "macos", test))]
+            regions: modern && regions,
+            ..Default::default()
+        });
+        let state = flow.clone();
         let (input, rx) = async_channel::bounded(96);
         let (settings, updates) = async_channel::bounded(1);
         let output = link.tx.clone();
@@ -50,7 +88,7 @@ impl Grant {
         let handle = std::thread::Builder::new()
             .name("shared-desktop".into())
             .spawn(move || {
-                if let Err(error) = stream(&sid, watch, rx, output, updates, profile, modern) {
+                if let Err(error) = stream(&sid, watch, rx, output, updates, &state, modern) {
                     let _ = events.send_blocking(Update::HostFailure(sid, error));
                 }
             })
@@ -58,6 +96,7 @@ impl Grant {
         Ok(Self {
             input,
             settings,
+            flow,
             worker: handle.thread().clone(),
         })
     }
@@ -78,7 +117,7 @@ fn stream(
     _: async_channel::Receiver<Input>,
     _: async_channel::Sender<Outbound>,
     _: async_channel::Receiver<Profile>,
-    _: Profile,
+    _: &Flow,
     _: bool,
 ) -> Result<(), String> {
     Err("当前系统仅支持发起连接".into())
@@ -91,10 +130,10 @@ fn stream(
     rx: async_channel::Receiver<Input>,
     out: async_channel::Sender<Outbound>,
     updates: async_channel::Receiver<Profile>,
-    profile: Profile,
+    flow: &Flow,
     modern: bool,
 ) -> Result<(), String> {
-    let mut profile = encoder::bounded(profile, modern);
+    let mut profile = encoder::bounded(Profile::default(), modern);
     let initial = encoder::ceiling(profile.height, modern);
     if rx.is_closed() || out.is_closed() {
         return Ok(());
@@ -108,7 +147,7 @@ fn stream(
         let worker = std::thread::Builder::new()
             .name("desktop-encoder".into())
             .spawn_scoped(scope, move || {
-                encoder::run(sid, frames, output, input, retry)
+                encoder::run(sid, frames, output, input, retry, flow)
             })
             .map_err(|_| "无法启动桌面编码")?;
         let capture = (move || {
@@ -118,6 +157,7 @@ fn stream(
             let mut last_activity = next;
             let mut last_quality = None;
             let mut previous: Option<Arc<image::RgbImage>> = None;
+            let mut path = PENDING;
             let mut adaptive = encoder::Pressure::default();
             while !rx.is_closed() && !out.is_closed() && !tx.is_closed() {
                 while let Ok(event) = rx.try_recv() {
@@ -141,6 +181,19 @@ fn stream(
                     last_activity = next;
                 }
                 let now = Instant::now();
+                let selected = flow.path.load(Order::Acquire);
+                if selected == PENDING {
+                    // Keep the signalling socket free for candidate exchange.
+                    // The route wakes us on success, timeout, or peer fallback.
+                    std::thread::park_timeout(Duration::from_millis(50));
+                    continue;
+                }
+                if path != selected {
+                    path = selected;
+                    previous = None;
+                    next = now;
+                    adaptive = Default::default();
+                }
                 if now < next {
                     std::thread::park_timeout(next - now);
                     continue;
@@ -152,6 +205,15 @@ fn stream(
                 let effective = adaptive.tick(profile, blocked || tx.is_full(), now);
                 next = now + Duration::from_secs_f64(1.0 / f64::from(effective.fps));
                 if blocked {
+                    continue;
+                }
+                let (delay, quality) = flow.rate.lock().unwrap_or_else(|e| e.into_inner()).plan(
+                    profile,
+                    now,
+                    path == DIRECT,
+                );
+                if !delay.is_zero() {
+                    next = now + delay;
                     continue;
                 }
                 let size = encoder::ceiling(effective.height, modern);
@@ -175,7 +237,7 @@ fn stream(
                 let frame = Arc::new(rgb);
                 let source = if modern { host.source_size() } else { None };
                 if tx
-                    .force_send((frame.clone(), effective.quality, source))
+                    .force_send((frame.clone(), quality.min(effective.quality), source))
                     .is_err()
                 {
                     break;

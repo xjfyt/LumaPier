@@ -79,13 +79,14 @@ struct Decoder {
     decoded: Arc<AtomicU32>,
 }
 impl Decoder {
-    fn start(sid: String, sink: Events) -> Self {
+    fn start(sid: String, sink: Events, regions: bool) -> Self {
         let (frames, rx) = async_channel::bounded::<Vec<u8>>(1);
         let micros = Arc::new(AtomicU32::new(0));
         let decoded = Arc::new(AtomicU32::new(0));
         let cost = micros.clone();
         let count = decoded.clone();
         let task = tokio::spawn(async move {
+            let mut decoder = super::regions::Decoder::default();
             while let Ok(packet) = rx.recv().await {
                 // Back off before decoding when the UI is behind. Preserve a
                 // lone still frame and merge newer JPEGs in the one-slot queue.
@@ -98,23 +99,30 @@ impl Decoder {
                 }
                 let packet = rx.try_recv().unwrap_or(packet);
                 let start = Instant::now();
-                let source = crate::live::dimensions::read(&packet[36..]);
-                let result = tokio::task::spawn_blocking(move || decode(&packet[36..])).await;
+                let result = tokio::task::spawn_blocking(move || {
+                    let frame = decoder.decode(&packet[36..], regions);
+                    (decoder, frame)
+                })
+                .await;
                 if rx.is_closed() {
                     break;
                 }
-                let Ok(Ok(image)) = result else {
+                let Ok((next, Ok(frame))) = result else {
                     let _ = sink
                         .send(Update::HostFailure(sid.clone(), "无法解码远程画面".into()))
                         .await;
                     break;
+                };
+                decoder = next;
+                let Some((image, source, ack)) = frame else {
+                    continue;
                 };
                 cost.store(
                     start.elapsed().as_micros().min(u32::MAX as u128) as u32,
                     Ordering::Relaxed,
                 );
                 if sink
-                    .send(Update::Image(sid.clone(), image, source))
+                    .send(Update::Image(sid.clone(), image, source, ack))
                     .await
                     .is_err()
                 {
@@ -146,15 +154,25 @@ struct Active {
     start: Instant,
     sample: Instant,
     bytes: u64,
+    frames: u32,
+    regions: u32,
     stats: Stats,
     probe: Option<(u32, Instant)>,
 }
 
 impl Active {
-    fn new(sid: &str, viewer: bool, modern: bool, same: bool, sink: &Events) -> Self {
+    fn new(
+        sid: &str,
+        viewer: bool,
+        modern: bool,
+        same: bool,
+        regions: bool,
+        sink: &Events,
+    ) -> Self {
         let direct = (modern && same).then(|| Direct::start(viewer));
         let stats = Stats {
             negotiating: direct.is_some(),
+            relay_reason: (modern && !same).then_some("跨账号协助通过服务器中转"),
             ..Stats::default()
         };
         Self {
@@ -162,10 +180,12 @@ impl Active {
             modern,
             direct,
             stats,
-            decoder: viewer.then(|| Decoder::start(sid.into(), sink.clone())),
+            decoder: viewer.then(|| Decoder::start(sid.into(), sink.clone(), regions && modern)),
             start: Instant::now(),
             sample: Instant::now(),
             bytes: 0,
+            frames: 0,
+            regions: 0,
             probe: None,
         }
     }
@@ -175,6 +195,10 @@ impl Active {
             && data[..36] == *self.sid.as_bytes()
         {
             self.bytes += data.len() as u64;
+            self.frames += 1;
+            if data[36..].starts_with(b"LPR1") {
+                self.regions += 1;
+            }
             d.frames.force_send(data).map_err(|_| INVALID)?;
         }
         Ok(None)
@@ -196,6 +220,20 @@ impl Active {
                 },
             )?;
         }
+        if self.decoder.is_none() {
+            sink.try_send(Update::Path(self.sid.clone(), false))
+                .map_err(|_| LOST)?;
+        }
+        if self.stats.relay_reason.is_none() {
+            self.stats.relay_reason = Some(if conn.active {
+                "直连已中断，已切换至中转"
+            } else {
+                "对方未能建立直连，已切换至中转"
+            });
+        }
+        if self.decoder.is_some() {
+            let _ = sink.try_send(Update::Stats(self.sid.clone(), self.stats));
+        }
         if notify {
             return Ok(Some(Message::text(
                 json!({"type":"relay","sid":self.sid}).to_string(),
@@ -212,6 +250,12 @@ impl Active {
         self.stats.kbps = self.bytes as f32 * 0.008 / dt;
         self.stats.fps = d.decoded.swap(0, Ordering::Relaxed) as f32 / dt;
         self.stats.decode_ms = d.micros.load(Ordering::Relaxed) as f32 / 1000.;
+        if self.frames > 0 {
+            self.stats.region_pct =
+                Some((u64::from(self.regions) * 100 / u64::from(self.frames)) as u8);
+            self.frames = 0;
+            self.regions = 0;
+        }
         self.bytes = 0;
         self.sample = Instant::now();
         let _ = sink.try_send(Update::Stats(self.sid.clone(), self.stats));
@@ -282,12 +326,22 @@ impl<'a> Route<'a> {
                     json!({"type":"lan","sid":a.sid,"cert":cert,"addrs":addrs}).to_string(),
                 )));
             }
+            Some(Notice::Unavailable(reason)) => {
+                a.stats.relay_reason = Some(reason);
+                return a.fallback(self.sink, true);
+            }
             Some(Notice::Connected) => {
                 d.active = true;
                 a.probe = None;
                 a.stats.lan = true;
                 a.stats.negotiating = false;
+                if a.decoder.is_some() {
+                    let _ = self.sink.try_send(Update::Stats(a.sid.clone(), a.stats));
+                }
                 if a.decoder.is_none() {
+                    self.sink
+                        .try_send(Update::Path(a.sid.clone(), true))
+                        .map_err(|_| LOST)?;
                     // Clear possible modifiers left on the slower relay before cutover.
                     return forward(
                         self.sink,
@@ -401,7 +455,10 @@ impl<'a> Route<'a> {
                 let Some(a) = &mut self.active else {
                     return Ok(None);
                 };
-                if a.decoder.is_some() || !bytes.starts_with(a.sid.as_bytes()) {
+                if a.decoder.is_some()
+                    || a.stats.negotiating
+                    || !bytes.starts_with(a.sid.as_bytes())
+                {
                     return Ok(None);
                 }
                 if let Some(d) = &a.direct
@@ -461,7 +518,12 @@ impl<'a> Route<'a> {
                         self.offered = Some((sid.clone(), *same));
                         self.accepted = false;
                     }
-                    Signal::Started { sid, v, same } => {
+                    Signal::Started {
+                        sid,
+                        v,
+                        same,
+                        regions,
+                    } => {
                         let viewer = self.waiting.as_ref() == Some(sid);
                         let host =
                             self.accepted && self.offered.as_ref().is_some_and(|(id, _)| id == sid);
@@ -474,7 +536,8 @@ impl<'a> Route<'a> {
                         }
                         let same =
                             *same && (viewer || self.offered.as_ref().is_some_and(|(_, s)| *s));
-                        self.active = Some(Active::new(sid, viewer, *v == 2, same, self.sink));
+                        self.active =
+                            Some(Active::new(sid, viewer, *v == 2, same, *regions, self.sink));
                         self.accepted = false;
                         self.offered = None;
                         self.waiting = None;
@@ -586,7 +649,7 @@ mod tests {
         // Stand in for the QUIC writer without opening any network sockets.
         let (send, rx) = Direct::queue(viewer);
         let (notices, events) = mpsc::channel(1);
-        let mut active = Active::new(sid, viewer, true, false, route.sink);
+        let mut active = Active::new(sid, viewer, true, false, false, route.sink);
         active.direct = Some(Direct {
             task: tokio::spawn(async move { notices.closed().await }),
             peer: None,
@@ -600,6 +663,35 @@ mod tests {
         route.active = Some(active);
         route.ready = true;
         rx
+    }
+
+    #[tokio::test]
+    async fn no_initial_media_relay_and_explicit_fallback_when_the_peer_is_unreachable() {
+        let (events, updates) = async_channel::bounded(8);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let packets = connected(&mut route, &sid, false);
+        let a = route.active.as_mut().unwrap();
+        a.direct.as_mut().unwrap().active = false;
+        a.stats.negotiating = true;
+        a.stats.lan = false;
+        let frame = || Outbound::Frame(format!("{sid}still").into_bytes());
+        assert!(route.outgoing(frame()).unwrap().is_none());
+        assert!(packets.is_empty());
+        let reply = route
+            .on_lan(Some(Notice::Unavailable("无同网段地址")))
+            .unwrap()
+            .unwrap();
+        assert!(reply.is_text());
+        assert!(matches!(updates.try_recv(),Ok(Update::Path(id,false)) if id==sid));
+        assert!(matches!(
+            route.outgoing(frame()).unwrap(),
+            Some(Message::Binary(_))
+        ));
+        assert_eq!(
+            route.active.as_ref().unwrap().stats.relay_reason,
+            Some("无同网段地址")
+        );
     }
 
     #[tokio::test]
@@ -703,7 +795,7 @@ mod tests {
     async fn busy_ui_preserves_control_messages_and_the_last_still_frame() {
         let (events, updates) = async_channel::bounded(3);
         let sid = uuid::Uuid::new_v4().to_string();
-        let decoder = Decoder::start(sid.clone(), events.clone());
+        let decoder = Decoder::start(sid.clone(), events.clone(), false);
         let frame = |width| {
             let mut packet = sid.as_bytes().to_vec();
             image::codecs::jpeg::JpegEncoder::new(&mut packet)
@@ -731,7 +823,7 @@ mod tests {
                 }
                 let expected = if newer { 64 } else { 32 };
                 assert!(
-                    matches!(updates.recv().await, Ok(Update::Image(id, image,_))
+                    matches!(updates.recv().await, Ok(Update::Image(id,image,_,_))
                     if id == sid && image.size(0).width.0 == expected)
                 );
             }
@@ -758,6 +850,12 @@ mod tests {
             .unwrap();
         receive(&mut route, started);
         assert!(route.active.as_ref().unwrap().stats.negotiating);
+        assert!(
+            route
+                .outgoing(Outbound::Frame(format!("{sid}pending").into_bytes()))
+                .unwrap()
+                .is_none()
+        );
         route.on_lan(Some(Notice::Connected)).unwrap();
         while updates.try_recv().is_ok() {}
         let input = json!({"type":"input","sid":sid,"event":Input::Move{x:32,y:50}});
@@ -785,6 +883,7 @@ mod tests {
                 ..
             }))
         ));
+        assert!(matches!(updates.try_recv(), Ok(Update::Path(_, false))));
         route
             .on_lan(Some(Notice::Data(input.to_string().into_bytes())))
             .unwrap();
