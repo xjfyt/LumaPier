@@ -461,3 +461,106 @@ fn directory_rejects_partial_results_and_errors_never_echo_the_response() {
     session.logout().expect("already expired");
     worker.join().expect("requests");
 }
+
+#[test]
+fn fresh_logins_exchange_only_after_authentication_and_register_with_new_token() {
+    for source in ["password", "sso", "totp"] {
+        let mut responses = Vec::new();
+        match source {
+            "sso" => responses.push((
+                200,
+                json!({"url":"https://auth.example.org/authorize","code":"fixture.code"}),
+            )),
+            "totp" => responses.push((200, mfa("tfa_check"))),
+            _ => {}
+        }
+        responses.extend([
+            (200, signed_in()),
+            (200, json!({"code":0,"access_token":"rotated-desktop"})),
+            (200, json!({"code":0,"id":"1000000001"})),
+        ]);
+        let (api, worker) = mock(responses);
+        let login = match source {
+            "sso" => begin_sso_with_api(api, "SSO")
+                .unwrap()
+                .poll()
+                .unwrap()
+                .unwrap(),
+            "totp" => {
+                let LoginStep::Verify(c) = login_with_api(api, "Alex", "password").unwrap() else {
+                    panic!()
+                };
+                c.verify("012345").unwrap()
+            }
+            _ => login_with_api(api, "Alex", "password").unwrap(),
+        };
+        let LoginStep::SignedIn(session) = login else {
+            panic!()
+        };
+        let installation = session.api.installation.get().unwrap().clone();
+        let session = session.persistent().unwrap();
+        assert_eq!(session.guid, "123");
+        assert_eq!(session.api.installation.get(), Some(&installation));
+        assert_eq!(session.register().unwrap(), "1000000001");
+        let requests = worker.join().unwrap();
+        let remember = &requests[requests.len() - 2];
+        assert!(remember.start.starts_with("POST /api/desktop/remember "));
+        assert_eq!(remember.body, json!({}));
+        assert!(
+            remember
+                .headers
+                .contains("authorization: bearer fixture\r\n")
+        );
+        let register = requests.last().unwrap();
+        assert!(
+            register
+                .headers
+                .contains("authorization: bearer rotated-desktop\r\n")
+        );
+    }
+}
+
+#[test]
+fn only_explicit_legacy_or_ineligible_statuses_allow_the_initial_login() {
+    for status in [403, 404, 405] {
+        let (api, worker) = mock(vec![(
+            status,
+            json!({"code":0,"access_token":"unexpected"}),
+        )]);
+        let LoginStep::SignedIn(session) = login_step(&api, &signed_in()).unwrap() else {
+            panic!()
+        };
+        let initial = session.token.clone();
+        let retained = session.persistent().unwrap();
+        assert!(Arc::ptr_eq(&initial, &retained.token));
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn ambiguous_or_rejected_exchanges_never_return_a_stale_session() {
+    for (status, payload) in [
+        (401, json!({})),
+        (503, json!({"error":"sensitive"})),
+        (200, json!({"code":0})),
+        (200, json!({"code":1,"access_token":"sensitive"})),
+        (200, json!({"access_token":"sensitive"})),
+        (200, json!({"code":0,"access_token":"fixture"})),
+        (200, json!({"code":0,"access_token":"invalid token"})),
+    ] {
+        let (api, worker) = mock(vec![(status, payload)]);
+        let LoginStep::SignedIn(session) = login_step(&api, &signed_in()).unwrap() else {
+            panic!()
+        };
+        let error = session.persistent().err().expect("must reject");
+        assert!(!error.contains("sensitive"));
+        assert_eq!(error == EXPIRED, status == 401);
+        worker.join().unwrap();
+    }
+    let (api, worker) = mock(vec![]);
+    worker.join().unwrap(); // the listener is now closed
+    let LoginStep::SignedIn(session) = login_step(&api, &signed_in()).unwrap() else {
+        panic!()
+    };
+    assert!(session.persistent().is_err());
+}

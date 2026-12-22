@@ -12,6 +12,7 @@ fn main() -> Result<(), embed_resource::CompilationResult> {
             .compile("lumapier_capture");
         for framework in [
             "Accelerate",
+            "AppKit",
             "CoreGraphics",
             "CoreMedia",
             "CoreVideo",

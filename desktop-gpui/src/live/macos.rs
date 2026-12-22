@@ -8,11 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RECORD: &str = "请在 Mac 的「隐私与安全性」允许 LumaPier 录制屏幕，重启应用后重试";
-const CONTROL: &str =
-    "请在 Mac 的「隐私与安全性 → 辅助功能」允许 LumaPier 后重试，也可以选择观看模式";
-const STOPPED: &str = "Mac 已停止共享或主显示器发生变化，请检查屏幕录制权限后重新连接";
-const INPUT_FAILED: &str = "Mac 无法接收操作，请检查辅助功能权限";
+const RECORD: &str = "请到「设置 → 安全 → Mac 权限」允许屏幕共享，按系统提示重新打开应用后再连接";
+const CONTROL: &str = "请到「设置 → 安全 → Mac 权限」允许键鼠控制，或让对方选择观看模式";
+const STOPPED: &str = "Mac 已停止共享或主屏幕发生变化，请到「设置 → 安全 → Mac 权限」检查后重连";
+const INPUT_FAILED: &str = "Mac 无法接收操作，请到「设置 → 安全 → Mac 权限」检查键鼠控制权限";
 
 #[repr(C)]
 #[derive(Clone, Copy)]

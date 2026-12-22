@@ -95,7 +95,17 @@ impl Desktop {
         cx.notify();
     }
     fn login(&self, cx: &Context<Self>) -> Div {
-        let mut card = panel().w_full().max_w(px(372.)).p(px(32.)).gap_4();
+        if matches!(
+            self.requests.label,
+            Some("正在验证本机登录" | "正在保存本机登录")
+        ) {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(hint("正在连接你的设备…"));
+        }
+        let mut card = panel().w_full().max_w(px(372.)).p(px(24.)).gap_3();
         if let Some(challenge) = &self.challenge {
             card = card
                 .child(title("验证身份"))
@@ -130,6 +140,29 @@ impl Desktop {
                         .mask_toggle()
                         .disabled(self.busy()),
                 )
+                .when(account::CAN_REMEMBER, |card| {
+                    card.child(
+                        h_flex()
+                            .justify_between()
+                            .child(hint("在此电脑保持登录"))
+                            .child(
+                                component::switch::Switch::new("remember-at-login")
+                                    .accessibility_label("在此电脑保持登录")
+                                    .checked(self.settings.remember_login)
+                                    .disabled(self.busy())
+                                    .color(rgb(BLUE))
+                                    .on_click(cx.listener(|v, checked: &bool, _, cx| {
+                                        if v.busy() || v.session.is_some() {
+                                            return;
+                                        }
+                                        v.change_preference(cx, |s| s.remember_login = *checked);
+                                        if !*checked {
+                                            v.clear_saved_site(cx);
+                                        }
+                                    })),
+                            ),
+                    )
+                })
                 .child(
                     Button::new("submit")
                         .primary()

@@ -1,6 +1,7 @@
 // ScreenCaptureKit stays on its own serial queue. Only a full RGB frame is
 // retained, never a borrowed IOSurface, and no audio output is attached.
 #import <Accelerate/Accelerate.h>
+#import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -76,18 +77,66 @@ API_AVAILABLE(macos(12.3))
 }
 @end
 
-// Called on the host worker after consent. OS permission prompts never auto-
-// resume the request. The user can retry after making a choice on the Mac.
+// Matches Status in permissions.rs. No Objective-C objects cross the FFI.
+typedef struct {
+    uint32_t major;
+    bool supported, screen, control, installed;
+} LPMacPermissions;
+
+LPMacPermissions lp_mac_access_status(void) {
+    @autoreleasepool {
+        LPMacPermissions status = {0};
+        status.major = (uint32_t)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
+        NSString *path = NSBundle.mainBundle.bundlePath;
+        NSString *userApps = [NSHomeDirectory() stringByAppendingString:@"/Applications/"];
+        status.installed = [path.pathExtension.lowercaseString isEqualToString:@"app"] &&
+            ([path hasPrefix:@"/Applications/"] || [path hasPrefix:userApps]);
+        if (@available(macOS 12.3, *)) {
+            status.supported = true;
+            status.screen = CGPreflightScreenCaptureAccess();
+            status.control = CGPreflightPostEventAccess();
+        }
+        return status;
+    }
+}
+
+// Both actions are local UI choices. Repeated requests may no longer trigger
+// an OS prompt, so also offer the corresponding System Settings panel.
+bool lp_mac_request_access(bool screen) {
+    @autoreleasepool {
+        if (![NSThread isMainThread]) return false;
+        if (@available(macOS 12.3, *)) {
+            if (screen) {
+                if (!CGPreflightScreenCaptureAccess()) CGRequestScreenCaptureAccess();
+            } else if (!CGPreflightPostEventAccess()) {
+                CGRequestPostEventAccess();
+            }
+            NSString *pane = screen ?
+                @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture" :
+                @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+            return [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:pane]];
+        }
+        return false;
+    }
+}
+
+bool lp_mac_reveal_app(void) {
+    @autoreleasepool {
+        if (![NSThread isMainThread]) return false;
+        NSURL *bundle = NSBundle.mainBundle.bundleURL;
+        if (!bundle.isFileURL || ![bundle.pathExtension.lowercaseString isEqualToString:@"app"] ||
+            ![NSFileManager.defaultManager fileExistsAtPath:bundle.path]) return false;
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[bundle]];
+        return true;
+    }
+}
+
+// Called on the host worker after consent. Even a same-account connection
+// cannot request OS permissions. The user can retry after granting locally.
 int lp_mac_permissions(bool watch) {
     if (@available(macOS 12.3, *)) {
-        if (!CGPreflightScreenCaptureAccess()) {
-            dispatch_async(dispatch_get_main_queue(), ^{ CGRequestScreenCaptureAccess(); });
-            return 1;
-        }
-        if (!watch && !CGPreflightPostEventAccess()) {
-            dispatch_async(dispatch_get_main_queue(), ^{ CGRequestPostEventAccess(); });
-            return 2;
-        }
+        if (!CGPreflightScreenCaptureAccess()) return 1;
+        if (!watch && !CGPreflightPostEventAccess()) return 2;
         return 0;
     }
     return 3;

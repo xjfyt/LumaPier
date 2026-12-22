@@ -9,7 +9,9 @@ mod displays;
 mod launch;
 mod live;
 mod local_peer;
+mod mac_guide;
 mod media;
+mod permissions;
 mod rail;
 mod recent;
 #[cfg(windows)]
@@ -238,6 +240,7 @@ struct Desktop {
     logo: Arc<Image>,
     landscape: Arc<Image>,
     waiting_browser: bool,
+    mac_access: Option<permissions::Status>,
     restore_retry: bool,
     vault_epoch: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -250,10 +253,13 @@ impl Desktop {
         let settings = Self::load_settings(window, cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        cx.observe_window_activation(window, |this, window, _| {
+        cx.observe_window_activation(window, |this, window, cx| {
             this.active = window.is_window_active();
             if !this.active {
                 this.release_live_input();
+            } else if !cfg!(test) && this.mac_access.is_some() {
+                this.mac_access = permissions::status();
+                cx.notify();
             }
         })
         .detach();
@@ -382,6 +388,11 @@ impl Desktop {
                 include_bytes!("../assets/lumapier-landscape.webp").to_vec(),
             )),
             waiting_browser: false,
+            mac_access: if cfg!(test) {
+                None
+            } else {
+                permissions::status()
+            },
             restore_retry: false,
             vault_epoch: Default::default(),
         };
@@ -402,9 +413,7 @@ impl Desktop {
             cx,
             move || Ok(account::restore(&site)),
             |v, result, cx| match result {
-                Ok(Some(session)) if v.settings.remember_login => {
-                    v.accept(LoginStep::SignedIn(session), cx)
-                }
+                Ok(Some(session)) if v.settings.remember_login => v.signed_in(session, cx),
                 Ok(_) => {}
                 Err(error) => {
                     v.restore_retry = error != account::EXPIRED;
@@ -634,22 +643,35 @@ impl Desktop {
         self.challenge = None;
         match step {
             LoginStep::Verify(c) => self.challenge = Some(c),
-            LoginStep::SignedIn(session) => {
-                cx.emit(ResetInputs);
-                self.providers.clear();
-                self.session = Some(session.clone());
-                self.restore_retry = false;
-                self.live.allow =
-                    self.settings.allow_account && cfg!(any(windows, target_os = "macos"));
-                self.set_remember_login(self.settings.remember_login, cx);
-                #[cfg(windows)]
-                if let Some(tray) = &self.tray {
-                    tray.set_signed_in(true);
-                }
-                self.page = self.settings.home();
-                self.start_live(session, cx);
+            LoginStep::SignedIn(session)
+                if self.settings.remember_login && account::CAN_REMEMBER =>
+            {
+                // Exchange only newly authenticated sessions. A restored
+                // desktop grant must never mint another grant on startup.
+                self.action(
+                    "正在保存本机登录",
+                    cx,
+                    move || session.persistent(),
+                    Self::signed_in,
+                );
             }
+            LoginStep::SignedIn(session) => self.signed_in(session, cx),
         }
+    }
+
+    fn signed_in(&mut self, session: Session, cx: &mut Context<Self>) {
+        cx.emit(ResetInputs);
+        self.providers.clear();
+        self.session = Some(session.clone());
+        self.restore_retry = false;
+        self.live.allow = self.settings.allow_account && cfg!(any(windows, target_os = "macos"));
+        self.set_remember_login(self.settings.remember_login, cx);
+        #[cfg(windows)]
+        if let Some(tray) = &self.tray {
+            tray.set_signed_in(true);
+        }
+        self.page = self.settings.home();
+        self.start_live(session, cx);
     }
 
     fn clear_session(&mut self, cx: &mut Context<Self>) {

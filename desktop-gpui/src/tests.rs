@@ -1,4 +1,4 @@
-use super::{Desktop, Directory, Page, Requests, account};
+use super::{Desktop, Directory, Page, Requests, account, permissions};
 use account::fixture;
 use gpui_kit::{
     AnyWindowHandle, AppContext, HeadlessAppContext, PlatformHeadlessRenderer, px, size,
@@ -92,6 +92,8 @@ fn render_gallery(width: u32, height: u32) {
         ("sessions", Page::Sessions),
         ("settings", Page::Settings),
         ("security", Page::Settings),
+        ("mac-access", Page::Settings),
+        ("mac-local", Page::Local),
         ("keyboard", Page::Settings),
         ("network", Page::Settings),
         ("displays", Page::Displays),
@@ -150,9 +152,15 @@ fn render_gallery(width: u32, height: u32) {
                 } else {
                     v.go(page, cx);
                 }
+                v.mac_access = name.starts_with("mac-").then_some(permissions::Status {
+                    major: 27,
+                    supported: true,
+                    installed: true,
+                    ..Default::default()
+                });
                 if page == Page::Settings {
                     v.settings.show_tab_for_test(match name {
-                        "security" => 1,
+                        "security" | "mac-access" => 1,
                         "keyboard" => 2,
                         "network" => 3,
                         _ => 0,

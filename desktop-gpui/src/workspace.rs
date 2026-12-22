@@ -195,6 +195,7 @@ impl Desktop {
         ]);
         v_flex()
             .child(title_row.mb(px(20.)))
+            .children(self.permission_shortcut(cx))
             .child(self.device_hero(false, copy_id, toolbar))
             .when(!self.live.status.is_empty() && !self.live.ready, |page| {
                 page.child(

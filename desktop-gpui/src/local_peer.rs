@@ -44,6 +44,9 @@ impl Desktop {
                 "连接异常"
             };
         }
+        if let Some(why) = self.mac_access.and_then(permissions::Status::missing) {
+            return why;
+        }
         if !HOST_SUPPORTED {
             "仅可主控"
         } else if self.live.allow {

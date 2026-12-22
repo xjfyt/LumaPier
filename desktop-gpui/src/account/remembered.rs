@@ -1,7 +1,10 @@
 //! A login may outlive the process, never the authenticated server session.
 //! The only file outside the OS vault is a random, non-secret opt-in marker.
 //! Removing it disables restoration even if the keychain is currently locked.
-use super::{Api, BAD_RESPONSE, EXPIRED, Session, identity, normalize_site, request, required};
+use super::{
+    Api, BAD_RESPONSE, EXPIRED, Session, StatusCode, identity, normalize_site, read_response,
+    request, required, send,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -220,6 +223,39 @@ pub fn forget_site(site: &str) -> Result<(), String> {
 }
 
 impl Session {
+    /// Exchange a completed native login before registration or local storage.
+    /// The server may already have revoked the original token if the response
+    /// is lost. Only explicit unsupported/ineligible responses permit fallback.
+    pub fn persistent(mut self) -> Result<Self, String> {
+        if self.persistence.generation.get().is_some()
+            || self.persistence.forgotten.load(Ordering::Acquire)
+            || self.local_id.get().is_some()
+        {
+            return Err("请重新登录后开启长期登录".into());
+        }
+        let response = send(
+            self.api
+                .post("desktop/remember", &serde_json::json!({}))
+                .bearer_auth(self.token.as_ref()),
+        )?;
+        if matches!(
+            response.status(),
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::FORBIDDEN
+        ) {
+            return Ok(self);
+        }
+        let result = read_response(response, "无法开启长期登录，请重新登录")?;
+        let token = required(&result, "access_token")?;
+        if result["code"].as_i64() != Some(0)
+            || token == self.token.as_ref()
+            || !token.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(BAD_RESPONSE.into());
+        }
+        self.token = token.into();
+        Ok(self)
+    }
+
     pub fn remember(&self) -> Result<(), String> {
         if !CAN_REMEMBER {
             return Ok(());
@@ -402,6 +438,24 @@ mod tests {
         assert!(vault::get(&slot.key).unwrap().is_none());
         assert!(account::restore("").unwrap().is_none());
         assert!(account::forget_site("").is_ok());
+    }
+
+    #[test]
+    fn exchange_does_not_write_to_the_vault_or_renew_an_existing_grant() {
+        let (api, worker) = mock(vec![
+            (200, json!({"code":0,"access_token":"new-desktop"})),
+            (200, json!({"guid":"123","name":"Owner"})),
+        ]);
+        let (slot, session) = fixture(&api);
+        let session = session.persistent().unwrap();
+        assert!(session.persistence.generation.get().is_none());
+        assert!(vault::get(&slot.key).unwrap().is_none());
+        slot.save(&session).unwrap();
+        let restored = slot.restore(api).unwrap().unwrap();
+        assert!(restored.token.as_ref() == "new-desktop");
+        assert!(restored.persistent().is_err());
+        assert_eq!(worker.join().unwrap().len(), 2);
+        slot.clear().unwrap();
     }
 
     #[test]

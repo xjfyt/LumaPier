@@ -504,7 +504,7 @@ impl Desktop {
         let name = "保持登录";
         let enabled = self.settings.remember_login && account::CAN_REMEMBER;
         let note = if account::CAN_REMEMBER {
-            "系统凭据库仅保存登录状态。安全锁定或退出后需重新登录。"
+            "关闭程序后保留登录。安全锁定或退出账号后需重新登录。"
         } else {
             "当前系统暂不支持安全保存登录状态，仅本次运行有效。"
         };
@@ -532,6 +532,9 @@ impl Desktop {
         let mut page = v_flex()
             .gap(px(6.))
             .flex_none()
+            .when_some(self.mac_access, |page, p| {
+                page.child(self.permission_panel(p, cx))
+            })
             .child(self.local_peer_setting(cx))
             .child(self.remember_login_setting(cx));
         if let Some(session) = &self.session {

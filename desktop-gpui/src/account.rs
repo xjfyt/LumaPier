@@ -2,7 +2,7 @@
 //! No console cookies, saved passwords or configuration from another host are used.
 use reqwest::{
     StatusCode,
-    blocking::{Client, RequestBuilder},
+    blocking::{Client, RequestBuilder, Response},
 };
 use serde_json::{Value, json};
 use std::{
@@ -95,16 +95,20 @@ impl Api {
 // Never return the raw HTTP error, URL or response body to a UI or log.
 // The native auth-query URL contains the private, one-time polling code.
 fn request(req: RequestBuilder, rejected: &str) -> Result<Value, String> {
-    let response = req
-        .header("Cache-Control", "no-store")
-        .send()
-        .map_err(|e| {
-            if e.is_timeout() {
-                "请求超时，请检查网络"
-            } else {
-                "无法连接站点，请检查地址、网络和证书"
-            }
-        })?;
+    read_response(send(req)?, rejected)
+}
+
+fn send(req: RequestBuilder) -> Result<Response, String> {
+    req.header("Cache-Control", "no-store").send().map_err(|e| {
+        if e.is_timeout() {
+            "请求超时，请检查网络".into()
+        } else {
+            "无法连接站点，请检查地址、网络和证书".into()
+        }
+    })
+}
+
+fn read_response(response: Response, rejected: &str) -> Result<Value, String> {
     match response.status() {
         StatusCode::UNAUTHORIZED => return Err(EXPIRED.into()),
         StatusCode::FORBIDDEN => return Err("当前账户没有执行此操作的权限".into()),
