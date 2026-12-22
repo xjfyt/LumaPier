@@ -82,9 +82,20 @@ impl Profile {
     }
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaPath {
+    #[default]
+    Relay,
+    Lan,
+    // An authenticated stream over the tailnet. Tailscale may itself
+    // relay packets; the application cannot infer that from a QUIC RTT.
+    Tailnet,
+}
+
 #[derive(Default, Clone, Copy)]
 struct Stats {
-    lan: bool,
+    path: MediaPath,
+    received_fps: f32,
     negotiating: bool,
     relay_reason: Option<&'static str>,
     region_pct: Option<u8>,
@@ -372,6 +383,7 @@ impl Desktop {
                 same,
                 regions,
                 atlas,
+                ..
             }) if sid == self.live.sid => {
                 self.live.modern = v == 2;
                 self.live.regions = self.live.modern && regions;
@@ -447,9 +459,20 @@ impl Desktop {
                     self.notice = "输入通道异常，共享已停止".into();
                 }
             }
-            Update::Path(sid, direct) if sid == self.live.sid => {
+            Update::Path(sid, path) if sid == self.live.sid => {
                 if let Some(host) = &self.live.sharing {
-                    host.path(direct);
+                    host.path(path);
+                }
+            }
+            Update::Message(Signal::Feedback {
+                sid,
+                kbps,
+                received,
+                decoded,
+                decode_ms,
+            }) if self.live.modern && self.live.sid == sid => {
+                if let Some(host) = &self.live.sharing {
+                    host.feedback(kbps, received, decoded, decode_ms);
                 }
             }
             Update::Message(Signal::FrameAck { sid, base })
@@ -689,9 +712,9 @@ mod tests {
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["watch"]==true));
             let sid=uuid::Uuid::new_v4().to_string();
             v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
-            v.receive_live(Update::Message(Signal::Started{atlas:false,regions:false,v:1,same:false,sid:"stale".into()}),cx);
+            v.receive_live(Update::Message(Signal::Started{tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid:"stale".into()}),cx);
             assert!(!v.live.viewing());
-            v.receive_live(Update::Message(Signal::Started{atlas:false,regions:false,v:1,same:false,sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid:sid.clone()}),cx);
             assert!(v.live.viewing());
             v.live.send_input(Input::Move{x:10,y:20});
             assert!(actions.is_empty());
@@ -701,7 +724,7 @@ mod tests {
             if cfg!(any(windows,target_os="macos")){
                 v.receive_live(Update::Message(Signal::Offer{sid:sid.clone(),id:other.into(),name:"Visitor".into(),same:false,watch:false}),cx);
                 assert!(actions.is_empty());
-                v.receive_live(Update::Message(Signal::Started{atlas:false,regions:false,v:1,same:false,sid}),cx);
+                v.receive_live(Update::Message(Signal::Started{tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid}),cx);
                 assert!(v.live.sharing.is_none());
                 v.stop_live(cx);
             }
@@ -764,7 +787,7 @@ mod tests {
             v.open_remote_app(app.clone(),cx);
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["id"]==mac));
             v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
-            v.receive_live(Update::Message(Signal::Started{atlas:false,regions:false,v:2,same:true,sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{tailnet:false,feedback:false,atlas:false,regions:false,v:2,same:true,sid:sid.clone()}),cx);
             assert!(actions.is_empty());
             for _ in 0..2 {
                 let frame=Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(8,8))]));

@@ -3,6 +3,8 @@
 use crate::live::Profile;
 use std::time::{Duration, Instant};
 
+mod feedback;
+
 const IDLE: Duration = Duration::from_millis(750);
 // Automatic relay pacing is a soft target. Reserve a minimum cadence when
 // large, independent JPEGs are unavoidable. A user target overrides this.
@@ -22,6 +24,7 @@ fn bytes_per_second(p: Profile) -> f64 {
 #[derive(Default)]
 pub(super) struct Rate {
     profile: Option<Profile>,
+    delivery: feedback::Delivery,
     // paid_at tracks all video bytes. next may be earlier so a single large
     // refresh does not make the next cursor or keystroke wait for a full JPEG.
     paid_at: Option<Instant>,
@@ -34,6 +37,24 @@ pub(super) struct Rate {
 }
 
 impl Rate {
+    // Reports are scoped to a negotiated session. A viewer may influence
+    // automatic pacing only, never a manual target or an unpaced LAN.
+    pub(super) fn feedback(
+        &mut self,
+        kbps: u32,
+        received: u16,
+        decoded: u16,
+        decode_ms: u16,
+        now: Instant,
+    ) {
+        if let Some(p) = self.profile
+            && p.mbps == 0
+        {
+            self.delivery
+                .observe(p, kbps, received, decoded, decode_ms, now);
+        }
+    }
+
     /// Delay before capture, quality ceiling and one-shot idle repair.
     pub(super) fn plan(&mut self, p: Profile, now: Instant, direct: bool) -> (Duration, u8, bool) {
         if direct && p.mbps == 0 {
@@ -52,6 +73,7 @@ impl Rate {
                 profile: Some(p),
                 ..Self::default()
             };
+            self.delivery.start(now);
         }
         let delay = self
             .next
@@ -65,7 +87,8 @@ impl Rate {
 
     pub(super) fn sent(&mut self, bytes: usize, now: Instant) {
         let Some(p) = self.profile else { return };
-        let cost = Duration::from_secs_f64(bytes as f64 / bytes_per_second(p));
+        let budget = self.delivery.budget(p, now);
+        let cost = Duration::from_secs_f64(bytes as f64 / budget);
         let debt = self
             .paid_at
             .map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
@@ -82,6 +105,14 @@ impl Rate {
             cost + debt.min(cost / 4)
         };
         self.last_small = cost <= interval;
+        if p.mbps == 0 {
+            // A softened stream can hit the frame cap just short of the
+            // 10% headroom required for a quality recovery. In that band
+            // allow a probe even though individual frames are now on time.
+            let detail_limited = self.penalty > 0 && cost >= interval.mul_f64(0.9);
+            self.delivery
+                .sent(bytes, !self.last_small || detail_limited);
+        }
         let mut total = debt + cost;
         if p.mbps == 0 {
             total = total.min(AUTO_WAIT * 2);

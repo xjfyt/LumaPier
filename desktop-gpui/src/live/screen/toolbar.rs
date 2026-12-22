@@ -13,7 +13,9 @@ const CENTER:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 2
 pub(super) const END:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M14 7V4H4v16h10v-3M9 12h12m-4-4 4 4-4 4" stroke="black" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" fill="none"/></svg>"#;
 
 pub(super) fn route(stats: &Stats) -> &'static str {
-    if stats.lan {
+    if stats.path == crate::live::MediaPath::Tailnet {
+        "Tailscale"
+    } else if stats.path == crate::live::MediaPath::Lan {
         "局域网直连"
     } else if stats.negotiating {
         "尝试直连"
@@ -232,7 +234,7 @@ impl Desktop {
             .children(
                 [
                     ("时长", elapsed(stats.elapsed)),
-                    ("帧率", format!("{:.0} fps", stats.fps)),
+                    ("解码帧率", format!("{:.0} fps", stats.fps)),
                     ("码率", bitrate(stats.kbps)),
                     (
                         "往返",

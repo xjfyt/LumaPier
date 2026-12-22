@@ -55,7 +55,10 @@ pub(super) async fn dial(
                 continue;
             };
             let delay = Duration::from_millis(40 * attempts.len() as u64);
-            let config = config.clone();
+            let mut config = config.clone();
+            if candidates::is_tailnet(*addr.ip()) {
+                config.transport_config(settings(true, true));
+            }
             attempts.push(async move {
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;

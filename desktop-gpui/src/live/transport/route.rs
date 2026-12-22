@@ -30,13 +30,13 @@ impl Direct {
         async_channel::bounded(if viewer { 64 } else { 1 })
     }
 
-    fn start(viewer: bool) -> Self {
+    fn start(viewer: bool, tailnet: bool) -> Self {
         let (notices, events) = mpsc::channel(16);
         let (peer, params) = oneshot::channel();
         let (send, outbound) = Self::queue(viewer);
         let task = tokio::spawn(async move {
             // The notice channel closes on failure. WSS stays connected.
-            let _ = lan::run(viewer, notices, params, outbound).await;
+            let _ = lan::run(viewer, tailnet, notices, params, outbound).await;
         });
         Self {
             task,
@@ -146,7 +146,16 @@ impl Drop for Decoder {
     }
 }
 
+#[derive(Default)]
+struct Extensions {
+    regions: bool,
+    atlas: bool,
+    tailnet: bool,
+    feedback: bool,
+}
+
 struct Active {
+    feedback: bool,
     sid: String,
     modern: bool,
     decoder: Option<Decoder>,
@@ -166,11 +175,10 @@ impl Active {
         viewer: bool,
         modern: bool,
         same: bool,
-        regions: bool,
-        atlas: bool,
+        ext: Extensions,
         sink: &Events,
     ) -> Self {
-        let direct = (modern && same).then(|| Direct::start(viewer));
+        let direct = (modern && same).then(|| Direct::start(viewer, ext.tailnet));
         let stats = Stats {
             negotiating: direct.is_some(),
             relay_reason: (modern && !same).then_some("跨账号协助通过服务器中转"),
@@ -178,6 +186,7 @@ impl Active {
         };
         Self {
             sid: sid.into(),
+            feedback: modern && ext.feedback,
             modern,
             direct,
             stats,
@@ -185,8 +194,8 @@ impl Active {
                 Decoder::start(
                     sid.into(),
                     sink.clone(),
-                    regions && modern,
-                    atlas && regions && modern,
+                    ext.regions && modern,
+                    ext.atlas && ext.regions && modern,
                 )
             }),
             start: Instant::now(),
@@ -214,11 +223,27 @@ impl Active {
         }
         Ok(None)
     }
+    fn reset_sample(&mut self) {
+        self.bytes = 0;
+        self.frames = 0;
+        self.regions = 0;
+        self.sample = Instant::now();
+        self.stats.region_pct = None;
+        self.stats.received_fps = 0.;
+        self.stats.fps = 0.;
+        self.stats.kbps = 0.;
+        self.stats.decode_ms = 0.;
+        if let Some(d) = &self.decoder {
+            d.decoded.store(0, Ordering::Relaxed);
+            d.micros.store(0, Ordering::Relaxed);
+        }
+    }
     fn fallback(&mut self, sink: &Events, notify: bool) -> Reply {
         let Some(conn) = self.direct.take() else {
             return Ok(None);
         };
-        self.stats.lan = false;
+        self.reset_sample();
+        self.stats.path = MediaPath::Relay;
         self.stats.negotiating = false;
         self.stats.loss = None;
         self.stats.rtt_ms = None;
@@ -232,7 +257,7 @@ impl Active {
             )?;
         }
         if self.decoder.is_none() {
-            sink.try_send(Update::Path(self.sid.clone(), false))
+            sink.try_send(Update::Path(self.sid.clone(), MediaPath::Relay))
                 .map_err(|_| LOST)?;
         }
         if self.stats.relay_reason.is_none() {
@@ -252,15 +277,35 @@ impl Active {
         }
         Ok(None)
     }
-    fn tick(&mut self, sink: &Events) -> Reply {
+    fn tick(&mut self, sink: &Events, replies: &mut std::collections::VecDeque<Message>) -> Reply {
         let Some(d) = &self.decoder else {
             return Ok(None);
         };
         let dt = self.sample.elapsed().as_secs_f32().max(0.01);
         self.stats.elapsed = self.start.elapsed().as_secs();
         self.stats.kbps = self.bytes as f32 * 0.008 / dt;
-        self.stats.fps = d.decoded.swap(0, Ordering::Relaxed) as f32 / dt;
+        let decoded = d.decoded.swap(0, Ordering::Relaxed);
+        self.stats.received_fps = self.frames as f32 / dt;
+        self.stats.fps = decoded as f32 / dt;
         self.stats.decode_ms = d.micros.load(Ordering::Relaxed) as f32 / 1000.;
+        // Feedback is optional, sampled once per second, and travels on the
+        // account socket. Never crowd out user input or the RTT probe.
+        if self.feedback
+            && !self.stats.negotiating
+            && self.stats.path != MediaPath::Lan
+            && (0.5..=2.).contains(&dt)
+            && replies.is_empty()
+        {
+            replies.push_back(Message::text(
+                json!({
+                    "type":"feedback","sid":self.sid,
+                    "kbps":(self.stats.kbps.round() as u32).min(1_000_000),
+                    "received":self.frames.min(240),"decoded":decoded.min(240),
+                    "decode_ms":(self.stats.decode_ms.round() as u32).min(5000)
+                })
+                .to_string(),
+            ));
+        }
         if self.frames > 0 {
             self.stats.region_pct =
                 Some((u64::from(self.regions) * 100 / u64::from(self.frames)) as u8);
@@ -270,7 +315,7 @@ impl Active {
         self.bytes = 0;
         self.sample = Instant::now();
         let _ = sink.try_send(Update::Stats(self.sid.clone(), self.stats));
-        if self.modern && !self.stats.lan {
+        if self.modern && self.stats.path == MediaPath::Relay {
             let seq = self.start.elapsed().as_millis() as u32;
             self.probe = Some((seq, Instant::now()));
             return Ok(Some(Message::text(
@@ -341,17 +386,18 @@ impl<'a> Route<'a> {
                 a.stats.relay_reason = Some(reason);
                 return a.fallback(self.sink, true);
             }
-            Some(Notice::Connected) => {
+            Some(Notice::Connected(path)) => {
                 d.active = true;
                 a.probe = None;
-                a.stats.lan = true;
+                a.reset_sample();
+                a.stats.path = path;
                 a.stats.negotiating = false;
                 if a.decoder.is_some() {
                     let _ = self.sink.try_send(Update::Stats(a.sid.clone(), a.stats));
                 }
                 if a.decoder.is_none() {
                     self.sink
-                        .try_send(Update::Path(a.sid.clone(), true))
+                        .try_send(Update::Path(a.sid.clone(), path))
                         .map_err(|_| LOST)?;
                     // Clear possible modifiers left on the slower relay before cutover.
                     return forward(
@@ -393,12 +439,12 @@ impl<'a> Route<'a> {
         }
         Ok(None)
     }
-    pub(super) fn tick(&mut self) -> Reply {
+    pub(super) fn tick(&mut self, replies: &mut std::collections::VecDeque<Message>) -> Reply {
         if self.last.elapsed() > Duration::from_secs(16) {
             return Err(LOST.into());
         }
         if let Some(a) = self.active.as_mut() {
-            a.tick(self.sink)
+            a.tick(self.sink, replies)
         } else {
             Ok(None)
         }
@@ -530,6 +576,8 @@ impl<'a> Route<'a> {
                         self.accepted = false;
                     }
                     Signal::Started {
+                        tailnet,
+                        feedback,
                         sid,
                         v,
                         same,
@@ -553,8 +601,12 @@ impl<'a> Route<'a> {
                             viewer,
                             *v == 2,
                             same,
-                            *regions,
-                            *atlas,
+                            Extensions {
+                                regions: *regions,
+                                atlas: *atlas,
+                                tailnet: *tailnet,
+                                feedback: *feedback,
+                            },
                             self.sink,
                         ));
                         self.accepted = false;
@@ -591,13 +643,33 @@ impl<'a> Route<'a> {
                         return Ok(None);
                     }
                     Signal::Input { sid, .. } => {
-                        if !self
-                            .active
-                            .as_ref()
-                            .is_some_and(|a| &a.sid == sid && a.decoder.is_none() && !a.stats.lan)
-                        {
+                        if !self.active.as_ref().is_some_and(|a| {
+                            &a.sid == sid && a.decoder.is_none() && a.stats.path == MediaPath::Relay
+                        }) {
                             return Ok(None);
                         }
+                    }
+                    Signal::Feedback {
+                        sid,
+                        kbps,
+                        received,
+                        decoded,
+                        decode_ms,
+                    } => {
+                        if self.active.as_ref().is_some_and(|a| {
+                            a.feedback
+                                && a.decoder.is_none()
+                                && &a.sid == sid
+                                && a.stats.path != MediaPath::Lan
+                                && !a.stats.negotiating
+                        }) && *kbps <= 1_000_000
+                            && *received <= 240
+                            && *decoded <= 240
+                            && *decode_ms <= 5000
+                        {
+                            let _ = self.sink.try_send(Update::Message(msg));
+                        }
+                        return Ok(None);
                     }
                     Signal::Probe { sid, seq } => {
                         if self
@@ -639,7 +711,7 @@ impl<'a> Route<'a> {
             }
             Message::Binary(data) if data.len() > 36 => {
                 if let Some(a) = &mut self.active
-                    && !a.stats.lan
+                    && a.stats.path == MediaPath::Relay
                 {
                     a.video(data.to_vec())
                 } else {
@@ -668,7 +740,7 @@ mod tests {
         // Stand in for the QUIC writer without opening any network sockets.
         let (send, rx) = Direct::queue(viewer);
         let (notices, events) = mpsc::channel(1);
-        let mut active = Active::new(sid, viewer, true, false, false, false, route.sink);
+        let mut active = Active::new(sid, viewer, true, false, Extensions::default(), route.sink);
         active.direct = Some(Direct {
             task: tokio::spawn(async move { notices.closed().await }),
             peer: None,
@@ -678,7 +750,7 @@ mod tests {
             active: true,
             previous: (0, 0),
         });
-        active.stats.lan = true;
+        active.stats.path = MediaPath::Lan;
         route.active = Some(active);
         route.ready = true;
         rx
@@ -693,7 +765,7 @@ mod tests {
         let a = route.active.as_mut().unwrap();
         a.direct.as_mut().unwrap().active = false;
         a.stats.negotiating = true;
-        a.stats.lan = false;
+        a.stats.path = MediaPath::Relay;
         let frame = || Outbound::Frame(format!("{sid}still").into_bytes());
         assert!(route.outgoing(frame()).unwrap().is_none());
         assert!(packets.is_empty());
@@ -702,7 +774,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(reply.is_text());
-        assert!(matches!(updates.try_recv(),Ok(Update::Path(id,false)) if id==sid));
+        assert!(matches!(updates.try_recv(),Ok(Update::Path(id,MediaPath::Relay)) if id==sid));
         assert!(matches!(
             route.outgoing(frame()).unwrap(),
             Some(Message::Binary(_))
@@ -875,7 +947,9 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        route.on_lan(Some(Notice::Connected)).unwrap();
+        route
+            .on_lan(Some(Notice::Connected(MediaPath::Lan)))
+            .unwrap();
         while updates.try_recv().is_ok() {}
         let input = json!({"type":"input","sid":sid,"event":Input::Move{x:32,y:50}});
         receive(&mut route, input.clone());
@@ -902,7 +976,10 @@ mod tests {
                 ..
             }))
         ));
-        assert!(matches!(updates.try_recv(), Ok(Update::Path(_, false))));
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(Update::Path(_, MediaPath::Relay))
+        ));
         route
             .on_lan(Some(Notice::Data(input.to_string().into_bytes())))
             .unwrap();
@@ -929,6 +1006,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn viewer_feedback_tracks_received_and_decoded_frames_without_replacing_probe() {
+        let (events, _updates) = async_channel::bounded(32);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        receive(&mut route, json!({"type":"ready","id":"1234567890"}));
+        receive(&mut route, json!({"type":"waiting","sid":sid}));
+        receive(
+            &mut route,
+            json!({"type":"started","sid":sid,"v":2,"same":false,"tailnet":true,"feedback":true}),
+        );
+        let a = route.active.as_mut().unwrap();
+        assert!(a.direct.is_none());
+        a.sample = Instant::now() - Duration::from_secs(1);
+        a.bytes = 250000;
+        a.frames = 25;
+        let d = a.decoder.as_ref().unwrap();
+        d.decoded.store(18, Ordering::Relaxed);
+        d.micros.store(32500, Ordering::Relaxed);
+        let mut replies = std::collections::VecDeque::new();
+        let probe = route.tick(&mut replies).unwrap().unwrap();
+        assert!(probe.to_text().unwrap().contains("probe"));
+        let report = replies.pop_front().unwrap();
+        let msg: serde_json::Value = serde_json::from_str(report.to_text().unwrap()).unwrap();
+        assert_eq!(msg["type"], "feedback");
+        assert_eq!(msg["sid"], sid);
+        assert_eq!(msg["received"], 25);
+        assert_eq!(msg["decoded"], 18);
+        assert_eq!(msg["decode_ms"], 33);
+        assert!((1800..=2000).contains(&msg["kbps"].as_u64().unwrap()));
+        route.tick(&mut replies).unwrap();
+        assert!(replies.is_empty());
+    }
+
+    #[tokio::test]
+    async fn tailnet_video_bypasses_relay_and_resets_measurements_on_fallback() {
+        let (events, updates) = async_channel::bounded(16);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let direct = connected(&mut route, &sid, false);
+        route
+            .on_lan(Some(Notice::Connected(MediaPath::Tailnet)))
+            .unwrap();
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(Update::Path(_, MediaPath::Tailnet))
+        ));
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(Update::Message(Signal::Input {
+                event: Input::Release,
+                ..
+            }))
+        ));
+        let frame = [sid.as_bytes(), b"frame"].concat();
+        assert!(
+            route
+                .outgoing(Outbound::Frame(frame.clone()))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(direct.try_recv().unwrap(), frame);
+        let feedback = json!({"type":"feedback","sid":sid,"kbps":1000,"received":9,"decoded":8,"decode_ms":11});
+        receive(&mut route, feedback.clone());
+        assert!(updates.is_empty());
+        let a = route.active.as_mut().unwrap();
+        a.feedback = true;
+        a.stats.kbps = 1000.;
+        let mut stale = feedback.clone();
+        stale["sid"] = json!("different");
+        receive(&mut route, stale);
+        assert!(updates.is_empty());
+        receive(&mut route, feedback);
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(Update::Message(Signal::Feedback { kbps: 1000, .. }))
+        ));
+        route.on_lan(None).unwrap();
+        let stats = route.active.as_ref().unwrap().stats;
+        assert_eq!(stats.path, MediaPath::Relay);
+        assert_eq!(stats.kbps, 0.);
+        assert!(matches!(
+            route.outgoing(Outbound::Frame(frame)).unwrap(),
+            Some(Message::Binary(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn viewer_uses_relay_for_other_accounts_and_discards_stale_end_and_echo() {
         let (events, _updates) = async_channel::bounded(32);
         let mut route = Route::new("1234567890", &events);
@@ -939,7 +1103,7 @@ mod tests {
             &mut route,
             json!({"type":"started","sid":sid,"v":2,"same":false}),
         );
-        let probe = route.tick().unwrap().unwrap();
+        let probe = route.tick(&mut Default::default()).unwrap().unwrap();
         let mut echo: serde_json::Value = serde_json::from_str(probe.to_text().unwrap()).unwrap();
         assert_eq!(echo["type"], "probe");
         echo["type"] = json!("echo");

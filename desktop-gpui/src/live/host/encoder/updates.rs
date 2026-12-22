@@ -92,6 +92,8 @@ impl Sender {
             self.reference = None;
             // Never reference the original RGB image after a budget resize.
             if self.budget.fallback.is_none() {
+                *flow.idle_base.lock().unwrap_or_else(|e| e.into_inner()) =
+                    (self.next_id, Arc::downgrade(&pixels));
                 self.reference = Some(Reference {
                     id: self.next_id,
                     pixels,
@@ -108,6 +110,58 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_acknowledged_unchanged_snapshot_defers_periodic_repair() {
+        let mut tx = Sender::default();
+        let mut rx = crate::live::transport::regions::Decoder::default();
+        let flow = Flow {
+            regions: true,
+            atlas: true,
+            ..Default::default()
+        };
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let now = Instant::now();
+        let page = Arc::new(RgbImage::new(1280, 720));
+        let key = tx
+            .next(sid, page.clone(), 72, Some((1280, 720)), &flow, now)
+            .unwrap();
+        let (_, _, ack) = rx.decode(&key[36..], true, true).unwrap().unwrap();
+        let due = |secs, frame| flow.repair_due(Duration::from_secs(secs), Some(frame));
+        assert!(due(4, &page));
+        flow.ack.store(ack.unwrap(), Ordering::Release);
+        assert!(!due(4, &page) && !due(44, &page) && due(45, &page));
+        let mut cursor = page.clone();
+        Arc::make_mut(&mut cursor).put_pixel(42, 42, image::Rgb([255; 3]));
+        assert!(due(4, &cursor));
+        let update = tx
+            .next(
+                sid,
+                cursor.clone(),
+                72,
+                Some((1280, 720)),
+                &flow,
+                now + Duration::from_millis(60),
+            )
+            .unwrap();
+        assert_eq!(&update[36..40], b"LPR1");
+        assert!(due(4, &cursor));
+        let next = tx
+            .next(
+                sid,
+                cursor.clone(),
+                72,
+                Some((1280, 720)),
+                &flow,
+                now + Duration::from_secs(9),
+            )
+            .unwrap();
+        let (_, _, ack) = rx.decode(&next[36..], true, true).unwrap().unwrap();
+        assert!(due(4, &cursor));
+        flow.ack.store(ack.unwrap(), Ordering::Release);
+        assert!(!due(4, &cursor));
+        assert!(due(4, &page));
+    }
 
     #[test]
     fn scrolling_reuses_confirmed_pixels_and_replaces_cursor_and_exposed_strip() {

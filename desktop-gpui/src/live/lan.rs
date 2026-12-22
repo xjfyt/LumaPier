@@ -30,10 +30,10 @@ const MAX_ADDRS: usize = 4;
 const WAIT: Duration = Duration::from_secs(1);
 const UNAVAILABLE: &str = "直连握手或身份验证失败";
 const NO_ADAPTER: &str = "无可用私网网卡";
-const NO_MATCH: &str = "无同网段地址";
+const NO_MATCH: &str = "没有可用的局域网或 Tailscale 路径";
 const NO_OFFER: &str = "未收到对端直连地址";
 const TIMEOUT: &str = "直连握手超时";
-const CLOSED: &str = "局域网连接已断开";
+const CLOSED: &str = "直连已断开";
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub(super) enum Notice {
@@ -41,7 +41,7 @@ pub(super) enum Notice {
         cert: String,
         addrs: Vec<String>,
     },
-    Connected,
+    Connected(super::MediaPath),
     Unavailable(&'static str),
     // Local queue progress, never sent over the wire.
     InputQueued,
@@ -90,6 +90,26 @@ enum Role<'a> {
     Host(&'a mpsc::Sender<Notice>, Notice),
 }
 
+// Keep QUIC discovery on a physical LAN. Inside the 1280-byte Tailscale
+// tunnel, keep the 1200-byte QUIC payload and leave room for UDP and IP.
+fn settings(viewer: bool, tailnet: bool) -> Arc<quinn::TransportConfig> {
+    let mut transport = quinn::TransportConfig::default();
+    transport
+        .max_concurrent_uni_streams(0u8.into())
+        .max_concurrent_bidi_streams(u8::from(!viewer).into())
+        .send_window(256 * 1024)
+        .receive_window(VarInt::from_u32(512 * 1024))
+        .stream_receive_window(VarInt::from_u32(512 * 1024))
+        .datagram_receive_buffer_size(None)
+        .keep_alive_interval(Some(Duration::from_millis(750)))
+        .max_idle_timeout(Some(VarInt::from_u32(3000).into()));
+
+    if tailnet {
+        transport.initial_mtu(1200).mtu_discovery_config(None);
+    }
+    Arc::new(transport)
+}
+
 async fn connect(role: Role<'_>, paths: Vec<Path>, id: Identity, peer: &str) -> Result<Channel> {
     if peer.len() > 900 {
         return Err(UNAVAILABLE);
@@ -101,17 +121,6 @@ async fn connect(role: Role<'_>, paths: Vec<Path>, id: Identity, peer: &str) -> 
     let mut store = RootCertStore::empty();
     store.add(cert.clone()).map_err(|_| UNAVAILABLE)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let viewer = matches!(role, Role::Viewer);
-    let mut transport = quinn::TransportConfig::default();
-    transport
-        .max_concurrent_uni_streams(0u8.into())
-        .max_concurrent_bidi_streams(u8::from(!viewer).into())
-        .send_window(256 * 1024)
-        .receive_window(VarInt::from_u32(512 * 1024))
-        .stream_receive_window(VarInt::from_u32(512 * 1024))
-        .datagram_receive_buffer_size(None)
-        .keep_alive_interval(Some(Duration::from_millis(750)))
-        .max_idle_timeout(Some(VarInt::from_u32(3000).into()));
     match role {
         Role::Viewer => {
             let mut tls = rustls::ClientConfig::builder_with_provider(provider)
@@ -123,7 +132,7 @@ async fn connect(role: Role<'_>, paths: Vec<Path>, id: Identity, peer: &str) -> 
             tls.alpn_protocols = vec![ALPN.to_vec()];
             let crypto = QuicClientConfig::try_from(tls).map_err(|_| UNAVAILABLE)?;
             let mut config = quinn::ClientConfig::new(Arc::new(crypto));
-            config.transport_config(Arc::new(transport));
+            config.transport_config(settings(true, false));
             race::dial(paths, config, &cert).await
         }
         Role::Host(local, proposal) => {
@@ -143,13 +152,21 @@ async fn connect(role: Role<'_>, paths: Vec<Path>, id: Identity, peer: &str) -> 
             let crypto = QuicServerConfig::try_from(tls).map_err(|_| UNAVAILABLE)?;
             let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
             config
-                .transport_config(Arc::new(transport))
+                .transport_config(settings(false, false))
                 .migration(false)
                 .max_incoming(MAX_ADDRS);
             // Arm every listener before advertising it. A fast viewer can start
             // from the first WSS reply, even while other adapters are unreachable.
             for path in &paths {
-                path.endpoint.set_server_config(Some(config.clone()));
+                let mut listener = config.clone();
+                if path
+                    .peers
+                    .first()
+                    .is_some_and(|a| candidates::is_tailnet(*a.ip()))
+                {
+                    listener.transport_config(settings(false, true));
+                }
+                path.endpoint.set_server_config(Some(listener));
             }
             local.send(proposal).await.map_err(|_| CLOSED)?;
             race::accept(&paths, &cert).await
@@ -159,10 +176,11 @@ async fn connect(role: Role<'_>, paths: Vec<Path>, id: Identity, peer: &str) -> 
 
 async fn negotiate<'a>(
     viewer: bool,
+    tailnet: bool,
     local: &'a mpsc::Sender<Notice>,
     remote: oneshot::Receiver<(String, Vec<String>)>,
 ) -> Result<(Role<'a>, Vec<Path>, Identity, String)> {
-    let interfaces = tokio::task::spawn_blocking(Interfaces::enumerate)
+    let interfaces = tokio::task::spawn_blocking(move || Interfaces::enumerate(tailnet))
         .await
         .map_err(|_| NO_ADAPTER)??;
     let identity = Identity::create()?;
@@ -189,12 +207,13 @@ async fn negotiate<'a>(
 
 async fn start(
     viewer: bool,
+    tailnet: bool,
     local: &mpsc::Sender<Notice>,
     remote: oneshot::Receiver<(String, Vec<String>)>,
 ) -> Result<Channel> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
     let (role, paths, id, peer) =
-        tokio::time::timeout_at(deadline, negotiate(viewer, local, remote))
+        tokio::time::timeout_at(deadline, negotiate(viewer, tailnet, local, remote))
             .await
             .map_err(|_| NO_OFFER)??;
     tokio::time::timeout_at(deadline, connect(role, paths, id, &peer))
@@ -202,12 +221,26 @@ async fn start(
         .map_err(|_| TIMEOUT)?
 }
 
-async fn write(tx: &mut SendStream, outbound: async_channel::Receiver<Vec<u8>>) -> Result<()> {
+// A large repair can take several seconds on a low-rate overlay. Do
+// not declare a path failure at one second while it is still making
+// progress. Input and small edits retain their short deadline.
+fn packet_timeout(path: super::MediaPath, bytes: usize) -> Duration {
+    if path != super::MediaPath::Tailnet || bytes <= 64 * 1024 {
+        return WAIT;
+    }
+    WAIT + Duration::from_secs_f64((bytes as f64 / 250_000.).min(4.))
+}
+
+async fn write(
+    tx: &mut SendStream,
+    outbound: async_channel::Receiver<Vec<u8>>,
+    path: super::MediaPath,
+) -> Result<()> {
     while let Ok(packet) = outbound.recv().await {
         if !(1..=LIMIT).contains(&packet.len()) {
             return Err(CLOSED);
         }
-        timeout(WAIT, async {
+        timeout(packet_timeout(path, packet.len()), async {
             tx.write_all(&(packet.len() as u32).to_be_bytes()).await?;
             tx.write_all(&packet).await
         })
@@ -218,7 +251,11 @@ async fn write(tx: &mut SendStream, outbound: async_channel::Receiver<Vec<u8>>) 
     Ok(())
 }
 
-async fn read(rx: &mut RecvStream, local: &mpsc::Sender<Notice>) -> Result<()> {
+async fn read(
+    rx: &mut RecvStream,
+    local: &mpsc::Sender<Notice>,
+    path: super::MediaPath,
+) -> Result<()> {
     loop {
         let mut head = [0; 4];
         rx.read_exact(&mut head).await.map_err(|_| CLOSED)?;
@@ -227,7 +264,7 @@ async fn read(rx: &mut RecvStream, local: &mpsc::Sender<Notice>) -> Result<()> {
             return Err(CLOSED);
         }
         let mut packet = vec![0; size];
-        timeout(WAIT, rx.read_exact(&mut packet))
+        timeout(packet_timeout(path, size), rx.read_exact(&mut packet))
             .await
             .map_err(|_| CLOSED)?
             .map_err(|_| CLOSED)?;
@@ -257,7 +294,11 @@ async fn pump(
     local: &mpsc::Sender<Notice>,
     outbound: async_channel::Receiver<Vec<u8>>,
 ) -> Result<()> {
-    timeout(WAIT, local.send(Notice::Connected))
+    let path = match channel.conn.remote_address().ip() {
+        std::net::IpAddr::V4(ip) if candidates::is_tailnet(ip) => super::MediaPath::Tailnet,
+        _ => super::MediaPath::Lan,
+    };
+    timeout(WAIT, local.send(Notice::Connected(path)))
         .await
         .map_err(|_| CLOSED)?
         .map_err(|_| CLOSED)?;
@@ -267,20 +308,21 @@ async fn pump(
         _=channel.conn.closed()=>Err(CLOSED),
         _=local.closed()=>Ok(()),
         _=report(&channel.conn,local)=>Err(CLOSED),
-        result=read(&mut channel.rx,local)=>result,
-        result=write(&mut channel.tx,outbound)=>result,
+        result=read(&mut channel.rx,local,path)=>result,
+        result=write(&mut channel.tx,outbound,path)=>result,
     }
 }
 
 pub(super) async fn run(
     viewer: bool,
+    tailnet: bool,
     local: mpsc::Sender<Notice>,
     remote: oneshot::Receiver<(String, Vec<String>)>,
     outbound: async_channel::Receiver<Vec<u8>>,
 ) -> std::result::Result<(), String> {
     let result = tokio::select! {
         _=local.closed()=>return Ok(()),
-        result=start(viewer,&local,remote)=>result,
+        result=start(viewer,tailnet,&local,remote)=>result,
     };
     let result = match result {
         Ok(channel) => pump(channel, &local, outbound).await,
@@ -298,6 +340,15 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_repair_deadline_does_not_change_input_or_lan_timeouts() {
+        use crate::live::MediaPath::*;
+        assert_eq!(packet_timeout(Tailnet, 1024), WAIT);
+        assert_eq!(packet_timeout(Lan, LIMIT), WAIT);
+        assert_eq!(packet_timeout(Tailnet, 250_000), Duration::from_secs(2));
+        assert_eq!(packet_timeout(Tailnet, LIMIT), Duration::from_secs(5));
+    }
 
     fn bound() -> (Endpoint, SocketAddrV4) {
         let ep = Endpoint::client(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0).into()).unwrap();
@@ -433,7 +484,12 @@ mod tests {
             .write_all(&(LIMIT as u32 + 1).to_be_bytes())
             .await
             .unwrap();
-        let result = timeout(WAIT, read(&mut viewer.rx, &sender)).await.unwrap();
+        let result = timeout(
+            WAIT,
+            read(&mut viewer.rx, &sender, crate::live::MediaPath::Lan),
+        )
+        .await
+        .unwrap();
         assert!(result.is_err());
         assert!(events.try_recv().is_err());
     }
@@ -459,8 +515,8 @@ mod tests {
         let first = tokio::spawn(async move { pump(host, &sender, host_rx).await });
         let second = tokio::spawn(async move { pump(viewer, &sender2, viewer_rx).await });
         timeout(Duration::from_secs(5), async {
-            assert!(matches!(recv.recv().await, Some(Notice::Connected)));
-            assert!(matches!(recv2.recv().await, Some(Notice::Connected)));
+            assert!(matches!(recv.recv().await, Some(Notice::Connected(crate::live::MediaPath::Lan))));
+            assert!(matches!(recv2.recv().await, Some(Notice::Connected(crate::live::MediaPath::Lan))));
             assert!(matches!(recv.recv().await, Some(Notice::Stats { sent_packets, lost_packets, .. }) if sent_packets > 0 && lost_packets <= sent_packets));
             to_viewer.send(vec![14; LIMIT]).await.unwrap();
             to_host.send(vec![1]).await.unwrap();

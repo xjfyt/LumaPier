@@ -4,6 +4,33 @@
 use super::*;
 use std::{collections::HashSet, net::UdpSocket};
 
+// Tailscale device space, excluding network endpoints, internal services
+// (including Quad100) and tshello. Keep in sync with the signalling server.
+// https://tailscale.com/docs/reference/reserved-ip-addresses
+pub(super) fn is_tailnet(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    matches!(octets, [100, 64..=127, _, _])
+        && !matches!(
+            octets,
+            [100, 64, 0, 0]
+                | [100, 127, 255, 255]
+                | [100, 100, 0 | 100, _]
+                | [100, 115, 92 | 93, _]
+                | [100, 101, 102, 103]
+        )
+}
+
+// if-addrs exposes FriendlyName on Windows. An Apple utun name alone
+// identifies no particular VPN; require Tailscale's IPv6 prefix on it too.
+fn tailscale_adapter(name: &str, has_tailnet_v6: bool) -> bool {
+    let name = name.to_ascii_lowercase();
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    name == "tailscale"
+        || name.strip_prefix("tailscale ").is_some_and(digits)
+        || name.strip_prefix("tailscale").is_some_and(digits)
+        || (has_tailnet_v6 && name.strip_prefix("utun").is_some_and(digits))
+}
+
 #[derive(Clone, Copy)]
 struct Interface {
     ip: Ipv4Addr,
@@ -12,6 +39,16 @@ struct Interface {
 }
 
 impl Interface {
+    fn tailnet(ip: Ipv4Addr, name: &str, has_tailnet_v6: bool) -> Option<Self> {
+        // The OS can report a host route (/32), even when peers are
+        // reachable. Group candidates by overlay, then check the OS route.
+        (is_tailnet(ip) && tailscale_adapter(name, has_tailnet_v6)).then_some(Self {
+            ip,
+            mask: u32::MAX << 22,
+            rank: 3,
+        })
+    }
+
     fn new(ip: Ipv4Addr, prefix: u8, name: &str) -> Option<Self> {
         if !ip.is_private() || !(8..=30).contains(&prefix) {
             return None;
@@ -60,11 +97,19 @@ impl Interface {
 
     fn on_link(self, ip: Ipv4Addr) -> bool {
         let remote = ip.to_bits();
-        ip.is_private()
+        (ip.is_private() || is_tailnet(ip))
             && ip != self.ip
             && remote & self.mask == self.network()
             && remote != self.network()
             && remote != (self.network() | !self.mask)
+    }
+
+    fn reaches(
+        self,
+        peer: &SocketAddrV4,
+        route: impl FnOnce(&SocketAddrV4) -> Option<Ipv4Addr>,
+    ) -> bool {
+        self.on_link(*peer.ip()) && (!is_tailnet(self.ip) || route(peer) == Some(self.ip))
     }
 }
 
@@ -74,18 +119,40 @@ pub(super) struct Interfaces {
 }
 
 impl Interfaces {
-    pub(super) fn enumerate() -> Result<Self> {
+    pub(super) fn enumerate(tailnet: bool) -> Result<Self> {
+        let adapters = if_addrs::get_if_addrs().map_err(|_| NO_ADAPTER)?;
+        Self::from_adapters(tailnet, &adapters)
+    }
+
+    fn from_adapters(tailnet: bool, adapters: &[if_addrs::Interface]) -> Result<Self> {
         let mut own = HashSet::new();
         let mut available = Vec::new();
-        for interface in if_addrs::get_if_addrs().map_err(|_| NO_ADAPTER)? {
-            if let if_addrs::IfAddr::V4(entry) = interface.addr {
+        let mut ambiguous = HashSet::new();
+        for interface in adapters {
+            if let if_addrs::IfAddr::V4(entry) = &interface.addr {
                 // Self checks include unadvertised addresses and /32 routes.
-                own.insert(entry.ip);
+                if !own.insert(entry.ip) && is_tailnet(entry.ip) {
+                    // A route's source IP cannot distinguish two adapters.
+                    ambiguous.insert(entry.ip);
+                }
                 if let Some(iface) = Interface::new(entry.ip, entry.prefixlen, &interface.name) {
                     available.push(iface);
+                } else if tailnet && is_tailnet(entry.ip) {
+                    let has_tailnet_v6 = adapters.iter().any(|other| {
+                        other.name == interface.name
+                            && matches!(&other.addr, if_addrs::IfAddr::V6(v6)
+                                if matches!(v6.ip.segments(), [0xfd7a,0x115c,0xa1e0,..])
+                                && !matches!(v6.ip.segments(), [_,_,_,0,0,0,0,0 | 0x53]))
+                    });
+                    if let Some(iface) =
+                        Interface::tailnet(entry.ip, &interface.name, has_tailnet_v6)
+                    {
+                        available.push(iface);
+                    }
                 }
             }
         }
+        available.retain(|iface| !ambiguous.contains(&iface.ip));
         if available.is_empty() {
             return Err(NO_ADAPTER);
         }
@@ -93,18 +160,32 @@ impl Interfaces {
     }
 
     pub(super) fn parse(&self, addrs: &[String]) -> Result<Vec<SocketAddrV4>> {
+        self.parse_with(addrs, route_to)
+    }
+
+    fn parse_with(
+        &self,
+        addrs: &[String],
+        route: impl Fn(&SocketAddrV4) -> Option<Ipv4Addr>,
+    ) -> Result<Vec<SocketAddrV4>> {
         if !(1..=MAX_ADDRS).contains(&addrs.len()) {
             return Err(UNAVAILABLE);
         }
         let mut peers = Vec::new();
         for raw in addrs {
             let addr = raw.parse::<SocketAddrV4>().map_err(|_| UNAVAILABLE)?;
-            if !addr.ip().is_private() || addr.port() <= 1023 || addr.to_string() != *raw {
+            if !(addr.ip().is_private() || is_tailnet(*addr.ip()))
+                || addr.port() <= 1023
+                || addr.to_string() != *raw
+            {
                 return Err(UNAVAILABLE);
             }
             if !self.own.contains(addr.ip())
-                && self.available.iter().any(|iface| iface.on_link(*addr.ip()))
                 && !peers.contains(&addr)
+                && self
+                    .available
+                    .iter()
+                    .any(|iface| iface.reaches(&addr, &route))
             {
                 peers.push(addr);
             }
@@ -121,14 +202,31 @@ impl Interfaces {
             .available
             .iter()
             .copied()
-            .filter(|iface| peers.is_empty() || peers.iter().any(|addr| iface.on_link(*addr.ip())))
+            .filter(|iface| {
+                peers.is_empty()
+                    || (peers.iter().any(|addr| iface.on_link(*addr.ip()))
+                        && (!is_tailnet(iface.ip) || preferred.contains(&iface.ip)))
+            })
             .collect();
-        interfaces.sort_by_key(|iface| (!preferred.contains(&iface.ip), iface.rank));
+        interfaces.sort_by_key(|iface| {
+            (
+                is_tailnet(iface.ip),
+                !preferred.contains(&iface.ip),
+                iface.rank,
+            )
+        });
         let mut networks = HashSet::new();
         let (mut unique, aliases): (Vec<_>, Vec<_>) = interfaces
             .into_iter()
             .partition(|iface| networks.insert((iface.network(), iface.mask)));
         unique.extend(aliases);
+        // Reserve one signalling slot without taking the LAN's head start.
+        if let Some(i) = unique.iter().position(|iface| is_tailnet(iface.ip))
+            && i >= MAX_ADDRS
+        {
+            let tailnet = unique.remove(i);
+            unique.insert(MAX_ADDRS - 1, tailnet);
+        }
         unique
     }
 
@@ -194,7 +292,9 @@ pub(super) fn matched(local: Vec<Candidate>, peers: &[SocketAddrV4]) -> Result<V
         let peers: Vec<_> = peers
             .iter()
             .copied()
-            .filter(|addr| candidate.iface.on_link(*addr.ip()))
+            // Recheck at pairing time. A disconnected VPN must never send
+            // a QUIC attempt through an unrelated carrier's CGNAT route.
+            .filter(|addr| candidate.iface.reaches(addr, route_to))
             .collect();
         if !peers.is_empty() {
             paths.push(Path {
@@ -216,6 +316,135 @@ mod tests {
 
     fn iface(ip: &str, name: &str) -> Interface {
         Interface::new(ip.parse().unwrap(), 24, name).unwrap()
+    }
+
+    fn adapter(name: &str, ip: &str) -> if_addrs::Interface {
+        let addr = match ip.parse::<std::net::IpAddr>().unwrap() {
+            std::net::IpAddr::V4(ip) => if_addrs::IfAddr::V4(if_addrs::Ifv4Addr {
+                ip,
+                prefixlen: 32,
+                netmask: Ipv4Addr::BROADCAST,
+                broadcast: None,
+            }),
+            std::net::IpAddr::V6(ip) => if_addrs::IfAddr::V6(if_addrs::Ifv6Addr {
+                ip,
+                prefixlen: 128,
+                netmask: std::net::Ipv6Addr::from(u128::MAX),
+                broadcast: None,
+            }),
+        };
+        if_addrs::Interface {
+            name: name.into(),
+            addr,
+            index: None,
+            #[cfg(windows)]
+            adapter_name: String::new(),
+        }
+    }
+
+    #[test]
+    fn tailnet_requires_negotiation_and_a_distinguishable_device_interface() {
+        let ip = "100.70.1.2";
+        for name in ["Tailscale", "Tailscale 2", "tailscale0"] {
+            let adapters = [adapter(name, ip)];
+            assert!(Interfaces::from_adapters(false, &adapters).is_err());
+            assert!(Interfaces::from_adapters(true, &adapters).is_ok());
+        }
+        for name in ["Ethernet", "WWAN", "tailscale-proxy", "utun3", "wg0"] {
+            assert!(Interfaces::from_adapters(true, &[adapter(name, ip)]).is_err());
+        }
+        assert!(
+            Interfaces::from_adapters(true, &[adapter("tailscale0", ip), adapter("wwan0", ip)])
+                .is_err()
+        );
+        let utun = adapter("utun3", ip);
+        for other in [
+            adapter("utun2", "fd7a:115c:a1e0::abcd"),
+            adapter("utun3", "fd7a:115c:a1e0::53"),
+            adapter("utun3", "fd7a:115c:a1e1::abcd"),
+        ] {
+            assert!(Interfaces::from_adapters(true, &[utun.clone(), other]).is_err());
+        }
+        assert!(
+            Interfaces::from_adapters(true, &[utun, adapter("utun3", "fd7a:115c:a1e0::abcd")])
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn host_routes_require_matching_tailnet_source_and_exclude_reserved_addresses() {
+        let ip = "100.70.1.2";
+        let interfaces = Interfaces::from_adapters(true, &[adapter("Tailscale", ip)]).unwrap();
+        for bad in [
+            "100.63.255.255",
+            "100.64.0.0",
+            "100.100.0.88",
+            "100.100.100.100",
+            "100.101.102.103",
+            "100.115.92.0",
+            "100.115.93.255",
+            "100.127.255.255",
+            "100.128.0.1",
+            ip,
+        ] {
+            assert!(
+                interfaces
+                    .parse_with(&[format!("{bad}:40000")], |_| panic!(
+                        "unexpected routing lookup"
+                    ))
+                    .is_err()
+            );
+        }
+        let local = ip.parse().unwrap();
+        for remote in [
+            "100.64.0.1",
+            "100.100.1.1",
+            "100.115.94.0",
+            "100.127.255.254",
+        ] {
+            let addrs = [format!("{remote}:40000")];
+            assert_eq!(interfaces.parse_with(&addrs, |_| None), Err(NO_MATCH));
+            assert_eq!(
+                interfaces.parse_with(&addrs, |_| Some("100.70.1.3".parse().unwrap())),
+                Err(NO_MATCH)
+            );
+            assert_eq!(
+                interfaces
+                    .parse_with(&addrs, |_| Some(local))
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn reserve_a_tailnet_offer_but_keep_the_lan_first_and_usable_without_tailscale() {
+        let mut list =
+            Interfaces::from_adapters(true, &[adapter("tailscale0", "100.66.0.20")]).unwrap();
+        let tailnet = list.available[0];
+        let lan = iface("192.168.41.7", "en0");
+        list.available.extend([
+            lan,
+            iface("172.21.0.1", "docker0"),
+            iface("172.22.0.1", "docker1"),
+            iface("172.23.0.1", "docker2"),
+        ]);
+        let offers = list.ranked(&[], &[]);
+        assert_eq!(offers[0].ip, lan.ip);
+        assert_eq!(offers[MAX_ADDRS - 1].ip, tailnet.ip);
+        let addrs = ["100.98.0.2:50001".into(), "192.168.41.5:50002".into()];
+        let peers = list.parse_with(&addrs, |_| Some(tailnet.ip)).unwrap();
+        let ranked = list.ranked(&peers, &[tailnet.ip]);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].ip, lan.ip);
+        assert_eq!(list.parse_with(&addrs, |_| None).unwrap(), vec![peers[1]]);
+        list.available.remove(0);
+        assert_eq!(
+            list.parse_with(&addrs, |_| panic!("unexpected routing lookup"))
+                .unwrap(),
+            vec![peers[1]]
+        );
     }
 
     #[test]

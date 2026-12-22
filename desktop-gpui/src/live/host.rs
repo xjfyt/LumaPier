@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering as Order};
 const PENDING: u8 = 0;
 const RELAY: u8 = 1;
 const DIRECT: u8 = 2;
+const TAILNET: u8 = 3;
 
 #[derive(Default)]
 struct Flow {
@@ -32,6 +33,27 @@ struct Flow {
     atlas: bool,
     #[cfg(any(windows, target_os = "macos", test))]
     rate: std::sync::Mutex<rate::Rate>,
+    #[cfg(any(windows, target_os = "macos", test))]
+    idle_base: std::sync::Mutex<(u32, std::sync::Weak<image::RgbImage>)>,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+impl Flow {
+    // Keep a short repair interval until the viewer has acknowledged
+    // exactly the RGB snapshot still being deduplicated. A stale ACK, a
+    // later crop, or a dropped packet must never extend the interval.
+    fn repair_due(&self, age: Duration, previous: Option<&Arc<image::RgbImage>>) -> bool {
+        if age < Duration::from_secs(4) {
+            return false;
+        }
+        if !self.regions || age >= Duration::from_secs(45) {
+            return true;
+        }
+        let (id, base) = &*self.idle_base.lock().unwrap_or_else(|e| e.into_inner());
+        *id == 0
+            || self.ack.load(Order::Acquire) != *id
+            || previous.is_none_or(|p| !std::ptr::eq(Arc::as_ptr(p), base.as_ptr()))
+    }
 }
 
 pub(super) struct Grant {
@@ -56,11 +78,38 @@ impl Grant {
         }
     }
 
-    pub(super) fn path(&self, direct: bool) {
-        self.flow
-            .path
-            .store(if direct { DIRECT } else { RELAY }, Order::Release);
+    pub(super) fn path(&self, path: MediaPath) {
+        let selected = match path {
+            MediaPath::Relay => RELAY,
+            MediaPath::Lan => DIRECT,
+            MediaPath::Tailnet => TAILNET,
+        };
+        if self.flow.path.swap(selected, Order::AcqRel) != selected {
+            #[cfg(any(windows, target_os = "macos", test))]
+            {
+                *self.flow.rate.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+            }
+        }
         self.worker.unpark();
+    }
+
+    pub(super) fn feedback(&self, kbps: u32, received: u16, decoded: u16, decode_ms: u16) {
+        #[cfg(any(windows, target_os = "macos", test))]
+        if self.flow.path.load(Order::Acquire) != DIRECT {
+            self.flow
+                .rate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .feedback(
+                    kbps,
+                    received,
+                    decoded,
+                    decode_ms,
+                    std::time::Instant::now(),
+                );
+        }
+        #[cfg(not(any(windows, target_os = "macos", test)))]
+        let _ = (kbps, received, decoded, decode_ms);
     }
     pub(super) fn confirm(&self, id: u32) {
         self.flow.ack.store(id, Order::Release);
@@ -227,7 +276,7 @@ fn stream(
                 // while ScreenCaptureKit drains old-sized samples.
                 if retry.swap(false, Ordering::Acquire)
                     || refresh
-                    || last_frame.elapsed() >= Duration::from_secs(4)
+                    || flow.repair_due(last_frame.elapsed(), previous.as_ref())
                     || last_quality != Some(effective.quality)
                 {
                     previous = None;

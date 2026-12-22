@@ -41,7 +41,18 @@ pub(super) enum Signal {
         #[serde(default)]
         atlas: bool,
         #[serde(default)]
+        tailnet: bool,
+        #[serde(default)]
+        feedback: bool,
+        #[serde(default)]
         same: bool,
+    },
+    Feedback {
+        sid: String,
+        kbps: u32,
+        received: u16,
+        decoded: u16,
+        decode_ms: u16,
     },
     FrameAck {
         sid: String,
@@ -96,7 +107,7 @@ pub(super) enum Update {
     Catalog(crate::catalog::Event),
     Stats(String, Stats),
     Message(Signal),
-    Path(String, bool),
+    Path(String, MediaPath),
     Image(String, Arc<RenderImage>, Option<(u32, u32)>, Option<u32>),
     HostFailure(String, String),
     Failed(String),
@@ -206,7 +217,7 @@ where
             Some(reply)
         } else {
             tokio::select! {
-                _=timer.tick()=>route.tick()?,
+                _=timer.tick()=>route.tick(&mut replies)?,
                 _=heartbeat.tick()=>Some(Message::text(r#"{"type":"ping"}"#)),
                 cmd=rx.recv(), if can_send=>route.outgoing(cmd.map_err(|_|LOST)?)?,
                 event=route.next_lan()=>route.on_lan(event)?,
