@@ -13,7 +13,7 @@ use std::{
 };
 
 const MAX_JPEG: usize = 1024 * 1024;
-type Frame = (Arc<RgbImage>, u8, Option<(u32, u32)>);
+type Frame = (Arc<RgbImage>, u8, Option<(u32, u32)>, Profile, bool);
 
 pub(super) fn bounded(p: Profile, modern: bool) -> Profile {
     if !modern {
@@ -99,29 +99,85 @@ pub(super) fn run(
     flow: &Flow,
 ) -> Result<(), String> {
     let mut updates = updates::Sender::default();
-    while let Ok((rgb, quality, source)) = frames.recv_blocking() {
+    #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
+    let mut video = avc::Motion::default();
+    while let Ok((rgb, quality, source, profile, still)) = frames.recv_blocking() {
         if input.is_closed() || out.is_closed() || frames.is_closed() {
             break;
         }
-        let packet = updates.next(sid, rgb, quality, source, flow, Instant::now())?;
+        if out.len() >= 2 {
+            retry.store(true, Ordering::Release);
+            continue;
+        }
+        let now = Instant::now();
+        if flow
+            .rate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .early(profile, now)
+        {
+            retry.store(true, Ordering::Release);
+            continue;
+        }
+        #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
+        let packet = {
+            let enabled = flow.avc.load(Ordering::Acquire);
+            let budget = flow
+                .rate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .video_budget(profile, now);
+            if still {
+                video.rest();
+            }
+            let video_packet = if enabled && !still {
+                video.next(sid, &rgb, source, profile, budget, now)
+            } else {
+                None
+            };
+            flow.motion.store(video_packet.is_some(), Ordering::Release);
+            if let Some(bytes) = video_packet {
+                bytes
+            } else {
+                if !enabled {
+                    video = avc::Motion::default();
+                }
+                let bytes = updates.next(sid, rgb, quality, source, flow, now)?;
+                if enabled && !still {
+                    video.observe(&bytes[sid.len()..], now);
+                }
+                bytes
+            }
+        };
+        #[cfg(not(any(windows, all(target_os = "macos", feature = "macos-avc"))))]
+        let packet = {
+            let _ = (profile, still);
+            updates.next(sid, rgb, quality, source, flow, now)?
+        };
+        let predictive = packet.get(36..40) == Some(b"LPH1");
         let bytes = packet.len();
         if input.is_closed() || out.is_closed() || frames.is_closed() {
             break;
         }
         // A dropped final frame after a profile switch must not leave
         // a stationary viewer stuck on the previous dimensions.
-        if out.len() >= 2 {
-            retry.store(true, Ordering::Release);
-            continue;
-        }
         match out.try_send(Outbound::Frame(packet)) {
-            Ok(()) => flow
-                .rate
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .sent(bytes, Instant::now()),
+            Ok(()) => {
+                let mut rate = flow.rate.lock().unwrap_or_else(|e| e.into_inner());
+                if predictive {
+                    // The previous access unit travels while this one encodes.
+                    rate.video_sent(bytes, now);
+                } else {
+                    rate.sent(bytes, Instant::now());
+                }
+            }
             Err(async_channel::TrySendError::Closed(_)) => break,
-            Err(async_channel::TrySendError::Full(_)) => retry.store(true, Ordering::Release),
+            Err(async_channel::TrySendError::Full(_)) => {
+                if flow.motion.swap(false, Ordering::AcqRel) {
+                    flow.avc.store(false, Ordering::Release);
+                }
+                retry.store(true, Ordering::Release);
+            }
         }
     }
     Ok(())
@@ -421,8 +477,14 @@ mod tests {
         let (tx, frames) = async_channel::bounded(1);
         let retry = AtomicBool::new(false);
         assert!(out.try_send(Outbound::Frame(vec![1])).is_ok());
-        tx.try_send((Arc::new(RgbImage::new(80, 60)), 74, None))
-            .unwrap();
+        tx.try_send((
+            Arc::new(RgbImage::new(80, 60)),
+            74,
+            None,
+            Profile::default(),
+            false,
+        ))
+        .unwrap();
         std::thread::scope(|scope| {
             let encoder =
                 scope.spawn(|| run("unroutable", frames, out, rx, &retry, &Flow::default()));
@@ -442,8 +504,14 @@ mod tests {
         let (input, rx) = async_channel::bounded(1);
         let (out, packets) = async_channel::bounded(1);
         let (tx, frames) = async_channel::bounded(1);
-        tx.try_send((Arc::new(RgbImage::new(80, 60)), 74, None))
-            .unwrap();
+        tx.try_send((
+            Arc::new(RgbImage::new(80, 60)),
+            74,
+            None,
+            Profile::default(),
+            false,
+        ))
+        .unwrap();
         input.close();
         run(
             "unroutable",

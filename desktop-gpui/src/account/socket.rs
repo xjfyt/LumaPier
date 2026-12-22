@@ -32,6 +32,11 @@ impl Session {
             .insert("x-lumapier-tailnet", header::HeaderValue::from_static("1"));
         req.headers_mut()
             .insert("x-lumapier-feedback", header::HeaderValue::from_static("1"));
+        #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
+        if crate::live::avc::available() {
+            req.headers_mut()
+                .insert("x-lumapier-avc", header::HeaderValue::from_static("1"));
+        }
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))

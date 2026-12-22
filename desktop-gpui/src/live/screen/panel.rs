@@ -336,13 +336,15 @@ impl Desktop {
             format!("连接方式　{}", route(s)),
             format!("实收画面　{}", self.frame_size_label()),
             format!(
-                "传输格式　JPEG · {}",
-                if l.atlas {
-                    "多区域与滚动"
+                "传输格式　{}",
+                if s.avc {
+                    "H.264"
+                } else if l.atlas {
+                    "JPEG · 多区域与滚动"
                 } else if l.regions {
-                    "单区域"
+                    "JPEG · 单区域"
                 } else {
-                    "完整画面"
+                    "JPEG · 完整画面"
                 }
             ),
             format!(
@@ -601,7 +603,14 @@ impl Desktop {
                             .children(
                                 [
                                     ("连接方式", route(stats).to_owned()),
-                                    ("画面", self.frame_size_label()),
+                                    (
+                                        "画面",
+                                        format!(
+                                            "{} · {}",
+                                            self.frame_size_label(),
+                                            if stats.avc { "H.264" } else { "JPEG" }
+                                        ),
+                                    ),
                                     ("接收帧率", format!("{:.0} fps", stats.received_fps)),
                                     ("解码帧率", format!("{:.0} fps", stats.fps)),
                                     ("接收码率", bitrate(stats.kbps)),

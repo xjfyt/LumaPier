@@ -25,6 +25,10 @@ const TAILNET: u8 = 3;
 
 #[derive(Default)]
 struct Flow {
+    avc: std::sync::atomic::AtomicBool,
+    refresh: std::sync::atomic::AtomicBool,
+    #[cfg(any(windows, target_os = "macos", test))]
+    motion: std::sync::atomic::AtomicBool,
     path: AtomicU8,
     ack: AtomicU32,
     #[cfg(any(windows, target_os = "macos", test))]
@@ -54,6 +58,12 @@ impl Flow {
             || self.ack.load(Order::Acquire) != *id
             || previous.is_none_or(|p| !std::ptr::eq(Arc::as_ptr(p), base.as_ptr()))
     }
+}
+
+pub(super) struct Codecs {
+    pub regions: bool,
+    pub atlas: bool,
+    pub avc: bool,
 }
 
 pub(super) struct Grant {
@@ -111,6 +121,13 @@ impl Grant {
         #[cfg(not(any(windows, target_os = "macos", test)))]
         let _ = (kbps, received, decoded, decode_ms);
     }
+    pub(super) fn stop_avc(&self) {
+        if self.flow.avc.swap(false, Order::AcqRel) {
+            self.flow.refresh.store(true, Order::Release);
+            self.worker.unpark();
+        }
+    }
+
     pub(super) fn confirm(&self, id: u32) {
         self.flow.ack.store(id, Order::Release);
     }
@@ -121,12 +138,17 @@ impl Grant {
         link: &Link,
         modern: bool,
         same: bool,
-        regions: bool,
-        atlas: bool,
+        codecs: Codecs,
     ) -> Result<Self, String> {
+        let Codecs {
+            regions,
+            atlas,
+            avc,
+        } = codecs;
         #[cfg(not(any(windows, target_os = "macos", test)))]
         let _ = (regions, atlas);
         let flow = Arc::new(Flow {
+            avc: std::sync::atomic::AtomicBool::new(modern && avc),
             path: AtomicU8::new(if modern && same { PENDING } else { RELAY }),
             #[cfg(any(windows, target_os = "macos", test))]
             regions: modern && regions,
@@ -274,25 +296,50 @@ fn stream(
                 // Bypass deduplication after settings changes, queue drops,
                 // or the periodic repair interval. Keep the request pending
                 // while ScreenCaptureKit drains old-sized samples.
-                if retry.swap(false, Ordering::Acquire)
+                if flow.refresh.swap(false, Order::Acquire)
+                    || retry.swap(false, Ordering::Acquire)
                     || refresh
                     || flow.repair_due(last_frame.elapsed(), previous.as_ref())
                     || last_quality != Some(effective.quality)
                 {
                     previous = None;
                 }
-                let Some(rgb) = host.frame(size, effective.fps, previous.as_deref())? else {
-                    if previous.is_some() && last_activity.elapsed() > Duration::from_millis(750) {
-                        next = next.max(now + Duration::from_millis(75));
+                // A long gap alone may just be a paced key frame. Request
+                // a sharp still only after capture confirms no new pixels.
+                let (frame, still) = match host.frame(size, effective.fps, previous.as_deref())? {
+                    Some(rgb) => (Arc::new(rgb), false),
+                    None if flow.motion.load(Order::Acquire)
+                        && last_frame.elapsed() >= Duration::from_millis(650) =>
+                    {
+                        let Some(snapshot) = previous.clone() else {
+                            continue;
+                        };
+                        (snapshot, true)
                     }
-                    continue;
+                    None => {
+                        if previous.is_some()
+                            && last_activity.elapsed() > Duration::from_millis(750)
+                        {
+                            next = next.max(now + Duration::from_millis(75));
+                        }
+                        continue;
+                    }
                 };
                 last_activity = now;
                 last_quality = Some(effective.quality);
-                let frame = Arc::new(rgb);
                 let source = if modern { host.source_size() } else { None };
                 if tx
-                    .force_send((frame.clone(), quality.min(effective.quality), source))
+                    .force_send((
+                        frame.clone(),
+                        if still {
+                            profile.quality
+                        } else {
+                            quality.min(effective.quality)
+                        },
+                        source,
+                        profile,
+                        still,
+                    ))
                     .is_err()
                 {
                     break;

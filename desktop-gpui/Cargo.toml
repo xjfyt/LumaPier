@@ -13,6 +13,9 @@ license = "AGPL-3.0-only"
 name = "LumaPier"
 path = "src/main.rs"
 
+[features]
+macos-avc = []
+
 [dependencies]
 quinn = { version = "0.11.11", default-features = false, features = ["runtime-tokio","rustls-aws-lc-rs"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
@@ -52,7 +55,7 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
-[target.'cfg(target_os = "macos")'.build-dependencies]
+[target.'cfg(any(target_os = "macos", windows))'.build-dependencies]
 cc = "1"
 
 [build-dependencies]

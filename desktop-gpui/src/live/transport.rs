@@ -45,7 +45,12 @@ pub(super) enum Signal {
         #[serde(default)]
         feedback: bool,
         #[serde(default)]
+        avc: bool,
+        #[serde(default)]
         same: bool,
+    },
+    AvcStop {
+        sid: String,
     },
     Feedback {
         sid: String,

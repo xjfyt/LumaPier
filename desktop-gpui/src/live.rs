@@ -1,5 +1,7 @@
 //! Sign-in owns the connection. A distinct, accepted invitation owns each
 //! session. LAN endpoints exist only during accepted same-account sessions.
+#[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
+pub(crate) mod avc;
 mod desktop_tools;
 mod dimensions;
 mod host;
@@ -94,6 +96,7 @@ enum MediaPath {
 
 #[derive(Default, Clone, Copy)]
 struct Stats {
+    avc: bool,
     path: MediaPath,
     received_fps: f32,
     negotiating: bool,
@@ -383,6 +386,7 @@ impl Desktop {
                 same,
                 regions,
                 atlas,
+                avc,
                 ..
             }) if sid == self.live.sid => {
                 self.live.modern = v == 2;
@@ -418,8 +422,11 @@ impl Desktop {
                                 link,
                                 self.live.modern,
                                 self.live.same && same,
-                                self.live.regions,
-                                self.live.atlas,
+                                host::Codecs {
+                                    regions: self.live.regions,
+                                    atlas: self.live.atlas,
+                                    avc,
+                                },
                             ) {
                                 Ok(grant) => {
                                     self.live.sharing = Some(grant);
@@ -462,6 +469,11 @@ impl Desktop {
             Update::Path(sid, path) if sid == self.live.sid => {
                 if let Some(host) = &self.live.sharing {
                     host.path(path);
+                }
+            }
+            Update::Message(Signal::AvcStop { sid }) if self.live.sid == sid => {
+                if let Some(host) = &self.live.sharing {
+                    host.stop_avc();
                 }
             }
             Update::Message(Signal::Feedback {
@@ -712,9 +724,9 @@ mod tests {
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["watch"]==true));
             let sid=uuid::Uuid::new_v4().to_string();
             v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
-            v.receive_live(Update::Message(Signal::Started{tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid:"stale".into()}),cx);
+            v.receive_live(Update::Message(Signal::Started{avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid:"stale".into()}),cx);
             assert!(!v.live.viewing());
-            v.receive_live(Update::Message(Signal::Started{tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid:sid.clone()}),cx);
             assert!(v.live.viewing());
             v.live.send_input(Input::Move{x:10,y:20});
             assert!(actions.is_empty());
@@ -724,7 +736,7 @@ mod tests {
             if cfg!(any(windows,target_os="macos")){
                 v.receive_live(Update::Message(Signal::Offer{sid:sid.clone(),id:other.into(),name:"Visitor".into(),same:false,watch:false}),cx);
                 assert!(actions.is_empty());
-                v.receive_live(Update::Message(Signal::Started{tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid}),cx);
+                v.receive_live(Update::Message(Signal::Started{avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid}),cx);
                 assert!(v.live.sharing.is_none());
                 v.stop_live(cx);
             }
@@ -787,7 +799,7 @@ mod tests {
             v.open_remote_app(app.clone(),cx);
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["id"]==mac));
             v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
-            v.receive_live(Update::Message(Signal::Started{tailnet:false,feedback:false,atlas:false,regions:false,v:2,same:true,sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:2,same:true,sid:sid.clone()}),cx);
             assert!(actions.is_empty());
             for _ in 0..2 {
                 let frame=Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(8,8))]));

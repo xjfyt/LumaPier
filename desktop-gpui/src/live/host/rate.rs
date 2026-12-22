@@ -37,6 +37,18 @@ pub(super) struct Rate {
 }
 
 impl Rate {
+    #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
+    pub(super) fn video_budget(&mut self, p: Profile, now: Instant) -> u32 {
+        if p.mbps > 0 {
+            return u32::from(p.mbps) * 1_000_000;
+        }
+        if self.profile == Some(p) {
+            (self.delivery.budget(p, now) * 8.) as u32
+        } else {
+            // Local path is not paced. The codec still needs a bounded target.
+            32_000_000
+        }
+    }
     // Reports are scoped to a negotiated session. A viewer may influence
     // automatic pacing only, never a manual target or an unpaced LAN.
     pub(super) fn feedback(
@@ -83,6 +95,38 @@ impl Rate {
             p.quality.saturating_sub(self.penalty).max(30),
             repair,
         )
+    }
+
+    // The previous frame can finish encoding after a new capture was
+    // already queued. Recheck before encoding to avoid sending two large
+    // pictures on one pacing grant. A dropped raw frame has no dependents.
+    pub(super) fn early(&self, profile: Profile, now: Instant) -> bool {
+        self.profile == Some(profile) && self.next.is_some_and(|at| at > now)
+    }
+
+    pub(super) fn video_sent(&mut self, bytes: usize, now: Instant) {
+        let Some(p) = self.profile else { return };
+        let budget = self.delivery.budget(p, now);
+        let cost = Duration::from_secs_f64(bytes as f64 / budget);
+        let mut total = self
+            .paid_at
+            .map_or(Duration::ZERO, |at| at.saturating_duration_since(now))
+            + cost;
+        // P frames vary in size. Let nearby small frames pay for a larger
+        // one instead of stalling for the full size of each individual AU.
+        let mut wait = total.saturating_sub(Duration::from_millis(60));
+        if p.mbps == 0 {
+            total = total.min(AUTO_WAIT * 2);
+            wait = wait.min(AUTO_WAIT);
+            self.delivery.sent(
+                bytes,
+                wait > Duration::from_secs_f64(1. / f64::from(p.fps.max(1))),
+            );
+        }
+        self.paid_at = Some(now + total);
+        self.next = Some(now + wait);
+        self.last_small = false;
+        self.softened = false;
     }
 
     pub(super) fn sent(&mut self, bytes: usize, now: Instant) {
@@ -171,6 +215,34 @@ mod tests {
             }
         }
         total as f64 * 8. / 60_000_000.
+    }
+
+    #[test]
+    fn video_charges_bursts_once_and_observes_a_manual_limit() {
+        let p = Profile {
+            fps: 60,
+            mbps: 4,
+            ..Default::default()
+        };
+        let mut r = Rate::default();
+        let start = Instant::now();
+        let mut now = start;
+        let mut bytes = 0;
+        for i in 0..600 {
+            let wait = r.plan(p, now, false).0;
+            now += wait;
+            assert!(!r.early(p, now));
+            let size = if i % 5 == 0 { 34_000 } else { 4_000 };
+            r.video_sent(size, now);
+            bytes += size;
+            if i == 0 {
+                assert!(r.early(p, now));
+                assert!(!r.early(p, now + Duration::from_millis(16)));
+            }
+            now += Duration::from_secs_f64(1. / 60.);
+        }
+        let mbps = bytes as f64 * 8. / now.duration_since(start).as_secs_f64() / 1e6;
+        assert!((3.9..4.05).contains(&mbps), "{mbps}");
     }
 
     #[test]
