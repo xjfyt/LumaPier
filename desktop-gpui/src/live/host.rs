@@ -1,5 +1,5 @@
-//! A grant owns the capture thread. Closing the grant discards queued input,
-//! releases held keys and prevents delivery of additional frames.
+//! Only an accepted live grant owns these workers. The OS input queue never
+//! waits behind JPEG encoding. At most one unencoded frame can be pending.
 use super::*;
 #[cfg(any(windows, target_os = "macos"))]
 use std::time::Instant;
@@ -9,31 +9,62 @@ use super::macos::Host;
 #[cfg(windows)]
 use super::windows::Host;
 
-pub(super) struct Grant(async_channel::Sender<Input>);
+#[cfg(any(windows, target_os = "macos", test))]
+mod encoder;
+
+pub(super) struct Grant {
+    input: async_channel::Sender<Input>,
+    settings: async_channel::Sender<Profile>,
+    worker: std::thread::Thread,
+}
 
 impl Grant {
     pub(super) fn deliver(&self, event: Input) -> bool {
-        self.0.try_send(event).is_ok()
+        let ok = self.input.try_send(event).is_ok();
+        self.worker.unpark();
+        ok
     }
-    pub(super) fn start(sid: String, watch: bool, link: &Link) -> Result<Self, String> {
-        let (tx, rx) = async_channel::bounded(96);
+
+    pub(super) fn configure(&self, profile: Profile) {
+        // Concurrent slider changes supersede old requests. A closed grant
+        // has no future recipient and must never start another session.
+        if self.settings.force_send(profile).is_ok() {
+            self.worker.unpark();
+        }
+    }
+
+    pub(super) fn start(
+        sid: String,
+        watch: bool,
+        link: &Link,
+        profile: Profile,
+        modern: bool,
+    ) -> Result<Self, String> {
+        let (input, rx) = async_channel::bounded(96);
+        let (settings, updates) = async_channel::bounded(1);
         let output = link.tx.clone();
         let events = link.events.clone();
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("shared-desktop".into())
             .spawn(move || {
-                if let Err(error) = stream(&sid, watch, rx, output) {
+                if let Err(error) = stream(&sid, watch, rx, output, updates, profile, modern) {
                     let _ = events.send_blocking(Update::HostFailure(sid, error));
                 }
             })
             .map_err(|_| "无法启动屏幕共享")?;
-        Ok(Self(tx))
+        Ok(Self {
+            input,
+            settings,
+            worker: handle.thread().clone(),
+        })
     }
 }
 
 impl Drop for Grant {
     fn drop(&mut self) {
-        self.0.close();
+        self.input.close();
+        self.settings.close();
+        self.worker.unpark();
     }
 }
 
@@ -43,6 +74,9 @@ fn stream(
     _: bool,
     _: async_channel::Receiver<Input>,
     _: async_channel::Sender<Outbound>,
+    _: async_channel::Receiver<Profile>,
+    _: Profile,
+    _: bool,
 ) -> Result<(), String> {
     Err("当前系统仅支持发起连接".into())
 }
@@ -53,51 +87,95 @@ fn stream(
     watch: bool,
     rx: async_channel::Receiver<Input>,
     out: async_channel::Sender<Outbound>,
+    updates: async_channel::Receiver<Profile>,
+    profile: Profile,
+    modern: bool,
 ) -> Result<(), String> {
-    let mut host = Host::new(watch)?;
-    let mut next = Instant::now();
-    let mut previous = None;
-    let mut last_sent = Instant::now();
-    while !rx.is_closed() && !out.is_closed() {
-        while let Ok(event) = rx.try_recv() {
-            if rx.is_closed() || out.is_closed() {
-                return Ok(());
-            }
-            if !watch {
-                host.input(&event)?
-            }
-        }
-        if Instant::now() < next || !out.is_empty() {
-            std::thread::sleep(Duration::from_millis(4));
-            continue;
-        }
-        next = Instant::now() + Duration::from_millis(83);
-        let rgb = host.frame()?;
-        // A slow viewer can cause the relay to drop a video frame. Periodically
-        // resend even a still image so the final desktop cannot remain stale.
-        if previous.as_ref() == Some(&rgb) && last_sent.elapsed() < Duration::from_secs(4) {
-            continue;
-        }
-        let mut packet = sid.as_bytes().to_vec();
-        for quality in [74, 48, 28] {
-            packet.truncate(sid.len());
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut packet, quality)
-                .encode_image(&rgb)
-                .map_err(|_| "画面压缩失败")?;
-            if packet.len() <= 1024 * 1024 + 36 {
-                break;
-            }
-        }
-        if packet.len() > 1024 * 1024 + 36 {
-            return Err("当前画面过大，请降低主显示器分辨率".into());
-        }
-        if rx.is_closed() {
-            break;
-        }
-        if out.try_send(Outbound::Frame(packet)).is_ok() {
-            previous = Some(rgb);
-            last_sent = Instant::now();
-        }
+    let mut profile = encoder::bounded(profile, modern);
+    let initial = encoder::ceiling(profile.height, modern);
+    if rx.is_closed() || out.is_closed() {
+        return Ok(());
     }
-    Ok(())
+    let host = Host::new(watch, initial, profile.fps)?;
+    std::thread::scope(|scope| {
+        let (tx, frames) = async_channel::bounded(1);
+        let output = out.clone();
+        let input = rx.clone();
+        let worker = std::thread::Builder::new()
+            .name("desktop-encoder".into())
+            .spawn_scoped(scope, move || encoder::run(sid, frames, output, input))
+            .map_err(|_| "无法启动桌面编码")?;
+        let capture = (move || {
+            let mut host = host;
+            let mut next = Instant::now();
+            let mut last_frame = next;
+            let mut last_activity = next;
+            let mut previous: Option<Arc<image::RgbImage>> = None;
+            let mut adaptive = encoder::Pressure::default();
+            while !rx.is_closed() && !out.is_closed() && !tx.is_closed() {
+                while let Ok(event) = rx.try_recv() {
+                    if rx.is_closed() || out.is_closed() {
+                        return Ok(());
+                    }
+                    if !watch {
+                        host.input(&event)?;
+                        if last_activity.elapsed() > Duration::from_millis(750) {
+                            // A cursor or key change wakes an idle display.
+                            next = Instant::now();
+                        }
+                        last_activity = Instant::now();
+                    }
+                }
+                if let Ok(new) = updates.try_recv() {
+                    profile = encoder::bounded(new, modern);
+                    previous = None;
+                    adaptive = Default::default();
+                    next = Instant::now();
+                    last_activity = next;
+                }
+                let now = Instant::now();
+                if now < next {
+                    std::thread::park_timeout(next - now);
+                    continue;
+                }
+
+                // Avoid producing another full frame when the network is
+                // already carrying a backlog. Input is still serviced above.
+                let blocked = !out.is_empty();
+                let effective = adaptive.tick(profile, blocked || tx.is_full(), now);
+                next = now + Duration::from_secs_f64(1.0 / f64::from(effective.fps));
+                if blocked {
+                    continue;
+                }
+                let size = encoder::ceiling(effective.height, modern);
+                let Some(rgb) = host.frame(size, effective.fps)? else {
+                    continue;
+                };
+                let unchanged = previous.as_deref() == Some(&rgb);
+                if unchanged {
+                    if last_activity.elapsed() > Duration::from_millis(750) {
+                        next = next.max(now + Duration::from_millis(75));
+                    }
+                    // Recover a final dropped frame without continuously
+                    // transmitting motionless desktops.
+                    if last_frame.elapsed() < Duration::from_secs(4) {
+                        continue;
+                    }
+                } else {
+                    last_activity = now;
+                }
+                let frame = Arc::new(rgb);
+                if tx.force_send((frame.clone(), effective.quality)).is_err() {
+                    break;
+                }
+                previous = Some(frame);
+                last_frame = now;
+            }
+            Ok(())
+        })();
+        // The input state and producer are already dropped. Never hold a
+        // remote key or a platform capture handle while joining the encoder.
+        let result = worker.join().map_err(|_| "桌面编码意外终止")?;
+        capture.and(result)
+    })
 }

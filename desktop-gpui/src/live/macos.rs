@@ -27,8 +27,10 @@ unsafe extern "C" {
     fn CGMainDisplayID() -> u32;
     fn CGDisplayBounds(display: u32) -> Bounds;
     fn lp_mac_permissions(watch: bool) -> i32;
-    fn lp_mac_open(display: u32, width: u32, height: u32) -> *mut c_void;
-    fn lp_mac_read(handle: *mut c_void, bytes: *mut u8, len: usize) -> bool;
+    fn lp_mac_pixels(display: u32, width: *mut u32, height: *mut u32);
+    fn lp_mac_open(display: u32, width: u32, height: u32, fps: u8) -> *mut c_void;
+    fn lp_mac_configure(handle: *mut c_void, width: u32, height: u32, fps: u8) -> bool;
+    fn lp_mac_read(handle: *mut c_void, bytes: *mut u8, len: usize) -> i32;
     fn lp_mac_close(handle: *mut c_void);
     fn lp_mac_can_control(handle: *mut c_void) -> bool;
     fn lp_mac_key(key: u16, down: bool, flags: u64) -> bool;
@@ -44,7 +46,7 @@ unsafe extern "C" {
 }
 
 impl Bounds {
-    fn frame_size(self) -> Option<(u32, u32)> {
+    fn frame_size(self, ceiling: (u32, u32)) -> Option<(u32, u32)> {
         if !self.width.is_finite()
             || !self.height.is_finite()
             || self.width < 2.
@@ -52,7 +54,9 @@ impl Bounds {
         {
             return None;
         }
-        let scale = (1600. / self.width).min(1000. / self.height).min(1.);
+        let scale = (f64::from(ceiling.0) / self.width)
+            .min(f64::from(ceiling.1) / self.height)
+            .min(1.);
         let even = |v: f64| ((v * scale).round() as u32 & !1).max(2);
         Some((even(self.width), even(self.height)))
     }
@@ -72,6 +76,9 @@ pub(super) struct Host {
     watch: bool,
     bounds: Bounds,
     size: (u32, u32),
+    pixels: Bounds,
+    fps: u8,
+    resizing: Option<Instant>,
     point: (f64, f64),
     buttons: [bool; 3],
     keys: [bool; 128],
@@ -80,7 +87,7 @@ pub(super) struct Host {
 }
 
 impl Host {
-    pub(super) fn new(watch: bool) -> Result<Self, String> {
+    pub(super) fn new(watch: bool, ceiling: (u32, u32), fps: u8) -> Result<Self, String> {
         match unsafe { lp_mac_permissions(watch) } {
             0 => {}
             1 => return Err(RECORD.into()),
@@ -89,15 +96,34 @@ impl Host {
         }
         let display = unsafe { CGMainDisplayID() };
         let bounds = unsafe { CGDisplayBounds(display) };
-        let size = bounds.frame_size().ok_or(STOPPED)?;
+        // Use physical pixels for transmission. Mouse coordinates remain in
+        // global logical points, including on scaled Retina displays.
+        bounds.frame_size(ceiling).ok_or(STOPPED)?;
+        let (mut width, mut height) = (0, 0);
+        unsafe {
+            lp_mac_pixels(display, &mut width, &mut height);
+        }
+        let pixels = if width >= 2 && height >= 2 {
+            Bounds {
+                width: f64::from(width),
+                height: f64::from(height),
+                ..bounds
+            }
+        } else {
+            bounds
+        };
+        let size = pixels.frame_size(ceiling).ok_or(STOPPED)?;
         // The retained output is released in Drop, even on timeout/disconnect.
         let handle =
-            NonNull::new(unsafe { lp_mac_open(display, size.0, size.1) }).ok_or(STOPPED)?;
+            NonNull::new(unsafe { lp_mac_open(display, size.0, size.1, fps) }).ok_or(STOPPED)?;
         Ok(Self {
             handle,
             watch,
             bounds,
             size,
+            pixels,
+            fps,
+            resizing: None,
             point: (0., 0.),
             buttons: [false; 3],
             keys: [false; 128],
@@ -106,11 +132,36 @@ impl Host {
         })
     }
 
-    pub(super) fn frame(&mut self) -> Result<RgbImage, String> {
-        let mut frame = RgbImage::new(self.size.0, self.size.1);
-        // The bridge verifies the exact byte length and copies synchronously.
-        let ok = unsafe { lp_mac_read(self.handle.as_ptr(), frame.as_mut_ptr(), frame.len()) };
-        ok.then_some(frame).ok_or_else(|| STOPPED.into())
+    pub(super) fn frame(
+        &mut self,
+        ceiling: (u32, u32),
+        fps: u8,
+    ) -> Result<Option<RgbImage>, String> {
+        let size = self.pixels.frame_size(ceiling).ok_or(STOPPED)?;
+        if self.size != size || self.fps != fps {
+            // ScreenCaptureKit reconfigures asynchronously. Keep servicing input
+            // while old dimensions drain from the output queue.
+            if !unsafe { lp_mac_configure(self.handle.as_ptr(), size.0, size.1, fps) } {
+                return Err(STOPPED.into());
+            }
+            self.size = size;
+            self.fps = fps;
+            self.resizing = Some(Instant::now());
+        }
+        let mut frame = RgbImage::new(size.0, size.1);
+        match unsafe { lp_mac_read(self.handle.as_ptr(), frame.as_mut_ptr(), frame.len()) } {
+            1 => {
+                self.resizing = None;
+                Ok(Some(frame))
+            }
+            0 if self
+                .resizing
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(3)) =>
+            {
+                Ok(None)
+            }
+            _ => Err(STOPPED.into()),
+        }
     }
 
     pub(super) fn input(&mut self, event: &Input) -> Result<(), String> {
@@ -308,7 +359,8 @@ mod tests {
             width: 1920.,
             height: 1080.,
         };
-        assert_eq!(bounds.frame_size(), Some((1600, 900)));
+        assert_eq!(bounds.frame_size((3840, 2160)), Some((1920, 1080)));
+        assert_eq!(bounds.frame_size((1600, 1000)), Some((1600, 900)));
         assert_eq!(bounds.point(0, 0), (0., 0.));
         assert_eq!(bounds.point(65535, 65535), (1919., 1079.));
         assert_eq!(
@@ -316,7 +368,7 @@ mod tests {
                 width: 0.,
                 ..bounds
             }
-            .frame_size(),
+            .frame_size((1600, 1000)),
             None
         );
         assert_eq!(
@@ -325,7 +377,7 @@ mod tests {
                 height: 1920.,
                 ..bounds
             }
-            .frame_size(),
+            .frame_size((1600, 1000)),
             Some((562, 1000))
         );
     }

@@ -24,19 +24,43 @@ const INPUT_ERROR: &str = "Windows 未接受操作，请检查当前窗口的权
 pub(super) struct Host {
     watch: bool,
     pressed: Vec<VIRTUAL_KEY>,
+    surface: Option<Surface>,
 }
 
 impl Host {
-    pub(super) fn new(watch: bool) -> Result<Self, String> {
+    pub(super) fn new(watch: bool, _: (u32, u32), _: u8) -> Result<Self, String> {
         dimensions()?;
         Ok(Self {
             watch,
             pressed: Vec::new(),
+            surface: None,
         })
     }
 
-    pub(super) fn frame(&mut self) -> Result<RgbImage, String> {
-        capture()
+    pub(super) fn frame(&mut self, ceiling: (u32, u32), _: u8) -> Result<Option<RgbImage>, String> {
+        let screen = Screen::acquire()?;
+        let (w, h) = dimensions()?;
+        let (width, height) = fit(w, h, ceiling);
+        if self
+            .surface
+            .as_ref()
+            .is_none_or(|s| s.size != (width, height))
+        {
+            self.surface = Some(Surface::new(screen.dc, width, height)?);
+        }
+        let surface = self.surface.as_mut().ok_or(CAPTURE_ERROR)?;
+        match surface.grab(screen.dc, w, h) {
+            Ok(frame) => Ok(Some(frame)),
+            // A driver/display reset may invalidate the memory DC independently
+            // of the logical dimensions. Recreate it once before reporting loss.
+            Err(_) => {
+                self.surface = None;
+                let mut replacement = Surface::new(screen.dc, width, height)?;
+                let frame = replacement.grab(screen.dc, w, h)?;
+                self.surface = Some(replacement);
+                Ok(Some(frame))
+            }
+        }
     }
 
     pub(super) fn input(&mut self, event: &Input) -> Result<(), String> {
@@ -120,8 +144,10 @@ fn dimensions() -> Result<(i32, i32), String> {
     Ok((w, h))
 }
 
-fn fit(w: i32, h: i32) -> (i32, i32) {
-    let scale = (1600.0 / f64::from(w)).min(1000.0 / f64::from(h)).min(1.0);
+fn fit(w: i32, h: i32, ceiling: (u32, u32)) -> (i32, i32) {
+    let scale = (f64::from(ceiling.0) / f64::from(w))
+        .min(f64::from(ceiling.1) / f64::from(h))
+        .min(1.0);
     let scaled = |n| ((f64::from(n) * scale).round() as i32).max(1);
     (scaled(w), scaled(h))
 }
@@ -129,27 +155,36 @@ fn fit(w: i32, h: i32) -> (i32, i32) {
 // The screen DC must be released on its acquiring thread. Never keep it
 // across frames since display changes can also invalidate it.
 #[derive(Default)]
-struct Capture {
+struct Screen {
     prior: DPI_AWARENESS_CONTEXT,
-    screen: HDC,
-    memory: HDC,
-    bitmap: HBITMAP,
+    dc: HDC,
 }
 
-impl Drop for Capture {
+impl Screen {
+    fn acquire() -> Result<Self, String> {
+        let mut screen = Self {
+            prior: unsafe {
+                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            },
+            ..Default::default()
+        };
+        if screen.prior.0.is_null() {
+            return Err(CAPTURE_ERROR.into());
+        }
+        screen.dc = unsafe { GetDC(None) };
+        if screen.dc.is_invalid() {
+            return Err(CAPTURE_ERROR.into());
+        }
+        Ok(screen)
+    }
+}
+
+impl Drop for Screen {
     fn drop(&mut self) {
         unsafe {
-            // Destroy the private DC first to deselect the bitmap.
-            if !self.memory.is_invalid() {
-                let _ = DeleteDC(self.memory);
+            if !self.dc.is_invalid() {
+                ReleaseDC(None, self.dc);
             }
-            if !self.bitmap.is_invalid() {
-                let _ = DeleteObject(self.bitmap.into());
-            }
-            if !self.screen.is_invalid() {
-                ReleaseDC(None, self.screen);
-            }
-            // DPI_AWARENESS_CONTEXT_UNAWARE (-1) is a valid pseudo-handle.
             if !self.prior.0.is_null() {
                 SetThreadDpiAwarenessContext(self.prior);
             }
@@ -157,94 +192,122 @@ impl Drop for Capture {
     }
 }
 
-fn capture() -> Result<RgbImage, String> {
-    let mut target = Capture {
-        prior: unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) },
-        ..Default::default()
-    };
-    if target.prior.0.is_null() {
-        return Err(CAPTURE_ERROR.into());
-    }
-    let (w, h) = dimensions()?;
-    let (width, height) = fit(w, h);
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width,
-            biHeight: -height,
-            biPlanes: 1,
-            biBitCount: 24,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    // SAFETY: A top-down 24-bit DIB has height rows aligned to four bytes.
-    // Only read complete pixels after a successful copy and GdiFlush, while
-    // the DIB is still alive. Never read the trailing padding in a row.
-    unsafe {
-        target.screen = GetDC(None);
-        if target.screen.is_invalid() {
-            return Err(CAPTURE_ERROR.into());
-        }
-        target.memory = CreateCompatibleDC(Some(target.screen));
-        let memory = target.memory;
-        if memory.is_invalid() {
-            return Err(CAPTURE_ERROR.into());
-        }
-        let mut bits = std::ptr::null_mut();
-        target.bitmap = CreateDIBSection(
-            Some(target.screen),
-            &info,
-            DIB_RGB_COLORS,
-            &mut bits,
-            None,
-            0,
-        )
-        .map_err(|_| CAPTURE_ERROR)?;
-        if bits.is_null() || SelectObject(memory, target.bitmap.into()).is_invalid() {
-            return Err(CAPTURE_ERROR.into());
-        }
-        if (width, height) != (w, h) {
-            SetStretchBltMode(memory, HALFTONE);
-            let _ = SetBrushOrgEx(memory, 0, 0, None);
-        }
-        if !StretchBlt(
-            memory,
-            0,
-            0,
-            width,
-            height,
-            Some(target.screen),
-            0,
-            0,
-            w,
-            h,
-            SRCCOPY | CAPTUREBLT,
-        )
-        .as_bool()
-        {
-            return Err(CAPTURE_ERROR.into());
-        }
-        draw_cursor(memory, w, h, width, height);
-        if !GdiFlush().as_bool() {
-            return Err(CAPTURE_ERROR.into());
-        }
-        let mut rgb = RgbImage::new(width as u32, height as u32);
-        let row = width as usize * 3;
-        let stride = row.next_multiple_of(4);
-        for (i, line) in rgb.chunks_exact_mut(row).enumerate() {
-            let src = std::slice::from_raw_parts(bits.cast::<u8>().add(i * stride), row);
-            for (dst, &[b, g, r]) in line
-                .as_chunks_mut::<3>()
-                .0
-                .iter_mut()
-                .zip(src.as_chunks::<3>().0)
-            {
-                *dst = [r, g, b];
+// The top-down DIB is private to the capture thread and reusable until a
+// size change. It never outlives its DC, including on early allocation errors.
+#[derive(Default)]
+struct Surface {
+    size: (i32, i32),
+    memory: HDC,
+    bitmap: HBITMAP,
+    bits: *mut std::ffi::c_void,
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.memory.is_invalid() {
+                let _ = DeleteDC(self.memory);
+            }
+            if !self.bitmap.is_invalid() {
+                let _ = DeleteObject(self.bitmap.into());
             }
         }
-        Ok(rgb)
+    }
+}
+
+impl Surface {
+    fn new(dc: HDC, width: i32, height: i32) -> Result<Self, String> {
+        let mut target = Surface {
+            size: (width, height),
+            ..Default::default()
+        };
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 24,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            target.memory = CreateCompatibleDC(Some(dc));
+            if target.memory.is_invalid() {
+                return Err(CAPTURE_ERROR.into());
+            }
+            target.bitmap =
+                CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut target.bits, None, 0)
+                    .map_err(|_| CAPTURE_ERROR)?;
+            if target.bits.is_null()
+                || SelectObject(target.memory, target.bitmap.into()).is_invalid()
+            {
+                return Err(CAPTURE_ERROR.into());
+            }
+            SetStretchBltMode(target.memory, HALFTONE);
+            let _ = SetBrushOrgEx(target.memory, 0, 0, None);
+        }
+        Ok(target)
+    }
+    fn grab(&mut self, dc: HDC, w: i32, h: i32) -> Result<RgbImage, String> {
+        let (width, height) = self.size;
+        let memory = self.memory;
+        let bits = self.bits;
+        // SAFETY: The 24-bit DIB has four-byte aligned scanlines. Read only
+        // complete pixels after a successful blit and flush, while still alive.
+        unsafe {
+            if (width, height) == (w, h) {
+                BitBlt(
+                    memory,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(dc),
+                    0,
+                    0,
+                    SRCCOPY | CAPTUREBLT,
+                )
+                .map_err(|_| CAPTURE_ERROR)?;
+            } else if !StretchBlt(
+                memory,
+                0,
+                0,
+                width,
+                height,
+                Some(dc),
+                0,
+                0,
+                w,
+                h,
+                SRCCOPY | CAPTUREBLT,
+            )
+            .as_bool()
+            {
+                return Err(CAPTURE_ERROR.into());
+            }
+            draw_cursor(memory, w, h, width, height);
+            if !GdiFlush().as_bool() {
+                return Err(CAPTURE_ERROR.into());
+            }
+            let mut rgb = RgbImage::new(width as u32, height as u32);
+            let row = width as usize * 3;
+            let stride = row.next_multiple_of(4);
+            for (i, line) in rgb.chunks_exact_mut(row).enumerate() {
+                let src = std::slice::from_raw_parts(bits.cast::<u8>().add(i * stride), row);
+                for (dst, &[b, g, r]) in line
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<3>().0)
+                {
+                    *dst = [r, g, b];
+                }
+            }
+            Ok(rgb)
+        }
     }
 }
 
@@ -411,9 +474,11 @@ mod tests {
 
     #[test]
     fn primary_monitor_fits_without_upscaling() {
-        assert_eq!(fit(3840, 2160), (1600, 900));
-        assert_eq!(fit(1080, 1920), (563, 1000));
-        assert_eq!(fit(1366, 768), (1366, 768));
+        assert_eq!(fit(3840, 2160, (1920, 1080)), (1920, 1080));
+        assert_eq!(fit(3840, 2160, (3840, 2160)), (3840, 2160));
+        assert_eq!(fit(3840, 2160, (1600, 1000)), (1600, 900));
+        assert_eq!(fit(1080, 1920, (1600, 1000)), (563, 1000));
+        assert_eq!(fit(1366, 768, (1600, 1000)), (1366, 768));
     }
 
     #[test]

@@ -49,6 +49,43 @@ enum Input {
     Release,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+struct Profile {
+    height: u16,
+    quality: u8,
+    fps: u8,
+    auto: bool,
+}
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            height: 1080,
+            quality: 72,
+            fps: 30,
+            auto: true,
+        }
+    }
+}
+impl Profile {
+    fn valid(self) -> bool {
+        matches!(self.height, 540 | 720 | 900 | 1080 | 1440 | 2160)
+            && (30..=95).contains(&self.quality)
+            && (5..=60).contains(&self.fps)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Stats {
+    lan: bool,
+    negotiating: bool,
+    fps: f32,
+    kbps: f32,
+    rtt_ms: Option<u32>,
+    loss: Option<f32>,
+    decode_ms: f32,
+    elapsed: u64,
+}
+
 #[derive(Default, PartialEq, Eq)]
 enum Phase {
     #[default]
@@ -281,7 +318,7 @@ impl Desktop {
                     }
                     Phase::Accepted => {
                         if let Some(link) = &self.live.link {
-                            match host::Grant::start(sid, self.live.watch, link) {
+                            match host::Grant::start(sid, self.live.watch, link, Profile::default(), false) {
                                 Ok(grant) => {
                                     self.live.sharing = Some(grant);
                                     self.live.phase = Phase::Sharing;

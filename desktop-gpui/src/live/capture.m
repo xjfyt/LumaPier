@@ -44,14 +44,15 @@ API_AVAILABLE(macos(12.3))
     }
     CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
     if (!pixels || CVPixelBufferGetPixelFormatType(pixels) != kCVPixelFormatType_32BGRA ||
-        CVPixelBufferGetWidth(pixels) != self.width ||
-        CVPixelBufferGetHeight(pixels) != self.height ||
         CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
         [self finish];
         return;
     }
     @synchronized (self) {
-        if (!self.ended) {
+        // Configuration changes can leave samples with the old dimensions
+        // in flight. Only convert frames matching the current allocation.
+        if (!self.ended && CVPixelBufferGetWidth(pixels) == self.width &&
+            CVPixelBufferGetHeight(pixels) == self.height) {
             BOOL first = !self.rgb;
             if (first) self.rgb = [NSMutableData dataWithLength:self.width * self.height * 3];
             vImage_Buffer src = { CVPixelBufferGetBaseAddress(pixels), self.height,
@@ -96,7 +97,49 @@ static bool waitFor(dispatch_semaphore_t semaphore) {
     return dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0;
 }
 
-void *lp_mac_open(uint32_t displayID, uint32_t width, uint32_t height) {
+void lp_mac_pixels(uint32_t displayID, uint32_t *width, uint32_t *height) {
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displayID);
+    if (!mode) return;
+    *width = (uint32_t)CGDisplayModeGetPixelWidth(mode);
+    *height = (uint32_t)CGDisplayModeGetPixelHeight(mode);
+    CGDisplayModeRelease(mode);
+}
+
+static SCStreamConfiguration *configuration(uint32_t width, uint32_t height, uint8_t fps)
+    API_AVAILABLE(macos(12.3)) {
+    SCStreamConfiguration *config = [SCStreamConfiguration new];
+    config.width = width;
+    config.height = height;
+    config.pixelFormat = kCVPixelFormatType_32BGRA;
+    config.minimumFrameInterval = CMTimeMake(1, fps);
+    config.queueDepth = 3;
+    config.showsCursor = YES;
+    return config;
+}
+
+bool lp_mac_configure(void *handle, uint32_t width, uint32_t height, uint8_t fps) {
+    @autoreleasepool {
+        if (@available(macOS 12.3, *)) {
+            LPDesktopFrames *output = (__bridge LPDesktopFrames *)handle;
+            @synchronized (output) {
+                if (output.ended) return false;
+                if (output.width != width || output.height != height) {
+                    output.width = width;
+                    output.height = height;
+                    output.rgb = nil;
+                }
+            }
+            [output.stream updateConfiguration:configuration(width, height, fps)
+                completionHandler:^(NSError *error) {
+                    if (error) [output finish];
+                }];
+            return true;
+        }
+    }
+    return false;
+}
+
+void *lp_mac_open(uint32_t displayID, uint32_t width, uint32_t height, uint8_t fps) {
     @autoreleasepool {
         if (@available(macOS 12.3, *)) {
             // A late callback after a timeout can only return the display.
@@ -115,13 +158,7 @@ void *lp_mac_open(uint32_t displayID, uint32_t width, uint32_t height) {
             }];
             if (!waitFor(found) || !display || displayID != CGMainDisplayID()) return NULL;
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
-            SCStreamConfiguration *config = [SCStreamConfiguration new];
-            config.width = width;
-            config.height = height;
-            config.pixelFormat = kCVPixelFormatType_32BGRA;
-            config.minimumFrameInterval = CMTimeMake(1, 15);
-            config.queueDepth = 3;
-            config.showsCursor = YES;
+            SCStreamConfiguration *config = configuration(width, height, fps);
 
             LPDesktopFrames *output = [LPDesktopFrames new];
             output.first = dispatch_semaphore_create(0);
@@ -161,21 +198,23 @@ void lp_mac_close(void *handle) {
     }
 }
 
-bool lp_mac_read(void *handle, uint8_t *bytes, size_t length) {
+int lp_mac_read(void *handle, uint8_t *bytes, size_t length) {
     @autoreleasepool {
         if (@available(macOS 12.3, *)) {
             LPDesktopFrames *output = (__bridge LPDesktopFrames *)handle;
             if (output.display != CGMainDisplayID() ||
                 !CGRectEqualToRect(output.bounds, CGDisplayBounds(output.display)) ||
-                !CGPreflightScreenCaptureAccess()) return false;
+                !CGPreflightScreenCaptureAccess()) return -1;
             @synchronized (output) {
-                if (output.ended || !output.rgb || output.rgb.length != length) return false;
+                if (output.ended) return -1;
+                if (!output.rgb) return 0;
+                if (output.rgb.length != length) return -1;
                 [output.rgb getBytes:bytes length:length];
-                return true;
+                return 1;
             }
         }
     }
-    return false;
+    return -1;
 }
 
 bool lp_mac_can_control(void *handle) {
