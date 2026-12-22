@@ -139,11 +139,11 @@ Windows 和 macOS 默认通过[系统凭据库](../../desktop-gpui/src/account/r
 
 ### 1、选择连接路径
 
-[地址选择](../../desktop-gpui/src/live/lan/candidates.rs)结合系统到对端的路由、网卡类型和子网去重排序，最多公布四个候选地址。同账号会话优先尝试对端公布的同一私有 IPv4 子网地址，经协商还可尝试 Tailscale。多条路径[并发握手](../../desktop-gpui/src/live/lan/race.rs)，最终使用一条经双向认证的 QUIC 连接。
+[地址选择](../../desktop-gpui/src/live/lan/candidates.rs)结合系统到对端的路由、网卡类型和子网去重排序，最多公布四个候选地址。同账号会话优先尝试对端公布的同一私有 IPv4 子网地址，经协商还可尝试 Tailscale。多条路径[并发握手](../../desktop-gpui/src/live/lan/race.rs)，同网段组合优先，每隔 20 毫秒启动一次尝试。最后一个局域网候选启动 60 毫秒后才开始尝试 Tailscale。只有 Tailscale 时立即开始。最终使用一条经双向认证的 QUIC 连接。
 
 [路由层](../../desktop-gpui/src/live/transport/route.rs)在协商期间暂缓发送画面，保持 WSS 可处理信令。直连失败或中断时切回 WSS，控制中心提示原因。WSS 授权通道中断时停止会话。跨账号协助仍使用服务器中转。
 
-双方均使用 v2 且声明 `X-LumaPier-Tailnet: 1` 时，同账号会话可收到 `started.tailnet=true`。本机识别 Tailscale 接口后，为其保留一个候选位置。仅支持 100.64.0.0/10 中的设备地址，排除保留地址、重复地址和本机地址。允许 /32。通用 utun 接口还须有相应的 Tailscale IPv6 地址。候选配对前校验系统路由选用的源地址。QUIC 走 Tailscale 时保持 1200 字节载荷，较大的包按大小延长传输期限。路径标签只表示应用层连接方式，无法确认 Tailscale 是否正在使用 DERP。
+双方均使用 v2 且声明 `X-LumaPier-Tailnet: 1` 时，同账号会话可收到 `started.tailnet=true`。本机识别 Tailscale 接口后，为其保留一个候选位置。仅支持 100.64.0.0/10 中的设备地址，排除保留地址、重复地址和本机地址。允许 /32。通用 utun 接口还须有相应的 Tailscale IPv6 地址。候选配对前校验系统路由选用的源地址。QUIC 走 Tailscale 时保持 1200 字节载荷，局域网和 Tailscale 的单个应用消息均要求持续收发进展。64 KiB 以内总限时 1 秒，更大的消息额外增加消息字节数除以 250,000 的秒数，最多增加 4 秒。连续 1 秒无进展则回退。静止时等待下条消息首字节不受这个进展时限约束。路径标签只表示应用层连接方式，无法确认 Tailscale 是否正在使用 DERP。
 
 会话路径与画质能力分别协商。完整 JPEG、单矩形更新和多区域更新均可经直连或中转传输。
 
@@ -166,6 +166,8 @@ Windows 和 macOS 默认通过[系统凭据库](../../desktop-gpui/src/account/r
 - [接收队列](../../desktop-gpui/src/live/transport/route.rs)最多缓存四张已协商视频画面。允许合并编码前的原始画面或丢弃解码后的过渡画面，预测帧须按序解码。双方额外声明 `X-LumaPier-AVC-Recovery: 1` 且收到 `started.avc_recovery=true` 后，主控发现预测帧缺失或队列溢出时，通过 WSS 发出 `{"type":"avc_refresh","sid":"…"}`。被控端的直连发送队列溢出也可在本地触发恢复。每秒最多请求一次，等待期间忽略后续预测帧，直到独立关键帧解码成功。JPEG 底图确认和输入不受影响。
 - 未协商恢复时沿用缺帧停用策略。恢复超时（两秒后检查）、短期反复失败或解码出错时，主控通过 WSS 发送一次 `{"type":"avc_stop","sid":"…"}`。被控端停止本会话的视频编码并请求补画。服务端忽略停用后迟到的视频，保留 JPEG 和控制消息。
 - Windows 通过 [Media Foundation 硬件编码](../../desktop-gpui/src/live/avc/encode.cpp)与[系统解码](../../desktop-gpui/src/live/avc/decode.cpp)处理 NV12。macOS 的 [VideoToolbox 实现](../../desktop-gpui/src/live/avc/video.m)受 `macos-avc` 编译开关控制。已知验证范围见[开发记录](../08-progress/04-current.md)。
+
+[接收线程](../../desktop-gpui/src/live/transport/route.rs)保留最新一张已解码的画面，窗口优先处理独立的授权与输入队列。确认底图以成功解码并持有参考图为准，确认无需等待窗口绘制。会话关闭时丢弃待显示画面。解码帧率不等同于屏幕呈现帧率。中转测量保留最近四次探测，旧延迟样本过期后清空。
 
 ### 3、完整底图和局部更新
 

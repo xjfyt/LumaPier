@@ -118,9 +118,73 @@ pub(super) enum Update {
     Stats(String, Stats),
     Message(Signal),
     Path(String, MediaPath),
-    Image(String, Arc<RenderImage>, Option<(u32, u32)>, Option<u32>),
+    Image(String, Arc<RenderImage>, Option<(u32, u32)>),
     HostFailure(String, String),
     Failed(String),
+}
+
+// Decoding must not fill the FIFO used for grants, input, or revocation.
+// Only a fully decoded picture may replace another. Notify retains one permit
+// while the window is busy, so a single final still survives without polling.
+#[derive(Default)]
+struct Latest {
+    frame: std::sync::Mutex<Option<Update>>,
+    ready: tokio::sync::Notify,
+}
+
+impl Latest {
+    fn take(&self) -> Option<Update> {
+        self.frame.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+#[derive(Clone)]
+struct Events {
+    control: async_channel::Sender<Update>,
+    latest: Arc<Latest>,
+}
+
+impl Events {
+    fn try_send(&self, event: Update) -> Result<(), &'static str> {
+        self.control.try_send(event).map_err(|_| LOST)
+    }
+}
+
+pub(super) struct Updates {
+    control: async_channel::Receiver<Update>,
+    latest: Arc<Latest>,
+}
+
+impl Updates {
+    pub(super) async fn recv(&self) -> Result<Update, async_channel::RecvError> {
+        loop {
+            tokio::select! {
+                biased;
+                event = self.control.recv() => return event,
+                _ = self.latest.ready.notified() => {
+                    // Ending a grant can clear the picture after the wake.
+                    if let Some(image) = self.latest.take() {
+                        return Ok(image);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn event_channels(capacity: usize) -> (Events, Updates) {
+    let (tx, rx) = async_channel::bounded(capacity);
+    let latest = Arc::new(Latest::default());
+    (
+        Events {
+            control: tx,
+            latest: latest.clone(),
+        },
+        Updates {
+            control: rx,
+            latest,
+        },
+    )
 }
 
 pub(super) enum Outbound {
@@ -158,20 +222,19 @@ impl Drop for Link {
 }
 
 impl Link {
-    pub(super) fn start(
-        session: Session,
-    ) -> Result<(Self, async_channel::Receiver<Update>), String> {
+    pub(super) fn start(session: Session) -> Result<(Self, Updates), String> {
         let (tx, rx) = async_channel::bounded(96);
-        let (events, updates) = async_channel::bounded(32);
+        let (sink, updates) = event_channels(32);
         let (cancel, stop) = async_channel::bounded(1);
-        let sink = events.clone();
+        let events = sink.control.clone();
         std::thread::Builder::new()
             .name("desktop-live".into())
             .spawn(move || {
                 let run = || -> Result<(), String> {
                     // Blocking account requests must finish outside the Tokio runtime.
                     let id = session.register()?;
-                    sink.send_blocking(Update::Registered(id.clone()))
+                    sink.control
+                        .send_blocking(Update::Registered(id.clone()))
                         .map_err(|_| LOST)?;
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
@@ -186,7 +249,7 @@ impl Link {
                     })
                 };
                 if let Err(e) = run() {
-                    let _ = sink.send_blocking(Update::Failed(e));
+                    let _ = sink.control.send_blocking(Update::Failed(e));
                 }
             })
             .map_err(|_| "无法启动实时连接")?;
@@ -198,7 +261,7 @@ async fn serve(
     session: &Session,
     local: &str,
     rx: async_channel::Receiver<Outbound>,
-    sink: &async_channel::Sender<Update>,
+    sink: &Events,
 ) -> Result<(), String> {
     pump(session.open_socket().await?, local, rx, sink).await
 }
@@ -207,7 +270,7 @@ async fn pump<T>(
     ws: tokio_tungstenite::WebSocketStream<T>,
     local: &str,
     rx: async_channel::Receiver<Outbound>,
-    sink: &async_channel::Sender<Update>,
+    sink: &Events,
 ) -> Result<(), String>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -277,7 +340,7 @@ pub(super) mod tests {
         let client = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
         let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
         let (tx, rx) = async_channel::bounded(2);
-        let (events, updates) = async_channel::bounded(8);
+        let (events, updates) = event_channels(8);
         let id = "1234567890";
         let sid = uuid::Uuid::new_v4().to_string();
         let task = tokio::spawn(async move { pump(client, id, rx, &events).await });
@@ -301,7 +364,7 @@ pub(super) mod tests {
             for _ in 0..3{
                 assert!(matches!(updates.recv().await,Ok(Update::Message(_))));
             }
-            assert!(matches!(updates.recv().await,Ok(Update::Image(actual,image,_,_)) if actual==sid && image.size(0).width.0==120));
+            assert!(matches!(updates.recv().await,Ok(Update::Image(actual,image,_)) if actual==sid && image.size(0).width.0==120));
             tx.send(Outbound::Signal(json!({"type":"input","sid":sid,"event":Input::Release}))).await.unwrap();
             let message=server.next().await.unwrap().unwrap().into_text().unwrap();
             let value:serde_json::Value=serde_json::from_str(&message).unwrap();
@@ -320,7 +383,7 @@ pub(super) mod tests {
             let client=WebSocketStream::from_raw_socket(a,Role::Client,None).await;
             let mut server=WebSocketStream::from_raw_socket(b,Role::Server,None).await;
             let (tx,rx)=async_channel::bounded(4);
-            let (sink,updates)=async_channel::bounded(8);
+            let (sink,updates)=event_channels(8);
             let id="1234567890";
             let sid=uuid::Uuid::new_v4().to_string();
             let task=tokio::spawn(async move {pump(client,id,rx,&sink).await});

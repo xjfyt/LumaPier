@@ -20,7 +20,7 @@ use std::{
 };
 use tokio::{
     sync::{mpsc, oneshot},
-    time::timeout,
+    time::{Instant, timeout, timeout_at},
 };
 
 const DNS: &str = "desktop.lumapier.invalid";
@@ -221,53 +221,77 @@ async fn start(
         .map_err(|_| TIMEOUT)?
 }
 
-// A large repair can take several seconds on a low-rate overlay. Do
-// not declare a path failure at one second while it is still making
-// progress. Input and small edits retain their short deadline.
-fn packet_timeout(path: super::MediaPath, bytes: usize) -> Duration {
-    if path != super::MediaPath::Tailnet || bytes <= 64 * 1024 {
+// A 600 KiB key can take >1 s even on a congested local Wi-Fi link.
+// Keep a hard cap in addition to the idle deadline so a trickle of
+// bytes cannot hold the only ordered stream open indefinitely.
+fn packet_timeout(bytes: usize) -> Duration {
+    if bytes <= 64 * 1024 {
         return WAIT;
     }
     WAIT + Duration::from_secs_f64((bytes as f64 / 250_000.).min(4.))
 }
 
-async fn write(
-    tx: &mut SendStream,
-    outbound: async_channel::Receiver<Vec<u8>>,
-    path: super::MediaPath,
-) -> Result<()> {
+fn progress_deadline(end: Instant) -> Result<Instant> {
+    let now = Instant::now();
+    if now >= end {
+        return Err(CLOSED);
+    }
+    Ok(end.min(now + WAIT))
+}
+
+async fn write(tx: &mut SendStream, outbound: async_channel::Receiver<Vec<u8>>) -> Result<()> {
     while let Ok(packet) = outbound.recv().await {
         if !(1..=LIMIT).contains(&packet.len()) {
             return Err(CLOSED);
         }
-        timeout(packet_timeout(path, packet.len()), async {
-            tx.write_all(&(packet.len() as u32).to_be_bytes()).await?;
-            tx.write_all(&packet).await
-        })
-        .await
-        .map_err(|_| CLOSED)?
-        .map_err(|_| CLOSED)?;
+        let end = Instant::now() + packet_timeout(packet.len());
+        // Quinn takes ownership of the encoded bytes and advances a partially
+        // written chunk in place. Never restart a packet after a short write.
+        let head = (packet.len() as u32).to_be_bytes();
+        let mut chunks = [head.to_vec().into(), packet.into()];
+        let mut remaining = &mut chunks[..];
+        while !remaining.is_empty() {
+            let written = timeout_at(progress_deadline(end)?, tx.write_chunks(remaining))
+                .await
+                .map_err(|_| CLOSED)?
+                .map_err(|_| CLOSED)?;
+            remaining = &mut remaining[written.chunks..];
+        }
     }
     Ok(())
 }
 
-async fn read(
-    rx: &mut RecvStream,
-    local: &mpsc::Sender<Notice>,
-    path: super::MediaPath,
-) -> Result<()> {
+async fn read(rx: &mut RecvStream, local: &mpsc::Sender<Notice>) -> Result<()> {
     loop {
         let mut head = [0; 4];
-        rx.read_exact(&mut head).await.map_err(|_| CLOSED)?;
+        // A static desktop may legitimately send no frames. Start the stall
+        // timer only once at least one byte of a new header has arrived.
+        let n = rx
+            .read(&mut head)
+            .await
+            .map_err(|_| CLOSED)?
+            .ok_or(CLOSED)?;
+        if n < head.len() {
+            timeout(WAIT, rx.read_exact(&mut head[n..]))
+                .await
+                .map_err(|_| CLOSED)?
+                .map_err(|_| CLOSED)?;
+        }
         let size = u32::from_be_bytes(head) as usize;
         if !(1..=LIMIT).contains(&size) {
             return Err(CLOSED);
         }
         let mut packet = vec![0; size];
-        timeout(packet_timeout(path, size), rx.read_exact(&mut packet))
-            .await
-            .map_err(|_| CLOSED)?
-            .map_err(|_| CLOSED)?;
+        let end = Instant::now() + packet_timeout(size);
+        let mut received = 0;
+        while received < size {
+            let n = timeout_at(progress_deadline(end)?, rx.read(&mut packet[received..]))
+                .await
+                .map_err(|_| CLOSED)?
+                .map_err(|_| CLOSED)?
+                .ok_or(CLOSED)?;
+            received += n;
+        }
         timeout(WAIT, local.send(Notice::Data(packet)))
             .await
             .map_err(|_| CLOSED)?
@@ -308,8 +332,8 @@ async fn pump(
         _=channel.conn.closed()=>Err(CLOSED),
         _=local.closed()=>Ok(()),
         _=report(&channel.conn,local)=>Err(CLOSED),
-        result=read(&mut channel.rx,local,path)=>result,
-        result=write(&mut channel.tx,outbound,path)=>result,
+        result=read(&mut channel.rx,local)=>result,
+        result=write(&mut channel.tx,outbound)=>result,
     }
 }
 
@@ -342,12 +366,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overlay_repair_deadline_does_not_change_input_or_lan_timeouts() {
-        use crate::live::MediaPath::*;
-        assert_eq!(packet_timeout(Tailnet, 1024), WAIT);
-        assert_eq!(packet_timeout(Lan, LIMIT), WAIT);
-        assert_eq!(packet_timeout(Tailnet, 250_000), Duration::from_secs(2));
-        assert_eq!(packet_timeout(Tailnet, LIMIT), Duration::from_secs(5));
+    fn large_repairs_are_bounded_without_delaying_small_input_packets() {
+        assert_eq!(packet_timeout(1024), WAIT);
+        assert_eq!(packet_timeout(64 * 1024), WAIT);
+        assert_eq!(packet_timeout(250_000), Duration::from_secs(2));
+        assert_eq!(packet_timeout(LIMIT), Duration::from_secs(5));
     }
 
     fn bound() -> (Endpoint, SocketAddrV4) {
@@ -356,6 +379,29 @@ mod tests {
             panic!("expected IPv4")
         };
         (ep, address)
+    }
+
+    #[tokio::test]
+    async fn local_alternatives_start_first_but_a_lone_tailnet_is_not_delayed() {
+        let tailnet = "100.66.0.1:51001".parse().unwrap();
+        let wired = "192.168.1.1:51002".parse().unwrap();
+        let wifi = "192.168.1.2:51003".parse().unwrap();
+        let paths = [
+            Path {
+                endpoint: bound().0,
+                peers: vec![tailnet],
+            },
+            Path {
+                endpoint: bound().0,
+                peers: vec![wired, wifi],
+            },
+        ];
+        let starts: Vec<_> = race::schedule(&paths)
+            .into_iter()
+            .map(|(_, peer, delay)| (peer, delay.as_millis()))
+            .collect();
+        assert_eq!(starts, [(wired, 0), (wifi, 20), (tailnet, 80)]);
+        assert_eq!(race::schedule(&paths[..1])[0].2, Duration::ZERO);
     }
 
     // Loopback enters below address validation; the production matcher never
@@ -484,13 +530,34 @@ mod tests {
             .write_all(&(LIMIT as u32 + 1).to_be_bytes())
             .await
             .unwrap();
-        let result = timeout(
-            WAIT,
-            read(&mut viewer.rx, &sender, crate::live::MediaPath::Lan),
-        )
+        let result = timeout(WAIT, read(&mut viewer.rx, &sender)).await.unwrap();
+        assert!(result.is_err());
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn slow_lan_refresh_survives_one_second_but_a_stalled_packet_does_not() {
+        let (a, b) = peers(false).await;
+        let (mut host, mut viewer) = (a.unwrap(), b.unwrap());
+        let (sender, mut events) = mpsc::channel(2);
+        let frame = vec![37; 480_000];
+        timeout(Duration::from_secs(5), async {
+            let (result, ()) = tokio::join!(read(&mut viewer.rx, &sender), async {
+                host.tx
+                    .write_all(&(frame.len() as u32).to_be_bytes())
+                    .await
+                    .unwrap();
+                for part in frame.chunks(120_000) {
+                    host.tx.write_all(part).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
+                host.tx.write_all(&[0]).await.unwrap();
+            });
+            assert_eq!(result, Err(CLOSED));
+        })
         .await
         .unwrap();
-        assert!(result.is_err());
+        assert!(matches!(events.try_recv(), Ok(Notice::Data(bytes)) if bytes == frame));
         assert!(events.try_recv().is_err());
     }
 

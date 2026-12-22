@@ -7,8 +7,8 @@ use crate::live::avc::Motion;
 #[ignore = "requires a low-latency hardware encoder"]
 async fn lost_picture_recovers_with_an_idr_without_switching_codecs() {
     let sid = uuid::Uuid::new_v4().to_string();
-    let (out, events) = async_channel::bounded(16);
-    let (sink, images) = async_channel::bounded(16);
+    let (out, events) = event_channels(16);
+    let (sink, images) = event_channels(16);
     let mut host = Route::new("1234567890", &out);
     let mut viewer = Route::new("1234567891", &sink);
     for (route, receiving) in [(&mut host, false), (&mut viewer, true)] {
@@ -58,11 +58,11 @@ async fn lost_picture_recovers_with_an_idr_without_switching_codecs() {
         let wire = host.outgoing(Outbound::Frame(packet)).unwrap().unwrap();
         viewer.incoming(wire).unwrap()
     };
-    async fn picture(updates: &async_channel::Receiver<Update>) {
+    async fn picture(updates: &Updates) {
         timeout(Duration::from_secs(2), async {
             loop {
                 match updates.recv().await.unwrap() {
-                    Update::Image(_, _, size, _) => {
+                    Update::Image(_, _, size) => {
                         assert_eq!(size, Some((1280, 720)));
                         break;
                     }
@@ -88,7 +88,9 @@ async fn lost_picture_recovers_with_an_idr_without_switching_codecs() {
             .unwrap();
     }
     host.incoming(reply.unwrap()).unwrap();
-    assert!(matches!(events.try_recv(),Ok(Update::Message(Signal::AvcRefresh{sid:id})) if id==sid));
+    assert!(
+        matches!(events.control.try_recv(),Ok(Update::Message(Signal::AvcRefresh{sid:id})) if id==sid)
+    );
     motion.request_idr();
     let replacement = encode(&mut motion).unwrap();
     assert_eq!(replacement[44], 1);

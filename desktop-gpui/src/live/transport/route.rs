@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::sync::{mpsc, oneshot};
 
 type Reply = Result<Option<Message>, String>;
-type Events = async_channel::Sender<Update>;
 
 const VIDEO_QUEUE: usize = 4;
+const RTT_TTL: Duration = Duration::from_secs(4);
 
 fn is_avc(packet: &[u8]) -> bool {
     packet.get(36..40) == Some(b"LPH1")
@@ -121,6 +121,8 @@ struct Decoder {
     decoded: Arc<AtomicU32>,
     failed: Arc<AtomicBool>,
     wake: Arc<tokio::sync::Notify>,
+    ack: Arc<AtomicU32>,
+    latest: Arc<Latest>,
 }
 impl Decoder {
     fn start(
@@ -140,6 +142,9 @@ impl Decoder {
         let stop = failed.clone();
         let wake = Arc::new(tokio::sync::Notify::new());
         let notify = wake.clone();
+        let latest = sink.latest.clone();
+        let ack = Arc::new(AtomicU32::new(0));
+        let pending = ack.clone();
         tokio::task::spawn_blocking(move || {
             let mut decoder = super::regions::Decoder::default();
             #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
@@ -148,14 +153,10 @@ impl Decoder {
                 // JPEGs can be coalesced. Never skip a predictive frame, even
                 // when switching from one encoding to the other mid-burst.
                 while !is_avc(&packet.bytes) {
-                    if sink.len() > 2 && rx.is_empty() && !sink.is_closed() && !rx.is_closed() {
-                        std::thread::park_timeout(Duration::from_millis(4));
-                        continue;
-                    }
                     let Ok(newer) = rx.try_recv() else { break };
                     packet = newer;
                 }
-                if rx.is_closed() || sink.is_closed() {
+                if rx.is_closed() || sink.control.is_closed() {
                     break;
                 }
                 let start = Instant::now();
@@ -209,22 +210,25 @@ impl Decoder {
                     start.elapsed().as_micros().min(u32::MAX as u128) as u32,
                     Ordering::Relaxed,
                 );
-                count.fetch_add(1, Ordering::Relaxed);
-                // Drop decoded intermediate pictures, never control events.
-                // Keep a lone still until there is space or the grant ends.
-                let mut update = Update::Image(sid.clone(), image, source, ack);
-                while !rx.is_closed() && !sink.is_closed() {
-                    if sink.len() <= 2 {
-                        match sink.try_send(update) {
-                            Ok(()) | Err(async_channel::TrySendError::Closed(_)) => break,
-                            Err(async_channel::TrySendError::Full(unsent)) => update = unsent,
-                        }
-                    }
-                    if !rx.is_empty() {
+                let update = Update::Image(sid.clone(), image, source);
+                let old = {
+                    let mut frame = sink.latest.frame.lock().unwrap_or_else(|e| e.into_inner());
+                    // Drop closes rx before clearing this same slot, so a late
+                    // decode from a previous grant cannot replace a new image.
+                    if rx.is_closed() || sink.control.is_closed() {
                         break;
                     }
-                    std::thread::park_timeout(Duration::from_millis(4));
+                    frame.replace(update)
+                };
+                count.fetch_add(1, Ordering::Release);
+                if let Some(id) = ack {
+                    // The decoder now owns this numbered reference even if the
+                    // UI immediately skips it. ACK only the newest valid base.
+                    pending.store(id, Ordering::Release);
+                    notify.notify_one();
                 }
+                sink.latest.ready.notify_one();
+                drop(old);
             }
         });
         Self {
@@ -233,12 +237,15 @@ impl Decoder {
             decoded,
             failed,
             wake,
+            ack,
+            latest,
         }
     }
 }
 impl Drop for Decoder {
     fn drop(&mut self) {
         self.frames.close();
+        self.latest.take();
     }
 }
 
@@ -266,7 +273,10 @@ struct Active {
     frames: u32,
     regions: u32,
     stats: Stats,
-    probe: Option<(u32, Instant)>,
+    // Keep a short history: a slow echo can arrive after the next probe.
+    probes: std::collections::VecDeque<(u32, Instant)>,
+    next_probe: u32,
+    last_rtt: Option<Instant>,
 }
 
 impl Active {
@@ -309,7 +319,9 @@ impl Active {
             bytes: 0,
             frames: 0,
             regions: 0,
-            probe: None,
+            probes: Default::default(),
+            next_probe: 0,
+            last_rtt: None,
         }
     }
     fn video(&mut self, data: Vec<u8>) -> Reply {
@@ -377,6 +389,20 @@ impl Active {
         ))
     }
 
+    fn decoder_reply(&mut self) -> Option<Message> {
+        if let Some(message) = self.repair() {
+            if let Some(d) = &self.decoder
+                && d.ack.load(Ordering::Acquire) != 0
+            {
+                d.wake.notify_one();
+            }
+            return Some(message);
+        }
+        let base = self.decoder.as_ref()?.ack.swap(0, Ordering::AcqRel);
+        (base != 0).then(|| {
+            Message::text(json!({"type":"frame_ack","sid":self.sid,"base":base}).to_string())
+        })
+    }
     fn host_repair(&mut self, sink: &Events) -> Reply {
         if self.avc
             && self.decoder.is_none()
@@ -397,6 +423,9 @@ impl Active {
         Ok(None)
     }
     fn reset_sample(&mut self) {
+        self.probes.clear();
+        self.last_rtt = None;
+        self.stats.rtt_ms = None;
         self.bytes = 0;
         self.frames = 0;
         self.regions = 0;
@@ -419,7 +448,6 @@ impl Active {
         self.stats.path = MediaPath::Relay;
         self.stats.negotiating = false;
         self.stats.loss = None;
-        self.stats.rtt_ms = None;
         if conn.active && self.decoder.is_none() {
             forward(
                 sink,
@@ -430,8 +458,7 @@ impl Active {
             )?;
         }
         if self.decoder.is_none() {
-            sink.try_send(Update::Path(self.sid.clone(), MediaPath::Relay))
-                .map_err(|_| LOST)?;
+            sink.try_send(Update::Path(self.sid.clone(), MediaPath::Relay))?;
         }
         if self.stats.relay_reason.is_none() {
             self.stats.relay_reason = Some(if conn.active {
@@ -464,7 +491,16 @@ impl Active {
         let decoded = d.decoded.swap(0, Ordering::Relaxed);
         self.stats.received_fps = self.frames as f32 / dt;
         self.stats.fps = decoded as f32 / dt;
-        self.stats.decode_ms = d.micros.load(Ordering::Relaxed) as f32 / 1000.;
+        self.stats.decode_ms = if decoded == 0 {
+            0.
+        } else {
+            d.micros.load(Ordering::Relaxed) as f32 / 1000.
+        };
+        if self.last_rtt.is_some_and(|at| at.elapsed() >= RTT_TTL) {
+            self.last_rtt = None;
+            self.stats.rtt_ms = None;
+            self.stats.loss = None;
+        }
         // Feedback is optional, sampled once per second, and travels on the
         // account socket. Never crowd out user input or the RTT probe.
         if self.feedback
@@ -493,8 +529,12 @@ impl Active {
         self.sample = Instant::now();
         let _ = sink.try_send(Update::Stats(self.sid.clone(), self.stats));
         if self.modern && self.stats.path == MediaPath::Relay {
-            let seq = self.start.elapsed().as_millis() as u32;
-            self.probe = Some((seq, Instant::now()));
+            self.next_probe = self.next_probe.wrapping_add(1);
+            let seq = self.next_probe;
+            if self.probes.len() == 4 {
+                self.probes.pop_front();
+            }
+            self.probes.push_back((seq, Instant::now()));
             return Ok(Some(Message::text(
                 json!({"type":"probe","sid":self.sid,"seq":seq}).to_string(),
             )));
@@ -504,7 +544,7 @@ impl Active {
 }
 
 fn forward(sink: &Events, msg: Signal) -> Reply {
-    sink.try_send(Update::Message(msg)).map_err(|_| LOST)?;
+    sink.try_send(Update::Message(msg))?;
     Ok(None)
 }
 
@@ -545,7 +585,6 @@ impl<'a> Route<'a> {
         let Some(wake) = self
             .active
             .as_ref()
-            .filter(|a| a.avc)
             .and_then(|a| a.decoder.as_ref())
             .map(|d| d.wake.clone())
         else {
@@ -553,7 +592,7 @@ impl<'a> Route<'a> {
             return self.on_lan(event);
         };
         tokio::select! {
-            _ = wake.notified() => Ok(self.active.as_mut().and_then(Active::repair)),
+            _ = wake.notified() => Ok(self.active.as_mut().and_then(Active::decoder_reply)),
             event = self.next_lan() => self.on_lan(event),
         }
     }
@@ -583,7 +622,6 @@ impl<'a> Route<'a> {
             }
             Some(Notice::Connected(path)) => {
                 d.active = true;
-                a.probe = None;
                 a.reset_sample();
                 a.stats.path = path;
                 a.stats.negotiating = false;
@@ -591,9 +629,7 @@ impl<'a> Route<'a> {
                     let _ = self.sink.try_send(Update::Stats(a.sid.clone(), a.stats));
                 }
                 if a.decoder.is_none() {
-                    self.sink
-                        .try_send(Update::Path(a.sid.clone(), path))
-                        .map_err(|_| LOST)?;
+                    self.sink.try_send(Update::Path(a.sid.clone(), path))?;
                     // Clear possible modifiers left on the slower relay before cutover.
                     return forward(
                         self.sink,
@@ -613,6 +649,7 @@ impl<'a> Route<'a> {
                 let lost = lost_packets.saturating_sub(d.previous.0);
                 d.previous = (lost_packets, sent_packets);
                 a.stats.rtt_ms = Some(rtt_ms);
+                a.last_rtt = Some(Instant::now());
                 if sent > 0 {
                     a.stats.loss = Some((100. * lost as f32 / sent as f32).min(100.));
                 }
@@ -765,9 +802,7 @@ impl<'a> Route<'a> {
                 }
                 if self.ready && tag.kind.starts_with("catalog_") {
                     let event = serde_json::from_str(&data).map_err(|_| INVALID)?;
-                    self.sink
-                        .try_send(Update::Catalog(event))
-                        .map_err(|_| LOST)?;
+                    self.sink.try_send(Update::Catalog(event))?;
                     return Ok(None);
                 }
                 if self.ready && (tag.kind.starts_with("file_") || tag.kind.starts_with("power_")) {
@@ -776,7 +811,7 @@ impl<'a> Route<'a> {
                     } else {
                         Update::Power(serde_json::from_str(&data).map_err(|_| INVALID)?)
                     };
-                    self.sink.try_send(message).map_err(|_| LOST)?;
+                    self.sink.try_send(message)?;
                     return Ok(None);
                 }
                 let msg: Signal = serde_json::from_str(&data).map_err(|_| INVALID)?;
@@ -933,11 +968,16 @@ impl<'a> Route<'a> {
                     Signal::Echo { sid, seq } => {
                         if let Some(a) = &mut self.active
                             && &a.sid == sid
-                            && let Some((expected, t)) = a.probe
-                            && expected == *seq
+                            && a.stats.path == MediaPath::Relay
+                            && let Some(index) = a.probes.iter().position(|(sent, _)| sent == seq)
                         {
-                            a.stats.rtt_ms = Some(t.elapsed().as_millis() as u32);
-                            a.probe = None;
+                            let elapsed = a.probes[index].1.elapsed();
+                            // A duplicate or older echo cannot overwrite this sample.
+                            a.probes.drain(..=index);
+                            if elapsed < RTT_TTL {
+                                a.stats.rtt_ms = Some(elapsed.as_millis() as u32);
+                                a.last_rtt = Some(Instant::now());
+                            }
                         }
                         return Ok(None);
                     }
@@ -951,9 +991,7 @@ impl<'a> Route<'a> {
                     && data.starts_with(b"LPF1")
                     && (49..=65584).contains(&data.len()) =>
             {
-                self.sink
-                    .try_send(Update::Chunk(data.to_vec()))
-                    .map_err(|_| LOST)?;
+                self.sink.try_send(Update::Chunk(data.to_vec()))?;
                 Ok(None)
             }
             Message::Binary(data) if data.len() > 36 => {
@@ -1005,7 +1043,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_initial_media_relay_and_explicit_fallback_when_the_peer_is_unreachable() {
-        let (events, updates) = async_channel::bounded(8);
+        let (events, updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let packets = connected(&mut route, &sid, false);
@@ -1021,7 +1059,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(reply.is_text());
-        assert!(matches!(updates.try_recv(),Ok(Update::Path(id,MediaPath::Relay)) if id==sid));
+        assert!(
+            matches!(updates.control.try_recv(),Ok(Update::Path(id,MediaPath::Relay)) if id==sid)
+        );
         assert!(matches!(
             route.outgoing(frame()).unwrap(),
             Some(Message::Binary(_))
@@ -1034,7 +1074,7 @@ mod tests {
 
     #[tokio::test]
     async fn busy_lan_writer_keeps_only_the_newest_profile_frame() {
-        let (events, _updates) = async_channel::bounded(8);
+        let (events, _updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let packets = connected(&mut route, &sid, false);
@@ -1051,7 +1091,7 @@ mod tests {
 
     #[tokio::test]
     async fn avc_host_preserves_order_then_stops_once_on_direct_overflow() {
-        let (events, updates) = async_channel::bounded(8);
+        let (events, updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let _legacy = connected(&mut route, &sid, false);
@@ -1066,7 +1106,7 @@ mod tests {
         for i in 0..VIDEO_QUEUE {
             route.outgoing(frame(i)).unwrap();
         }
-        assert!(updates.is_empty());
+        assert!(updates.control.is_empty());
         for i in 0..VIDEO_QUEUE {
             assert_eq!(
                 packets.try_recv().unwrap(),
@@ -1077,9 +1117,9 @@ mod tests {
             route.outgoing(frame(i)).unwrap();
         }
         assert!(
-            matches!(updates.try_recv(), Ok(Update::Message(Signal::AvcStop {sid:id})) if id==sid)
+            matches!(updates.control.try_recv(), Ok(Update::Message(Signal::AvcStop {sid:id})) if id==sid)
         );
-        assert!(updates.is_empty());
+        assert!(updates.control.is_empty());
         let a = route.active.as_ref().unwrap();
         assert!(!a.avc && a.stats.path == MediaPath::Lan);
         for i in 0..VIDEO_QUEUE {
@@ -1099,7 +1139,7 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_requires_current_negotiated_host_and_is_coalesced() {
-        let (events, updates) = async_channel::bounded(8);
+        let (events, updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let refresh = json!({"type":"avc_refresh","sid":sid});
@@ -1123,25 +1163,25 @@ mod tests {
                 json!({"type":"started","sid":sid,"v":v,"avc":avc,"avc_recovery":can_repair}),
             );
             assert!(matches!(
-                updates.try_recv(),
+                updates.control.try_recv(),
                 Ok(Update::Message(Signal::Started { .. }))
             ));
             receive(&mut route, json!({"type":"avc_refresh","sid":"other"}));
-            assert!(updates.is_empty());
+            assert!(updates.control.is_empty());
             receive(&mut route, refresh.clone());
             receive(&mut route, refresh.clone());
             if v == 2 && avc && can_repair && !viewer {
                 assert!(
-                    matches!(updates.try_recv(),Ok(Update::Message(Signal::AvcRefresh{sid:id})) if id==sid)
+                    matches!(updates.control.try_recv(),Ok(Update::Message(Signal::AvcRefresh{sid:id})) if id==sid)
                 );
             }
-            assert!(updates.is_empty());
+            assert!(updates.control.is_empty());
         }
     }
 
     #[tokio::test]
     async fn direct_overflow_suppresses_dependents_until_the_replacement() {
-        let (events, updates) = async_channel::bounded(8);
+        let (events, updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let packets = connected(&mut route, &sid, false); // one slot
@@ -1153,7 +1193,7 @@ mod tests {
             route.outgoing(Outbound::Frame(p.clone())).unwrap();
         }
         assert!(matches!(
-            updates.try_recv(),
+            updates.control.try_recv(),
             Ok(Update::Message(Signal::AvcRefresh { .. }))
         ));
         assert_eq!(packets.try_recv().unwrap(), p);
@@ -1166,13 +1206,13 @@ mod tests {
         assert_eq!(packets.try_recv().unwrap(), key);
         route.outgoing(Outbound::Frame(p.clone())).unwrap();
         assert_eq!(packets.try_recv().unwrap(), p);
-        assert!(updates.is_empty());
+        assert!(updates.control.is_empty());
     }
 
     #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
     #[tokio::test]
     async fn missing_initial_reference_requests_one_wss_refresh() {
-        let (events, _updates) = async_channel::bounded(8);
+        let (events, _updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         route.ready = true;
@@ -1212,7 +1252,7 @@ mod tests {
 
     #[tokio::test]
     async fn avc_stop_applies_only_to_current_negotiated_host() {
-        let (events, updates) = async_channel::bounded(8);
+        let (events, updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let stop = json!({"type":"avc_stop","sid":sid});
@@ -1223,18 +1263,18 @@ mod tests {
         receive(&mut route, stop.clone());
         route.active.as_mut().unwrap().avc = true;
         receive(&mut route, json!({"type":"avc_stop","sid":"stale"}));
-        assert!(updates.is_empty());
+        assert!(updates.control.is_empty());
         receive(&mut route, stop.clone());
         receive(&mut route, stop);
         assert!(
-            matches!(updates.try_recv(), Ok(Update::Message(Signal::AvcStop {sid:id})) if id==sid)
+            matches!(updates.control.try_recv(), Ok(Update::Message(Signal::AvcStop {sid:id})) if id==sid)
         );
-        assert!(updates.is_empty());
+        assert!(updates.control.is_empty());
     }
 
     #[tokio::test]
     async fn malformed_avc_requests_one_still_repair_and_keeps_the_session() {
-        let (events, updates) = async_channel::bounded(8);
+        let (events, updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let video = || Message::binary(format!("{sid}LPH1").into_bytes());
@@ -1247,7 +1287,7 @@ mod tests {
                 json!({"type":"started","sid":sid,"v":version,"same":false,"avc":enabled}),
             );
             assert!(matches!(
-                updates.try_recv(),
+                updates.control.try_recv(),
                 Ok(Update::Message(Signal::Started { .. }))
             ));
             assert!(route.incoming(video()).unwrap().is_none());
@@ -1273,7 +1313,7 @@ mod tests {
         assert!(route.incoming(video()).unwrap().is_none());
         route.tick(&mut replies).unwrap();
         assert!(replies.is_empty());
-        while updates.try_recv().is_ok() {}
+        while updates.control.try_recv().is_ok() {}
         let mut still = sid.as_bytes().to_vec();
         image::codecs::jpeg::JpegEncoder::new(&mut still)
             .encode_image(&image::RgbImage::new(64, 64))
@@ -1282,13 +1322,13 @@ mod tests {
         assert!(!route.active.as_ref().unwrap().stats.avc);
         assert!(
             matches!(timeout(Duration::from_secs(2),updates.recv()).await.unwrap(),
-            Ok(Update::Image(id,_,_,_)) if id==sid)
+            Ok(Update::Image(id,_,_)) if id==sid)
         );
     }
 
     #[tokio::test]
     async fn input_pressure_preserves_fifo_and_does_not_block_revocation() {
-        let (events, _updates) = async_channel::bounded(8);
+        let (events, _updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let packets = connected(&mut route, &sid, true);
@@ -1340,7 +1380,7 @@ mod tests {
 
     #[tokio::test]
     async fn stalled_input_times_out_to_relay_without_replaying_old_commands() {
-        let (events, _updates) = async_channel::bounded(8);
+        let (events, _updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let packets = connected(&mut route, &sid, true);
@@ -1366,62 +1406,136 @@ mod tests {
         assert!(route.can_send() && packets.is_closed());
     }
 
+    fn still(sid: &str, width: u32, base: Option<u32>) -> Vec<u8> {
+        let mut packet = sid.as_bytes().to_vec();
+        image::codecs::jpeg::JpegEncoder::new(&mut packet)
+            .encode_image(&image::RgbImage::new(width, 24))
+            .unwrap();
+        if let Some(id) = base {
+            let mut marker = vec![0xff, 0xef, 0x00, 0x0e];
+            marker.extend(crate::live::dimensions::key_marker((width, 24), id).unwrap());
+            packet.splice(38..38, marker);
+        }
+        packet
+    }
+
     #[tokio::test]
     async fn busy_ui_preserves_control_messages_and_the_last_still_frame() {
-        let (events, updates) = async_channel::bounded(3);
+        let (events, updates) = event_channels(3);
         let sid = uuid::Uuid::new_v4().to_string();
         let decoder = Decoder::start(sid.clone(), events.clone(), false, false, false, None);
-        let frame = |width| {
-            let mut packet = sid.as_bytes().to_vec();
-            image::codecs::jpeg::JpegEncoder::new(&mut packet)
-                .encode_image(&image::RgbImage::new(width, 24))
-                .unwrap();
-            packet
-        };
         timeout(Duration::from_secs(3), async {
-            for newer in [false, true] {
-                for _ in 0..3 {
-                    assert!(events.try_send(Update::Message(Signal::Pong)).is_ok());
-                }
+            for _ in 0..3 {
+                events.try_send(Update::Message(Signal::Pong)).unwrap();
+            }
+            // Wait for each decode so this tests the output slot, not JPEG
+            // coalescing in the decoder's input queue.
+            for (i, width) in [32, 48, 64].into_iter().enumerate() {
                 decoder
                     .frames
-                    .force_send(Picture {
-                        bytes: frame(32),
+                    .try_send(Picture {
+                        bytes: still(&sid, width, None),
                         replacement: false,
                     })
                     .unwrap();
-                while !decoder.frames.is_empty() {
+                while decoder.decoded.load(Ordering::Acquire) <= i as u32 {
                     tokio::task::yield_now().await;
                 }
-                if newer {
-                    decoder
-                        .frames
-                        .force_send(Picture {
-                            bytes: frame(64),
-                            replacement: false,
-                        })
-                        .unwrap();
-                }
-                for _ in 0..3 {
-                    assert!(matches!(
-                        updates.try_recv(),
-                        Ok(Update::Message(Signal::Pong))
-                    ));
-                }
-                let expected = if newer { 64 } else { 32 };
-                assert!(
-                    matches!(updates.recv().await, Ok(Update::Image(id,image,_,_))
-                    if id == sid && image.size(0).width.0 == expected)
-                );
             }
+            for _ in 0..3 {
+                assert!(matches!(
+                    updates.recv().await,
+                    Ok(Update::Message(Signal::Pong))
+                ));
+            }
+            assert!(matches!(updates.recv().await,Ok(Update::Image(id,image,_))
+                if id==sid && image.size(0).width.0==64));
+            assert!(updates.latest.take().is_none());
         })
         .await
         .unwrap();
     }
 
     #[tokio::test]
+    async fn reference_ack_bypasses_ui_and_grant_end_discards_unseen_frames() {
+        let (events, updates) = event_channels(8);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let mut route = Route::new("1234567890", &events);
+        route.ready = true;
+        route.waiting = Some(sid.clone());
+        receive(
+            &mut route,
+            json!({"type":"started","sid":sid,"v":2,"same":false,"regions":true}),
+        );
+        route
+            .incoming(Message::binary(still(&sid, 64, Some(42))))
+            .unwrap();
+        let reply = timeout(Duration::from_secs(2), route.next_media())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let ack: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+        assert_eq!(ack, json!({"type":"frame_ack","sid":sid,"base":42}));
+        receive(
+            &mut route,
+            json!({"type":"ended","sid":sid,"reason":"closed"}),
+        );
+        assert!(updates.latest.take().is_none());
+        assert!(matches!(
+            updates.recv().await,
+            Ok(Update::Message(Signal::Started { .. }))
+        ));
+        assert!(matches!(
+            updates.recv().await,
+            Ok(Update::Message(Signal::Ended { .. }))
+        ));
+    }
+
+    #[tokio::test]
+    async fn relay_accepts_slow_echo_and_expires_stale_measurements() {
+        let (events, _updates) = event_channels(8);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let mut route = Route::new("1234567890", &events);
+        route.ready = true;
+        route.waiting = Some(sid.clone());
+        receive(
+            &mut route,
+            json!({"type":"started","sid":sid,"v":2,"same":false}),
+        );
+        let tick = |route: &mut Route<'_>| {
+            let probe = route.tick(&mut Default::default()).unwrap().unwrap();
+            let mut echo: serde_json::Value =
+                serde_json::from_str(probe.to_text().unwrap()).unwrap();
+            echo["type"] = json!("echo");
+            echo
+        };
+        let slow = tick(&mut route);
+        route.active.as_mut().unwrap().probes[0].1 = Instant::now() - Duration::from_millis(1200);
+        let old = tick(&mut route);
+        receive(&mut route, slow);
+        assert!(
+            route
+                .active
+                .as_ref()
+                .unwrap()
+                .stats
+                .rtt_ms
+                .is_some_and(|rtt| rtt >= 1200)
+        );
+        let fresh = tick(&mut route);
+        receive(&mut route, fresh);
+        let a = route.active.as_mut().unwrap();
+        assert!(a.probes.is_empty());
+        a.last_rtt = Some(Instant::now() - RTT_TTL);
+        tick(&mut route);
+        receive(&mut route, old);
+        assert_eq!(route.active.as_ref().unwrap().stats.rtt_ms, None);
+    }
+
+    #[tokio::test]
     async fn host_switches_only_after_acceptance_and_never_replays_delayed_inputs() {
-        let (events, updates) = async_channel::bounded(32);
+        let (events, updates) = event_channels(32);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let started = json!({"type":"started","sid":sid,"v":2,"same":true});
@@ -1446,15 +1560,15 @@ mod tests {
         route
             .on_lan(Some(Notice::Connected(MediaPath::Lan)))
             .unwrap();
-        while updates.try_recv().is_ok() {}
+        while updates.control.try_recv().is_ok() {}
         let input = json!({"type":"input","sid":sid,"event":Input::Move{x:32,y:50}});
         receive(&mut route, input.clone());
-        assert!(updates.is_empty());
+        assert!(updates.control.is_empty());
         route
             .on_lan(Some(Notice::Data(input.to_string().into_bytes())))
             .unwrap();
         assert!(matches!(
-            updates.try_recv(),
+            updates.control.try_recv(),
             Ok(Update::Message(Signal::Input {
                 event: Input::Move { x: 32, .. },
                 ..
@@ -1466,23 +1580,23 @@ mod tests {
             "relay"
         );
         assert!(matches!(
-            updates.try_recv(),
+            updates.control.try_recv(),
             Ok(Update::Message(Signal::Input {
                 event: Input::Release,
                 ..
             }))
         ));
         assert!(matches!(
-            updates.try_recv(),
+            updates.control.try_recv(),
             Ok(Update::Path(_, MediaPath::Relay))
         ));
         route
             .on_lan(Some(Notice::Data(input.to_string().into_bytes())))
             .unwrap();
-        assert!(updates.is_empty());
+        assert!(updates.control.is_empty());
         receive(&mut route, input);
         assert!(matches!(
-            updates.try_recv(),
+            updates.control.try_recv(),
             Ok(Update::Message(Signal::Input {
                 event: Input::Move { .. },
                 ..
@@ -1503,7 +1617,7 @@ mod tests {
 
     #[tokio::test]
     async fn viewer_feedback_tracks_received_and_decoded_frames_without_replacing_probe() {
-        let (events, _updates) = async_channel::bounded(32);
+        let (events, _updates) = event_channels(32);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         receive(&mut route, json!({"type":"ready","id":"1234567890"}));
@@ -1537,7 +1651,7 @@ mod tests {
 
     #[tokio::test]
     async fn tailnet_video_bypasses_relay_and_resets_measurements_on_fallback() {
-        let (events, updates) = async_channel::bounded(16);
+        let (events, updates) = event_channels(16);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let direct = connected(&mut route, &sid, false);
@@ -1545,11 +1659,11 @@ mod tests {
             .on_lan(Some(Notice::Connected(MediaPath::Tailnet)))
             .unwrap();
         assert!(matches!(
-            updates.try_recv(),
+            updates.control.try_recv(),
             Ok(Update::Path(_, MediaPath::Tailnet))
         ));
         assert!(matches!(
-            updates.try_recv(),
+            updates.control.try_recv(),
             Ok(Update::Message(Signal::Input {
                 event: Input::Release,
                 ..
@@ -1565,17 +1679,17 @@ mod tests {
         assert_eq!(direct.try_recv().unwrap(), frame);
         let feedback = json!({"type":"feedback","sid":sid,"kbps":1000,"received":9,"decoded":8,"decode_ms":11});
         receive(&mut route, feedback.clone());
-        assert!(updates.is_empty());
+        assert!(updates.control.is_empty());
         let a = route.active.as_mut().unwrap();
         a.feedback = true;
         a.stats.kbps = 1000.;
         let mut stale = feedback.clone();
         stale["sid"] = json!("different");
         receive(&mut route, stale);
-        assert!(updates.is_empty());
+        assert!(updates.control.is_empty());
         receive(&mut route, feedback);
         assert!(matches!(
-            updates.try_recv(),
+            updates.control.try_recv(),
             Ok(Update::Message(Signal::Feedback { kbps: 1000, .. }))
         ));
         route.on_lan(None).unwrap();
@@ -1590,7 +1704,7 @@ mod tests {
 
     #[tokio::test]
     async fn viewer_uses_relay_for_other_accounts_and_discards_stale_end_and_echo() {
-        let (events, _updates) = async_channel::bounded(32);
+        let (events, _updates) = event_channels(32);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         receive(&mut route, json!({"type":"ready","id":"1234567890"}));
@@ -1632,7 +1746,7 @@ mod tests {
 
     #[tokio::test]
     async fn desktop_tools_use_typed_wss_messages_and_never_enter_the_frame_decoder() {
-        let (events, updates) = async_channel::bounded(12);
+        let (events, updates) = event_channels(12);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         receive(
@@ -1640,7 +1754,7 @@ mod tests {
             json!({"type":"ready","id":"1234567890","tools":true}),
         );
         assert!(matches!(
-            updates.try_recv(),
+            updates.control.try_recv(),
             Ok(Update::Message(Signal::Ready { tools: true, .. }))
         ));
         let rid = "b".repeat(32);
@@ -1649,12 +1763,12 @@ mod tests {
             json!({"type":"catalog_offer","peer":"1234567891","rid":rid}),
         );
         assert!(
-            matches!(updates.try_recv(),Ok(Update::Catalog(crate::catalog::Event::Offer{peer,..})) if peer=="1234567891")
+            matches!(updates.control.try_recv(),Ok(Update::Catalog(crate::catalog::Event::Offer{peer,..})) if peer=="1234567891")
         );
         let large = json!({"type":"catalog_result","rid":rid,"apps":[{"id":"c".repeat(32),"name":"预览","icon":"A".repeat(6000)}]});
         receive(&mut route, large);
         assert!(
-            matches!(updates.try_recv(),Ok(Update::Catalog(crate::catalog::Event::Result{apps,..})) if apps.len()==1)
+            matches!(updates.control.try_recv(),Ok(Update::Catalog(crate::catalog::Event::Result{apps,..})) if apps.len()==1)
         );
         assert!(
             route
@@ -1665,7 +1779,7 @@ mod tests {
         );
         receive(&mut route, json!({"type":"power_ended","reason":"busy"}));
         assert!(matches!(
-            updates.try_recv(),
+            updates.control.try_recv(),
             Ok(Update::Power(crate::power::Event::Ended { sid: None, .. }))
         ));
         receive(
@@ -1673,7 +1787,7 @@ mod tests {
             json!({"type":"file_offer","id":"1234567891","peer":"Work","sid":sid,"name":"note.txt","size":1,"sha256":"0".repeat(64)}),
         );
         assert!(matches!(
-            updates.try_recv(),
+            updates.control.try_recv(),
             Ok(Update::File(crate::transfer::Event::FileOffer {
                 size: 1,
                 ..
@@ -1688,7 +1802,7 @@ mod tests {
             .unwrap()
             .unwrap();
         route.incoming(wire).unwrap();
-        assert!(matches!(updates.try_recv(),Ok(Update::Chunk(data)) if data==packet));
+        assert!(matches!(updates.control.try_recv(),Ok(Update::Chunk(data)) if data==packet));
         receive(&mut route, json!({"type":"waiting","sid":sid}));
         receive(
             &mut route,

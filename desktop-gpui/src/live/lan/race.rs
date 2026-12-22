@@ -41,37 +41,52 @@ async fn authenticate(
     Ok(Channel { conn, tx, rx })
 }
 
+// Try each adapter in turn, but do not let a fast overlay handshake
+// pre-empt a second on-link peer that has not even been attempted yet.
+pub(super) fn schedule(paths: &[Path]) -> Vec<(&Path, SocketAddrV4, Duration)> {
+    let mut plan = Vec::new();
+    let mut delay = Duration::ZERO;
+    for overlay in [false, true] {
+        if !plan.is_empty() {
+            delay += Duration::from_millis(40);
+        }
+        for index in 0..MAX_ADDRS {
+            for path in paths {
+                if let Some(&addr) = path.peers.get(index)
+                    && candidates::is_tailnet(*addr.ip()) == overlay
+                {
+                    plan.push((path, addr, delay));
+                    delay += Duration::from_millis(20);
+                }
+            }
+        }
+    }
+    plan
+}
+
 pub(super) async fn dial(
     paths: Vec<Path>,
     config: quinn::ClientConfig,
     cert: &CertificateDer<'static>,
 ) -> Result<Channel> {
     let attempts = FuturesUnordered::new();
-    // Give the preferred pair a small head start, then alternate adapters.
-    // Even the last of 4 x 4 pairs starts within 600 ms of the first one.
-    for index in 0..MAX_ADDRS {
-        for path in &paths {
-            let Some(&addr) = path.peers.get(index) else {
-                continue;
-            };
-            let delay = Duration::from_millis(40 * attempts.len() as u64);
-            let mut config = config.clone();
-            if candidates::is_tailnet(*addr.ip()) {
-                config.transport_config(settings(true, true));
-            }
-            attempts.push(async move {
-                if !delay.is_zero() {
-                    tokio::time::sleep(delay).await;
-                }
-                let conn = path
-                    .endpoint
-                    .connect_with(config, addr.into(), DNS)
-                    .map_err(|_| UNAVAILABLE)?
-                    .await
-                    .map_err(handshake_error)?;
-                authenticate(conn, addr, cert, true).await
-            });
+    for (path, addr, delay) in schedule(&paths) {
+        let mut config = config.clone();
+        if candidates::is_tailnet(*addr.ip()) {
+            config.transport_config(settings(true, true));
         }
+        attempts.push(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let conn = path
+                .endpoint
+                .connect_with(config, addr.into(), DNS)
+                .map_err(|_| UNAVAILABLE)?
+                .await
+                .map_err(handshake_error)?;
+            authenticate(conn, addr, cert, true).await
+        });
     }
     first_verified(attempts).await
 }

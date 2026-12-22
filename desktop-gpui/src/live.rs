@@ -522,15 +522,7 @@ impl Desktop {
             Update::Message(Signal::AppResult { sid, app, ok }) if self.live.sid == sid => {
                 self.app_result(app, ok, cx);
             }
-            Update::Image(sid, image, source, ack)
-                if self.live.viewing() && self.live.sid == sid =>
-            {
-                if self.live.regions
-                    && let Some(base) = ack
-                {
-                    self.live
-                        .signal(json!({"type":"frame_ack","sid":sid,"base":base}));
-                }
+            Update::Image(sid, image, source) if self.live.viewing() && self.live.sid == sid => {
                 self.live.source_size = source;
                 if let Some(app) = self.live.pending_app.take() {
                     self.start_pending_app(app, cx);
@@ -808,7 +800,7 @@ mod tests {
             assert!(actions.is_empty());
             for _ in 0..2 {
                 let frame=Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(8,8))]));
-                v.receive_live(Update::Image(sid.clone(),frame,None,None),cx);
+                v.receive_live(Update::Image(sid.clone(),frame,None),cx);
             }
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="app" && msg["app"]==app.id));
             assert!(actions.is_empty());
