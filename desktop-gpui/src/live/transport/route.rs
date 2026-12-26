@@ -509,6 +509,7 @@ impl Active {
                 .flatten();
             #[cfg(feature = "office-observer")]
             crate::live::office::received(data.len(), self.stats.path);
+            self.stats.received_any = true;
             self.stats.avc = predictive;
             self.bytes += data.len() as u64;
             self.frames += 1;
@@ -1812,6 +1813,7 @@ mod tests {
             }
             let a = route.active.as_ref().unwrap();
             assert_eq!(a.stats.avc, version == 2 && enabled);
+            assert_eq!(a.stats.received_any, version == 2 && enabled);
             assert_eq!(a.frames, u32::from(a.stats.avc));
         }
         let decoder = route.active.as_ref().unwrap().decoder.as_ref().unwrap();
@@ -1846,6 +1848,7 @@ mod tests {
         route.incoming(Message::binary(still)).unwrap();
         let still = route.active.as_ref().unwrap().stats;
         assert!(!still.avc);
+        assert!(still.received_any);
         assert_eq!(still.frame_format(), "JPEG");
         assert_eq!(still.video_status(), waiting.video_status());
         assert!(

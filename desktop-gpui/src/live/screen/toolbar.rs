@@ -239,6 +239,20 @@ impl Desktop {
             },
         )
     }
+
+    // Use one label for the floating readout and the control center. A
+    // default Stats before the first frame is not evidence of JPEG output.
+    pub(super) fn frame_summary(&self) -> String {
+        if self.live.image.is_none() || !self.live.stats.received_any {
+            return self.frame_size_label();
+        }
+        format!(
+            "{} · {}",
+            self.frame_size_label(),
+            self.live.stats.frame_format()
+        )
+    }
+
     // An empty sample can be normal. The viewer cannot tell whether the
     // desktop is stationary or the next picture is delayed in transit.
     pub(super) fn quiet_note(&self) -> Option<&'static str> {
@@ -274,11 +288,15 @@ impl Desktop {
             .when_some(reason, |overlay, text| {
                 overlay.child(div().text_color(rgb(0xffdfa3)).child(text))
             })
-            .child(
-                div()
-                    .text_color(rgb(0xcbddf9))
-                    .child(self.frame_size_label()),
-            )
+            .child(div().text_color(rgb(0xcbddf9)).child(self.frame_summary()))
+            .when_some(stats.video_status(), |r, status| {
+                let color = if stats.video_decoder == crate::live::VideoDecoder::Stopped {
+                    0xffdfa3
+                } else {
+                    0xcbddf9
+                };
+                r.child(div().text_color(rgb(color)).child(status))
+            })
             .when_some(stats.region_pct, |r, pct| {
                 r.child(
                     h_flex()

@@ -338,7 +338,13 @@ impl Desktop {
             format!("实收画面　{}", self.frame_size_label()),
             format!(
                 "传输格式　{}",
-                if s.avc {
+                if !s.received_any {
+                    if l.image.is_none() {
+                        "等待画面"
+                    } else {
+                        "等待统计"
+                    }
+                } else if s.avc {
                     s.frame_format()
                 } else if l.atlas {
                     "JPEG · 多区域与滚动"
@@ -624,14 +630,7 @@ impl Desktop {
                                 let (prepaint, zoom) = c.prepaint.report(cx);
                                 [
                                     ("连接方式", route(stats).to_owned()),
-                                    (
-                                        "画面",
-                                        format!(
-                                            "{} · {}",
-                                            self.frame_size_label(),
-                                            stats.frame_format()
-                                        ),
-                                    ),
+                                    ("画面", self.frame_summary()),
                                     ("接收帧率", format!("{:.0} fps", stats.received_fps)),
                                     ("解码帧率", format!("{:.0} fps", stats.fps)),
                                     ("窗口预绘", format!("{prepaint} fps")),

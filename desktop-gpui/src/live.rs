@@ -120,6 +120,8 @@ enum VideoDecoder {
 
 #[derive(Default, Clone, Copy)]
 struct Stats {
+    // A grant or a route notice can precede the first media sample.
+    received_any: bool,
     avc: bool,
     video_decoder: VideoDecoder,
     path: MediaPath,

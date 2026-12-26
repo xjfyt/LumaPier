@@ -247,6 +247,7 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
                 v.live.modern = true;
                 v.settings.reduce_motion = true;
                 v.live.atlas = true;
+                v.live.stats.received_any = true;
                 v.live.regions = true;
                 v.live.sid = "test-session".into();
                 v.live.source_size = Some((2560, 1440));
@@ -306,12 +307,21 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
             v.live.stats.fps = 0.;
             v.live.stats.received_fps = 0.;
             let waiting = v.diagnostics_summary(cx);
+            assert_eq!(v.frame_summary(), "2560 × 1440 · 等待 JPEG");
             assert!(waiting.contains("传输格式　等待 JPEG"));
             assert!(!waiting.contains("静止时可能没有新帧"));
             v.live.stats.avc = false;
+            assert_eq!(v.frame_summary(), "2560 × 1440 · JPEG");
             assert!(v.diagnostics_summary(cx).contains("JPEG · 多区域与滚动"));
             assert!(v.quiet_note().is_some());
             v.live.stats = Default::default();
+            let previous = v.live.image.take();
+            assert_eq!(v.frame_summary(), "等待画面");
+            assert!(v.diagnostics_summary(cx).contains("传输格式　等待画面"));
+            v.live.image = previous;
+            assert_eq!(v.frame_summary(), "2560 × 1440");
+            let early = v.diagnostics_summary(cx);
+            assert!(early.contains("传输格式　等待统计") && !early.contains("JPEG"));
             v.live.stats.relay_reason = Some("error user@example.invalid 192.0.2.1:12345");
         });
     });
@@ -615,6 +625,9 @@ fn center_gallery() {
             ("bw", true, false, Bandwidth),
             ("tools", true, false, Tools),
             ("more", true, false, More),
+            ("hud-stopped", true, false, More),
+            ("hud-wait", true, false, More),
+            ("hud-video", true, false, More),
             ("legacy", false, false, Display),
             ("preset", false, true, Display),
         ] {
@@ -625,9 +638,29 @@ fn center_gallery() {
                     v.live.phase = Phase::Viewing;
                     v.live.peer = "设计工作站".into();
                     v.live.stats = crate::live::Stats::default();
+                    v.live.stats.received_any = true;
                     if mode == "more" {
                         v.live.stats.path = crate::live::MediaPath::Tailnet;
                         v.live.stats.region_pct = Some(80);
+                    }
+                    let hud = mode.starts_with("hud-");
+                    if hud {
+                        let stats = &mut v.live.stats;
+                        stats.elapsed = 46;
+                        stats.avc = mode != "hud-stopped";
+                        if mode == "hud-video" {
+                            stats.path = crate::live::MediaPath::Lan;
+                            stats.received_fps = 30.;
+                            stats.fps = 29.;
+                            #[cfg(windows)]
+                            {
+                                stats.video_decoder = crate::live::VideoDecoder::SystemMemory;
+                            }
+                        } else {
+                            stats.video_decoder = crate::live::VideoDecoder::Stopped;
+                            stats.relay_reason = Some(crate::live::lan::TIMEOUT);
+                            stats.region_pct = (!stats.avc).then_some(80);
+                        }
                     }
                     v.live.modern = modern;
                     v.live.regions = modern;
@@ -635,7 +668,8 @@ fn center_gallery() {
                     v.live.controls.section = Some(section);
                     v.live.tools = true;
                     v.live.source_size = modern.then_some((1920, 1080));
-                    v.live.controls.menu = true;
+                    v.live.controls.menu = !hud;
+                    v.live.controls.diagnostics = hud;
                     v.live.controls.preset = preset;
                     let (w, h) = if modern { (1920, 1080) } else { (1600, 900) };
                     v.live.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(
