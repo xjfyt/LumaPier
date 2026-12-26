@@ -267,6 +267,8 @@ impl Decoder {
                     start.elapsed().as_micros().min(u32::MAX as u128) as u32,
                     Ordering::Relaxed,
                 );
+                #[cfg(feature = "office-observer")]
+                crate::live::office::decoded();
                 let update = Update::Image(sid.clone(), image, source);
                 let old = {
                     let mut frame = sink.latest.frame.lock().unwrap_or_else(|e| e.into_inner());
@@ -396,6 +398,8 @@ impl Active {
             if predictive && !self.avc {
                 return Ok(None);
             }
+            #[cfg(feature = "office-observer")]
+            crate::live::office::received(data.len(), self.stats.path);
             self.stats.avc = predictive;
             self.bytes += data.len() as u64;
             self.frames += 1;

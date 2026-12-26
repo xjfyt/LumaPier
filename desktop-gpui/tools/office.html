@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>LumaPier · 办公实测</title>
+<style>
+*{box-sizing:border-box}
+:root{--probe:48px;--nav:58px;--left:208px;--ink:#192e49;--sub:#64778e;--line:#dce4ed;--blue:#164ce3;--red:#d63834;--teal:#087c68;--mono:Consolas,"Cascadia Code",monospace}
+body{margin:0;overflow:hidden;background:#eef2f6;color:var(--ink);font:14px/1.5 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+h1,h2,h3,p,pre{margin:0}
+h1{font-size:23px;letter-spacing:.2px} h2{font-size:16px} h3{font-size:14px}
+small{font-size:12px;color:var(--sub)} b{font-weight:600}
+.mono,.grid,.file,path{font-family:var(--mono)}
+#bar{position:fixed;inset:0 0 auto;background:#142337;height:var(--probe);overflow:hidden;display:flex;align-items:center;z-index:8;white-space:nowrap}
+#meter{display:block;flex:none;image-rendering:pixelated}
+#signal{margin:0 17px;color:#d4e0ec;font-size:min(13px,calc(var(--probe)*.46));letter-spacing:.3px}
+#flag{background:#59708a;color:white;padding:2px 10px;margin-right:10px;border-radius:3px;font-weight:700}
+body[data-bit="1"] #flag{background:#00bda4;color:#062d2b}
+nav{position:fixed;inset:var(--probe) 0 auto;height:var(--nav);display:flex;align-items:center;background:white;border-bottom:1px solid var(--line);z-index:5}
+.brand{display:flex;gap:11px;align-items:center;padding-left:24px;width:var(--left);font-size:18px;font-weight:700}
+.brand svg{width:29px;height:29px}
+.tabs{display:flex;align-items:center;gap:24px;padding-left:24px;height:100%;color:#53647b}
+.tabs strong{color:var(--blue);height:100%;display:flex;align-items:center;border-bottom:3px solid}
+#keys{margin-left:auto;display:flex;align-items:center;padding-right:22px;gap:13px;font-size:12px;color:#566b84}
+kbd{display:inline-flex;align-items:center;justify-content:center;min-width:22px;padding:2px 5px;margin-right:5px;font:600 12px var(--mono);background:#f5f8fc;border:1px solid #cfdae6;border-radius:4px;color:#16345b}
+aside{position:fixed;inset:calc(var(--probe) + var(--nav)) auto 0 0;background:#f8fafc;width:var(--left);border-right:1px solid var(--line);padding:24px 15px 0;overflow:hidden}
+aside h3{padding:4px 11px 11px} aside .item{display:flex;align-items:center;gap:10px;padding:8px 12px;color:#536881;border-radius:5px;margin:3px 0}
+aside .item span{font-family:var(--mono);font-size:15px;width:16px;text-align:center}
+aside .item small{margin-left:auto} aside .selected{color:#2257d8;font-weight:600;background:#e5edff}
+hr{height:1px;border:none;background:var(--line);margin:18px auto}
+.note{font-size:12px;color:var(--sub);padding:5px 11px;line-height:1.85}
+.note strong{color:#334a67} .note p{margin-bottom:9px}
+#scroll{position:fixed;inset:calc(var(--probe) + var(--nav)) 0 0 var(--left);overflow-y:auto;scroll-behavior:auto;overscroll-behavior:none;scrollbar-gutter:stable;background:#f0f3f7}
+main{padding:20px 26px 24px;margin:0 auto;max-width:1960px}
+.line{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.head{margin:0 0 18px}
+.crumb{font-size:12px;color:var(--sub);margin-bottom:4px}
+.tag{border:1px solid #d5deea;color:#334a68;font-size:13px;background:#fff;padding:7px 14px;border-radius:5px;display:inline-block}
+.tag + .tag{margin-left:9px}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:16px}
+.card,.sheet,.detail{border:1px solid var(--line);background:white;border-radius:7px;overflow:hidden;box-shadow:0 1px 2px #1e416005}
+.card{position:relative;padding:14px 17px 13px}
+.card strong{display:block;font-size:25px;line-height:1.2;margin:6px 0 5px}
+.card svg{width:38%;height:56px;position:absolute;right:14px;bottom:18px}
+.card small{font-size:12px}
+.red{color:var(--red)} .blue{color:var(--blue)} .ok{color:var(--teal)}
+#reports{display:grid;gap:16px}
+.group{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,24%,430px);gap:15px;height:606px;content-visibility:auto;contain-intrinsic-size:auto 606px}
+.sheet,.detail{min-width:0}
+.sheet-head{padding:12px 16px;border-bottom:1px solid var(--line);height:50px}
+.sheet-head small{white-space:nowrap}
+.grid{font-size:12.5px;line-height:1.15}
+.row{display:grid;grid-template-columns:78px minmax(115px,1.5fr) minmax(120px,1.25fr) 74px 79px 80px 80px 82px;align-items:center;min-height:34px;border-bottom:1px solid #e4eaf2}
+.row:nth-child(odd){background:#f9fbfd}
+.row>span{padding:1px 10px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.row>span:nth-child(n+5){text-align:right}
+.row .desc,.row .state,.row.labels{font-family:"Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+.row.labels{background:#f0f4f9;color:#59708b;font-size:12px;min-height:32px}
+.row.active{background:#edf4ff;box-shadow:inset 3px 0 0 #3479ee}
+.state:before{content:"";width:6px;height:6px;display:inline-block;background:currentColor;border-radius:50%;vertical-align:2px;margin-right:6px}
+.footer{font-size:12px;padding:11px 16px;color:#688098}
+.detail{display:flex;flex-direction:column}
+.detail .line{padding:13px 16px 10px}
+.chart{height:142px;margin:0 12px;display:block}
+.legend{display:flex;gap:16px;padding:0 16px 12px;color:#697d93;font-size:11.5px}
+.legend i{display:inline-block;width:10px;height:3px;vertical-align:3px;margin-right:5px;background:currentColor}
+.file{display:flex;align-items:center;justify-content:space-between;border-block:1px solid var(--line);padding:9px 14px;color:#586f8a;background:#f6f8fb;font-size:12px}
+pre{font:13px/1.6 var(--mono);padding:11px 12px;background:#fff;color:#253957;white-space:pre;overflow:hidden}
+pre i{color:#9aabbe;display:inline-block;width:29px;font-size:11px;font-style:normal;text-align:right;margin-right:12px;padding-right:10px;border-right:1px solid #e2eaf3}
+pre .fn{color:#7c37a4} pre .num{color:#bf312e} pre .comment{color:#18745f;font-size:12px}
+.footnote{border-top:1px solid #e7edf4;padding:9px 15px;color:#607895;font-size:12px;margin-top:auto}
+#floating{position:fixed;z-index:4;background:white;box-shadow:0 12px 30px #112c4939,0 0 0 1px #152d4c29;border-radius:7px;overflow:hidden;width:min(67vw,1020px);height:min(68vh,582px);top:0;left:0}
+#floating .title{display:flex;justify-content:space-between;background:#e6edf7;padding:9px 15px;font-size:13px;border-bottom:1px solid var(--line)}
+#floating .sheet{border:0;box-shadow:none;border-radius:0}
+#floating .row{grid-template-columns:70px minmax(88px,1.4fr) minmax(90px,1.2fr) 70px repeat(4,72px)}
+@media(max-width:1510px){:root{--left:178px}.row{grid-template-columns:67px minmax(96px,1.45fr) minmax(98px,1.35fr) 65px repeat(4,70px)}.row>span{padding:1px 7px}.tabs{gap:18px}.card svg{width:34%}main{padding-inline:18px}}
+@media(max-width:1310px){:root{--left:0px}aside{display:none}.brand{width:172px}.tabs{gap:16px;padding-left:0}.row{grid-template-columns:66px minmax(105px,1.45fr) minmax(100px,1.35fr) 68px repeat(4,72px)}.group{grid-template-columns:minmax(0,1fr) 305px}.card svg{width:30%}}
+@media(max-width:1130px){.tabs span:nth-child(n+3){display:none}.row,.row.labels{grid-template-columns:62px minmax(88px,1.2fr) minmax(88px,1fr) 60px repeat(3,66px)}.row span:nth-child(7){display:none}#floating .row{grid-template-columns:58px minmax(78px,1fr) minmax(88px,1fr) 60px repeat(3,66px)}.card svg{display:none}}
+@media(max-width:940px){.detail,.tabs{display:none}.group{grid-template-columns:minmax(0,1fr)}#keys{gap:8px}.tag:first-child{display:none}.card{padding:10px}.card strong{font-size:20px}}
+</style>
+</head>
+<body data-bit="0">
+<div id="bar"><canvas id="meter" width="912" height="48" aria-label="帧序号与反馈信号"></canvas><span id="signal"><b id="flag">反馈 0</b><span id="phase">静态基准</span>　·　<span id="frame">00000</span></span></div>
+<nav>
+  <div class="brand"><svg viewBox="0 0 30 30" aria-hidden="true"><rect x="0" y="0" width="30" height="30" fill="#1859da" rx="7"/><path d="M7 20V11L14 6V15Z" fill="#fff"/><path d="M16 24V15L23 10V19Z" fill="#90e8df"/></svg>交付工作台</div>
+  <div class="tabs"><strong>运行概览</strong><span>迭代计划</span><span>服务目录</span><span>变更记录</span></div>
+  <div id="keys"><span><kbd>1</kbd>文档滚动</span><span><kbd>2</kbd>快速滚动</span><span><kbd>3</kbd>复位</span><span><kbd>4</kbd>移动窗口</span><span><kbd>空格</kbd>反馈</span></div>
+</nav>
+<aside>
+  <h3>研发平台</h3>
+  <div class="item selected"><span>▥</span>服务概览</div>
+  <div class="item"><span>◇</span>交付清单<small>18</small></div>
+  <div class="item"><span>⌘</span>代码审阅<small>7</small></div>
+  <div class="item"><span>⊞</span>环境管理</div>
+  <div class="item"><span>↗</span>版本趋势</div>
+  <hr>
+  <h3>常用视图</h3>
+  <div class="item"><span class="blue">●</span>本周发布</div>
+  <div class="item"><span class="ok">●</span>稳定版本</div>
+  <div class="item"><span class="red">●</span>待复查</div>
+  <hr>
+  <div class="note"><p><strong>离线办公实测</strong><br>所有数据均为示例。按 F11 全屏，数字键切换场景。</p><p>按 1 等待 3 秒后滚动 20 秒。按 2 快速滚动 60 秒。按 4 移动窗口 15 秒。</p><p>结束后保留末帧，至少留出 4 秒观察文字。按 3 恢复基准页。</p><p>点击页面或按空格切换顶部反馈位。</p></div>
+</aside>
+<div id="scroll"><main>
+  <div class="line head"><div><div class="crumb">研发平台　/　运行概览　/　服务概览</div><h1>发布质量与运行趋势</h1></div><div><span class="tag">全部应用　⌄</span><span class="tag">2026 年 12 月 14 日　－　12 月 20 日</span></div></div>
+  <div class="metrics" id="metrics"></div>
+  <section id="reports"></section>
+</main></div>
+<div id="floating" hidden><div class="title"><b>变更记录　·　桌面应用</b><span>—　　 □　　 ×</span></div><div id="floating-content"></div></div>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const jobs = ['同步组件索引','核对订单账期','生成分析报表','刷新导航缓存','归档差异记录','获取目录摘要','合并库存条目','同步发货清单','重建月度视图','读取分区索引','批量生成标签','校验导入格式','刷新状态列表','汇总版本指标','更新变更摘要','预载查询结果','对齐显示比例','渲染明细视图'];
+const projects = ['catalog','reports','runtime','dispatch','client','gateway','worker','preview','editor','storage','metrics','billing'];
+const groups = ['核心服务','数据同步','前台应用','结算任务','图表渲染','文件处理','通知中心','搜索索引'];
+const shades = ['#2863ea','#078c87','#3477d7','#d04c3c'];
+const items = [['可用服务','128 / 132','↑ 4 个','ok'],['请求成功率','99.84%','↑ 0.09%','ok'],['P95 耗时','86 ms','↓ 13 ms','blue'],['待复查变更','12 项','↑ 3 项','red']];
+function points(seed,n,w,h,base=0){
+  return Array.from({length:n},(_,i)=>{
+    const scale=.48+.18*Math.sin(i*.42+seed*.75)+.12*Math.cos(i*.19+seed)+.14*Math.sin(i*2.1+seed*.32);
+    return `${Math.round(i*w/(n-1))},${Math.round(base+scale*h)}`;
+  }).join(' ');
+}
+el('metrics').innerHTML=items.map(([label,value,diff,cls],i)=>`<div class="card"><small>${label}</small><strong>${value}</strong><small class="${cls}">${diff}</small> <small>较上周</small><svg viewBox="0 0 120 55" preserveAspectRatio="none"><polygon points="0,55 ${points(i,29,120,52)} 120,55" fill="${shades[i]}" opacity=".085"/><polyline points="${points(i,29,120,52)}" fill="none" stroke="${shades[i]}" stroke-width="1.65" vector-effect="non-scaling-stroke"/></svg></div>`).join('');
+const pad=(v,n=2)=>String(v).padStart(n,'0');
+const labels=['编号','任务名称','服务分支','状态','样本量','耗时','成功率','变化'];
+function row(n,highlight){
+  const warn=n%11===3 || n%7===5, paused=n%13===8, hot=warn && !paused;
+  const up=(n*9)%17<8, pct=(((n*139)%645+7)/100).toFixed(2);
+  const cols=[
+    ['blue',`CH-${n+1200}`],
+    ['desc',jobs[(n*7+3)%jobs.length]],
+    ['',`${projects[n%12]}/${pad(n%27+1)}.${n%9}`],
+    [`state ${paused?'':hot?'red':'ok'}`,paused?'排队':hot?'复查':'通过'],
+    ['',((n*871)%38293+2185).toLocaleString('en-US')],
+    [hot?'red':'',`${hot?200+n%86:18+(n*43)%154} ms`],
+    [hot?'red':'blue',`${(100-(hot?1.08:0)-(n*13%49)*.01).toFixed(2)}%`],
+    [up?'red':'blue',`${up?'+':'−'}${pct}%`]
+  ];
+  return `<div class="row${highlight?' active':''}">${cols.map(([cls,t])=>`<span class="${cls}">${t}</span>`).join('')}</div>`;
+}
+function sheet(group){
+  return `<section class="sheet"><div class="line sheet-head"><h2>${groups[group%8]}　<small>第 ${pad(group+1)} 组</small></h2><small>最近 7 天　·　按提交时间排序 ↓</small></div><div class="grid"><div class="row labels">${labels.map(s=>`<span>${s}</span>`).join('')}</div>${Array.from({length:14},(_,i)=>row(14*group+i,i===group%9+2)).join('')}</div><div class="line footer"><span>已显示第 ${group*14+1} 至 ${group*14+14} 项</span><span>共 14 条记录　·　单位为毫秒</span></div></section>`;
+}
+function detail(g){
+  const code=[
+    '<span class="comment">// 汇总当前批次的执行时间</span>',
+    `<span class="fn">const</span> range = <span class="num">${g%6+1}200</span>`,
+    '<span class="fn">function</span> <span class="blue">summarize</span>(rows) {',
+    '  <span class="fn">const</span> valid = rows.filter(',
+    '    r =&gt; r.elapsed &lt; range',
+    '  )',
+    '  <span class="fn">return</span> {',
+    '    count: valid.length,',
+    '    p95: <span class="blue">quantile</span>(valid, <span class="num">0.95</span>),',
+    '    fail: rows.length - valid.length',
+    '  }',
+    '}'
+  ];
+  return `<section class="detail"><div class="line"><h3>请求耗时分布</h3><small>毫秒</small></div><svg class="chart" viewBox="0 0 300 142" preserveAspectRatio="none" aria-label="请求耗时按小时的变化曲线"><g transform="translate(30 8)">${[0,1,2,3,4].map(i=>`<path d="M 0 ${i*27} h 258" stroke="#dee6ef" stroke-dasharray="3 3"/><text x="-5" y="${i*27+4}" text-anchor="end" fill="#667b95" font-size="11">${(4-i)*50}</text>`).join('')}${[0,6,12,18,24].map(i=>`<text x="${i*10.75}" y="127" text-anchor="middle" fill="#667b95" font-size="11">${pad(i)}h</text>`).join('')}<polyline points="${points(g,41,258,77,3)}" fill="none" stroke="#2765de" stroke-width="1.7"/><polyline points="${points(g+3,41,258,46,55)}" fill="none" stroke="#e0513c" stroke-width="1.5"/></g></svg><div class="legend"><span><i class="blue"></i>P95 耗时</span><span><i class="red"></i>中位耗时</span></div><div class="file">src/${projects[g%12]}/stats.ts <span>TypeScript</span></div><pre>${code.map((s,i)=>`<i>${i+14}</i>${s}`).join('\n')}</pre><div class="footnote">检查通过　·　<span class="blue">${pad(g%9+11)} 个任务</span>　·　<span class="red">${g%4+1} 处差异</span></div></section>`;
+}
+// Keep the DOM and motion deterministic. The document is tall enough to avoid looping.
+const reports=el('reports'),scrollBox=el('scroll'),floating=el('floating');
+reports.innerHTML=Array.from({length:103},(_,i)=>`<article class="group">${sheet(i)}${detail(i)}</article>`).join('');
+el('floating-content').innerHTML=sheet(12);
+const meter=el('meter'),ctx=meter.getContext('2d',{alpha:false});
+function scaleMarker(){
+  const ratio=window.devicePixelRatio || 1;
+  document.documentElement.style.setProperty('--probe',48/ratio+'px');
+  meter.style.width=912/ratio+'px';meter.style.height=48/ratio+'px';
+}
+let scene=3,step=0,frame=0,bit=0,raf=0,started=0;
+function marker(){
+  ctx.fillStyle='#142337';ctx.fillRect(0,0,912,48);
+  const word=(0b001101 | scene<<6 | (frame&65535)<<9 | bit<<25 | step<<26)>>>0;
+  for(let i=0;i<28;i++){
+    ctx.fillStyle=(word>>>i)&1?'#f8f8f8':'#080808';
+    ctx.fillRect(8+32*i,8,32,32);
+  }
+  el('frame').textContent=pad(frame&65535,5);
+}
+function state(s){
+  step=s;
+  el('phase').textContent=['静态基准','预备静止','文档滚动','已停稳'][s];
+  if(s===2 && scene===2) el('phase').textContent='快速滚动';
+  if(s===2 && scene===4) el('phase').textContent='移动窗口';
+  marker();
+}
+function feedback(reset=false){
+  bit=reset?0:bit^1;
+  document.body.dataset.bit=bit;
+  el('flag').textContent='反馈 '+bit;
+  marker();
+}
+function offset(t){
+  if(scene===4){
+    const x=(innerWidth-floating.offsetWidth)*(.5-.43*Math.cos(t*1.30));
+    const top=el('bar').offsetHeight+el('bar').nextElementSibling.offsetHeight;
+    const y=top+Math.max(0,innerHeight-top-floating.offsetHeight)*(.5+.4*Math.sin(t*1.79));
+    floating.style.transform=`translate3d(${Math.round(x)}px,${Math.round(y)}px,0)`;
+  }else{
+    scrollBox.scrollTop=Math.round(t*(scene===2?990:510));
+  }
+}
+function tick(now){
+  const seconds=(now-started)/1000-(scene===1?3:0);
+  const duration=scene===1?20:scene===2?60:15;
+  if(seconds>=duration){
+    offset(duration);state(3);raf=0;
+    return;
+  }
+  if(seconds>=0){
+    frame=(frame+1)&65535;
+    offset(seconds);
+    if(step!==2)state(2);else marker();
+  }
+  raf=requestAnimationFrame(tick);
+}
+function run(id){
+  cancelAnimationFrame(raf);raf=0;
+  scene=id;frame=0;
+  scrollBox.scrollTop=0;
+  floating.hidden=id!==4;
+  if(id===3){feedback(true);state(0);return}
+  if(id===4)offset(0);
+  state(id===1?1:2);
+  started=performance.now();
+  raf=requestAnimationFrame(tick);
+}
+window.addEventListener('resize',scaleMarker);
+window.addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.altKey||e.metaKey||e.isComposing)return;
+  const number=/^(?:Digit|Numpad)([1-4])$/.exec(e.code);
+  if(number||e.code==='Space'){
+    e.preventDefault();
+    if(!e.repeat){if(number)run(+number[1]);else feedback()}
+  }
+});
+document.addEventListener('click',()=>feedback());
+scaleMarker();run(3);
+</script>
+</body>
+</html>

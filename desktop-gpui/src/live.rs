@@ -8,6 +8,8 @@ mod host;
 mod lan;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(feature = "office-observer")]
+mod office;
 mod preferences;
 mod screen;
 mod transport;
@@ -151,6 +153,8 @@ pub(super) struct Live {
     stats: Stats,
     controls: screen::Controls,
     image: Option<Arc<RenderImage>>,
+    #[cfg(feature = "office-observer")]
+    office: office::Pending,
     source_size: Option<(u32, u32)>,
     sharing: Option<host::Grant>,
 }
@@ -538,6 +542,8 @@ impl Desktop {
                 self.app_result(app, ok, cx);
             }
             Update::Image(sid, image, source) if self.live.viewing() && self.live.sid == sid => {
+                #[cfg(feature = "office-observer")]
+                self.live.office.update(&image, source);
                 self.live.source_size = source;
                 if let Some(app) = self.live.pending_app.take() {
                     self.start_pending_app(app, cx);

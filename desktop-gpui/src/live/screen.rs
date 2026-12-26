@@ -430,6 +430,8 @@ impl Desktop {
                 Scale::Fit => ObjectFit::Contain,
                 Scale::Stretch | Scale::Pixels(_) => ObjectFit::Fill,
             };
+            #[cfg(feature = "office-observer")]
+            let office = self.live.office.clone();
             stage = stage
                 .child(picture.object_fit(fit()))
                 .on_children_prepainted(move |children, window, cx| {
@@ -437,6 +439,13 @@ impl Desktop {
                         let picture = fit().get_bounds(rect, dimensions);
                         bounds.set(picture);
                         observe(picture.size, window, cx);
+                        #[cfg(feature = "office-observer")]
+                        if window.is_visible()
+                            && picture.size.width > px(0.)
+                            && picture.size.height > px(0.)
+                        {
+                            office.prepaint();
+                        }
                     }
                 });
             if !self.live.watch && !controls.paused && !controls.menu {

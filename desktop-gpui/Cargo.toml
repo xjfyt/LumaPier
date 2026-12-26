@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [features]
 macos-avc = []
+office-observer = []
 
 [dependencies]
 quinn = { version = "0.11.11", default-features = false, features = ["runtime-tokio","rustls-aws-lc-rs"] }

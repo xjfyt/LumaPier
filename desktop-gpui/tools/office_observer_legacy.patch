@@ -1,0 +1,75 @@
+diff --git a/desktop-gpui/Cargo.toml b/desktop-gpui/Cargo.toml
+--- a/desktop-gpui/Cargo.toml
++++ b/desktop-gpui/Cargo.toml
+@@ -16,4 +16,5 @@
+ [features]
+ macos-avc = []
++office-observer = []
+
+ [dependencies]
+diff --git a/desktop-gpui/src/live.rs b/desktop-gpui/src/live.rs
+--- a/desktop-gpui/src/live.rs
++++ b/desktop-gpui/src/live.rs
+@@ -9,4 +9,6 @@
+ #[cfg(target_os = "macos")]
+ mod macos;
++#[cfg(feature = "office-observer")]
++mod office;
+ mod preferences;
+ mod screen;
+@@ -152,4 +154,6 @@
+     controls: screen::Controls,
+     image: Option<Arc<RenderImage>>,
++    #[cfg(feature = "office-observer")]
++    office: office::Pending,
+     source_size: Option<(u32, u32)>,
+     sharing: Option<host::Grant>,
+@@ -524,4 +528,6 @@
+             }
+             Update::Image(sid, image, source) if self.live.viewing() && self.live.sid == sid => {
++                #[cfg(feature = "office-observer")]
++                self.live.office.update(&image, source);
+                 self.live.source_size = source;
+                 if let Some(app) = self.live.pending_app.take() {
+diff --git a/desktop-gpui/src/live/transport/route.rs b/desktop-gpui/src/live/transport/route.rs
+--- a/desktop-gpui/src/live/transport/route.rs
++++ b/desktop-gpui/src/live/transport/route.rs
+@@ -211,4 +211,6 @@
+                     Ordering::Relaxed,
+                 );
++                #[cfg(feature = "office-observer")]
++                crate::live::office::decoded();
+                 let update = Update::Image(sid.clone(), image, source);
+                 let old = {
+@@ -334,4 +336,6 @@
+                 return Ok(None);
+             }
++            #[cfg(feature = "office-observer")]
++            crate::live::office::received(data.len(), self.stats.path);
+             self.stats.avc = predictive;
+             self.bytes += data.len() as u64;
+diff --git a/desktop-gpui/src/live/screen.rs b/desktop-gpui/src/live/screen.rs
+--- a/desktop-gpui/src/live/screen.rs
++++ b/desktop-gpui/src/live/screen.rs
+@@ -403,9 +403,19 @@
+                 Scale::Stretch | Scale::Pixels(_) => ObjectFit::Fill,
+             };
++            #[cfg(feature = "office-observer")]
++            let office = self.live.office.clone();
+             stage = stage
+                 .child(picture.object_fit(fit()))
+-                .on_children_prepainted(move |children, _, _| {
++                .on_children_prepainted(move |children, _window, _| {
+                     if let Some(&rect) = children.first() {
+-                        bounds.set(fit().get_bounds(rect, dimensions));
++                        let picture = fit().get_bounds(rect, dimensions);
++                        bounds.set(picture);
++                        #[cfg(feature = "office-observer")]
++                        if _window.is_visible()
++                            && picture.size.width > px(0.)
++                            && picture.size.height > px(0.)
++                        {
++                            office.prepaint();
++                        }
+                     }
+                 });
