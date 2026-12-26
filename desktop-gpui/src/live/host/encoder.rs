@@ -274,14 +274,29 @@ impl Budget {
         detail: bool,
     ) -> Result<Vec<u8>, String> {
         let key = self.key.take();
-        let encode = |packet: &mut Vec<u8>, image: &RgbImage, q| {
-            encode(
+        let limit = MAX_JPEG + sid.len();
+        let large = !qhd_or_less(rgb);
+        let encode = |packet: &mut Vec<u8>, image: &RgbImage, q, first: bool| {
+            let detail = (detail && q == quality).then_some(limit);
+            let bounds = large.then(|| {
+                // The first failure will choose max(25, floor(q * target / len)).
+                // Once this ratio is below 26 a longer packet cannot change Q.
+                // Retries only need the fit decision.
+                let until = if first {
+                    q as usize * (MAX_JPEG * 98 / 100) / 26
+                } else {
+                    0
+                };
+                (limit, limit.max(until))
+            });
+            attempt(
                 packet,
                 image,
                 q,
                 source,
                 key.filter(|_| image.dimensions() == rgb.dimensions()),
-                (detail && q == quality).then_some(MAX_JPEG + sid.len()),
+                detail,
+                bounds,
             )
         };
         let shape = Some((rgb.dimensions(), quality));
@@ -296,7 +311,8 @@ impl Budget {
             self.penalty = 0;
         }
         let q = quality.saturating_sub(self.penalty).max(10);
-        let mut packet = Vec::with_capacity(64 * 1024);
+        // Allow for the session header even when a payload fills the last KiB.
+        let mut packet = Vec::with_capacity(64 * 1024 + if large { sid.len() } else { 0 });
         packet.extend_from_slice(sid.as_bytes());
         // If even the lowest JPEG quality exceeded the wire limit, avoid
         // encoding and discarding the same oversized 4K frame on every tick.
@@ -307,8 +323,8 @@ impl Budget {
             max_height = height;
         } else {
             self.fallback = None;
-            encode(&mut packet, rgb, q)?;
-            if packet.len() <= MAX_JPEG + sid.len() {
+            let length = encode(&mut packet, rgb, q, true)?;
+            if length <= limit {
                 if packet.len() < MAX_JPEG / 2 {
                     self.penalty = self.penalty.saturating_sub(3);
                 }
@@ -320,7 +336,7 @@ impl Budget {
             // A quadratic reduction can turn a slightly oversized Q95 frame
             // into a blurrier picture than Q72. Start with a proportional
             // step and remember the actual quality that met the budget.
-            let reduced = ((q as usize * (MAX_JPEG * 98 / 100) / packet.len()) as u8).max(25);
+            let reduced = ((q as usize * (MAX_JPEG * 98 / 100) / length) as u8).max(25);
             let mut tried = q;
             for candidate in [reduced, 25, 10] {
                 // Reserve very low JPEG quality for the rare case where
@@ -330,9 +346,9 @@ impl Budget {
                     continue;
                 }
                 packet.truncate(sid.len());
-                encode(&mut packet, rgb, candidate)?;
+                let length = encode(&mut packet, rgb, candidate, false)?;
                 self.penalty = quality.saturating_sub(candidate);
-                if packet.len() <= MAX_JPEG + sid.len() {
+                if length <= limit {
                     return Ok(packet);
                 }
                 tried = candidate;
@@ -348,12 +364,12 @@ impl Budget {
             }
             let fallback = scale_down(rgb, w, h);
             packet.truncate(sid.len());
-            encode(&mut packet, &fallback, quality.min(42))?;
-            if height == 1080 && packet.len() > MAX_JPEG + sid.len() {
+            let mut length = encode(&mut packet, &fallback, quality.min(42), false)?;
+            if height == 1080 && length > limit {
                 packet.truncate(sid.len());
-                encode(&mut packet, &fallback, 20)?;
+                length = encode(&mut packet, &fallback, 20, false)?;
             }
-            if packet.len() <= MAX_JPEG + sid.len() {
+            if length <= limit {
                 if self.fallback.map(|(h, _)| h) != Some(height) {
                     self.fallback = Some((height, Instant::now()));
                 }
@@ -387,20 +403,31 @@ fn fit_fallback((width, height): (u32, u32), max_height: u16) -> (u32, u32) {
     (fit(width), fit(height))
 }
 
-// Stop an oversized 4:4:4 trial immediately, especially on detailed 4K screens.
-// The normal 4:2:0 pass still needs its exact size to choose a lower quality.
+// Keep at most one wire packet. A 4:4:4 trial stops on overflow.
+// The first large 4:2:0 pass may need to count further to choose a lower quality.
 struct Trial<'a> {
     packet: &'a mut Vec<u8>,
     limit: usize,
+    count_after_limit: Option<(&'a mut usize, usize)>,
 }
 
 impl JfifWrite for Trial<'_> {
     fn write_all(&mut self, bytes: &[u8]) -> Result<(), EncodingError> {
-        if self.packet.len() + bytes.len() > self.limit {
-            return Err(std::io::Error::from(std::io::ErrorKind::FileTooLarge).into());
+        if self.packet.len() + bytes.len() <= self.limit {
+            self.packet.extend_from_slice(bytes);
+            return Ok(());
         }
-        self.packet.extend_from_slice(bytes);
-        Ok(())
+        if let Some((extra, through)) = &mut self.count_after_limit {
+            // Fill to the boundary once. Even a smaller write after this
+            // one must count as excess rather than append to the packet.
+            let keep = self.limit - self.packet.len();
+            self.packet.extend_from_slice(&bytes[..keep]);
+            **extra += bytes.len() - keep;
+            if **extra <= *through {
+                return Ok(());
+            }
+        }
+        Err(std::io::Error::from(std::io::ErrorKind::FileTooLarge).into())
     }
 }
 
@@ -412,6 +439,20 @@ fn encode(
     key: Option<u32>,
     detail_limit: Option<usize>,
 ) -> Result<(), String> {
+    attempt(packet, rgb, quality, source, key, detail_limit, None).map(|_| ())
+}
+
+// On overflow the returned length may be a lower bound. The caller must
+// check it before using the packet, which can contain only a prefix.
+fn attempt(
+    packet: &mut Vec<u8>,
+    rgb: &RgbImage,
+    quality: u8,
+    source: Option<(u32, u32)>,
+    key: Option<u32>,
+    detail_limit: Option<usize>,
+    bounds: Option<(usize, usize)>,
+) -> Result<usize, String> {
     let error = |e| match e {
         EncodingError::InvalidAppSegment(_) | EncodingError::AppSegmentTooLarge(_) => {
             "无法写入画面尺寸".to_owned()
@@ -424,14 +465,18 @@ fn encode(
     {
         let prefix = packet.len();
         match jpeg(
-            Trial { packet, limit },
+            Trial {
+                packet,
+                limit,
+                count_after_limit: None,
+            },
             rgb,
             quality,
             source,
             key,
             SamplingFactor::R_4_4_4,
         ) {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(packet.len()),
             Err(EncodingError::IoError(e)) if e.kind() == std::io::ErrorKind::FileTooLarge => {
                 // Preserve the session and patch headers. Only replace the JPEG.
                 packet.truncate(prefix);
@@ -439,7 +484,24 @@ fn encode(
             Err(e) => return Err(error(e)),
         }
     }
-    jpeg(packet, rgb, quality, source, key, SamplingFactor::R_4_2_0).map_err(error)
+    let sampling = SamplingFactor::R_4_2_0;
+    if let Some((limit, stop)) = bounds {
+        let mut extra = 0;
+        let out = Trial {
+            packet,
+            limit,
+            count_after_limit: Some((&mut extra, stop - limit)),
+        };
+        match jpeg(out, rgb, quality, source, key, sampling) {
+            Ok(()) => {}
+            Err(EncodingError::IoError(e)) if e.kind() == std::io::ErrorKind::FileTooLarge => {}
+            Err(e) => return Err(error(e)),
+        }
+        Ok(packet.len() + extra)
+    } else {
+        jpeg(&mut *packet, rgb, quality, source, key, sampling).map_err(error)?;
+        Ok(packet.len())
+    }
 }
 
 fn jpeg(
@@ -654,6 +716,72 @@ mod tests {
         let mut packet = header.to_vec();
         encode(&mut packet, &image, 95, None, None, Some(original.len())).unwrap();
         assert!(packet == original);
+    }
+
+    #[test]
+    fn trial_preserves_exact_fit_and_counts_through_the_reduction_boundary() {
+        let image = RgbImage::from_fn(128, 96, |x, y| {
+            image::Rgb([(x * y) as u8, (x * 17) as u8, (y * 31) as u8])
+        });
+        let sid = b"session";
+        let mut full = sid.to_vec();
+        encode(&mut full, &image, 95, None, None, None).unwrap();
+        let n = full.len();
+        for (keep, stop) in [(n, n), (n - 1, n), (n / 2, n), (n / 2, n * 3 / 4)] {
+            let mut packet = sid.to_vec();
+            let seen = attempt(
+                &mut packet,
+                &image,
+                95,
+                None,
+                None,
+                None,
+                Some((keep, stop)),
+            )
+            .unwrap();
+            assert!(packet.len() <= keep);
+            assert_eq!(packet, &full[..packet.len()]);
+            if stop >= n {
+                assert_eq!(seen, n);
+            } else {
+                assert!(seen > stop && seen <= n);
+            }
+            assert_eq!(seen <= keep, packet == full);
+        }
+    }
+
+    #[test]
+    fn full_color_and_fallback_trials_accept_the_last_permitted_byte() {
+        let x = RgbImage::from_fn(128, 96, |x, y| {
+            image::Rgb([(x * y) as u8, (x * 17) as u8, (y * 31) as u8])
+        });
+        let mut four = vec![0; 36];
+        let mut two = four.clone();
+        jpeg(&mut four, &x, 95, None, None, SamplingFactor::R_4_4_4).unwrap();
+        jpeg(&mut two, &x, 95, None, None, SamplingFactor::R_4_2_0).unwrap();
+        assert!(four.len() > two.len());
+        for limit in [two.len() - 1, two.len(), four.len() - 1, four.len()] {
+            let mut packet = vec![0; 36];
+            let length = attempt(
+                &mut packet,
+                &x,
+                95,
+                None,
+                None,
+                Some(limit),
+                Some((limit, limit)),
+            )
+            .unwrap();
+            if limit >= four.len() {
+                assert_eq!(packet, four);
+                assert_eq!(length, four.len());
+            } else if limit >= two.len() {
+                assert_eq!(packet, two);
+                assert_eq!(length, two.len());
+            } else {
+                assert!(length > limit && packet.len() <= limit);
+            }
+        }
     }
 
     #[test]
