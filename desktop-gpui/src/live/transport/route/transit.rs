@@ -70,6 +70,8 @@ struct Packet {
 pub(super) struct Transit {
     pending: VecDeque<Packet>,
     previous: Option<(Instant, Duration)>,
+    // Bytes, send interval and delivery rate of one short, growing sample.
+    short_rise: Option<(u64, Duration, u32)>,
     floor: Option<Duration>,
     estimated: Option<Instant>,
     notified: Option<Instant>,
@@ -125,6 +127,7 @@ impl Transit {
             self.previous = None;
             return backlog;
         }
+        let prev_rise = self.short_rise.take();
         let prior = self.previous.replace((now, elapsed));
         let Some((at, before)) = prior.filter(|(at, _)| now.saturating_duration_since(*at) < FRESH)
         else {
@@ -133,10 +136,20 @@ impl Transit {
         };
         let dt = now.saturating_duration_since(at);
         self.floor = Some(floor);
-        if dt < SAMPLE / 2
-            || before < floor + Duration::from_millis(70)
+        if dt < SAMPLE / 2 || elapsed < before + Duration::from_millis(55) {
+            return backlog;
+        }
+        // Both clocks below are the host's. Subtract the increase in age
+        // from the interval between echoes to recover the send interval.
+        let sent_in = dt.saturating_sub(elapsed.saturating_sub(before));
+        if sent_in < Duration::from_millis(8) {
+            return backlog;
+        }
+        let kbps = |n: u64, d: Duration| (n as f64 * 0.008 / d.as_secs_f64()) as u32;
+        let delivered_kbps = kbps(bytes, dt);
+        self.short_rise = (sent_in < SAMPLE / 2).then_some((bytes, sent_in, delivered_kbps));
+        if before < floor + Duration::from_millis(70)
             || elapsed < floor + Duration::from_millis(160)
-            || elapsed < before + Duration::from_millis(55)
             // Limit UI traffic only. Delivery applies the longer cooldown
             // after a real cut, never after a rejected sparse sample.
             || self
@@ -145,19 +158,21 @@ impl Transit {
         {
             return backlog;
         }
-        // Both clocks below are the host's. Subtract the increase in age
-        // from the interval between echoes to recover the send interval.
-        // A tiny cursor update with a slow return path is not evidence
-        // that a stream operating near its target would run out of room.
-        let sent_in = dt.saturating_sub(elapsed.saturating_sub(before));
-        if sent_in < Duration::from_millis(8) {
-            return backlog;
+        // One small P frame can dominate a 30-60 ms send interval. Check
+        // activity across both intervals only if delay grew twice and the
+        // delivery rates agree. Keep the latest capacity estimate unchanged.
+        let mut offered_kbps = kbps(bytes, sent_in);
+        if self.short_rise.is_some()
+            && let Some((n, sent, old)) = prev_rise
+            && u64::from(old.min(delivered_kbps)) * 4 >= u64::from(old.max(delivered_kbps)) * 3
+        {
+            offered_kbps = offered_kbps.max(kbps(bytes + n, sent_in + sent));
         }
         self.estimated = Some(now);
         self.notified = Some(now);
         Some(RelayPressure::Estimate {
-            delivered_kbps: (bytes as f64 * 0.008 / dt.as_secs_f64()) as u32,
-            offered_kbps: (bytes as f64 * 0.008 / sent_in.as_secs_f64()) as u32,
+            delivered_kbps,
+            offered_kbps,
         })
     }
 }
@@ -224,6 +239,36 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn two_short_rises_confirm_activity_without_elevating_sparse_updates() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        for (last, delivered, offered) in [(16_900, 1093, 3355), (1_000, 272, 692)] {
+            let mut tracker = Transit::default();
+            let mut ids = Vec::new();
+            for (n, size, ms) in [
+                (1, 20_000, 0),
+                (2, 17_407, 31),
+                (3, last, 59),
+                (4, 4281, 92),
+            ] {
+                let mut p = picture(n);
+                p.truncate(size);
+                tracker.sent(&p, at(ms));
+                ids.push(token(&p).unwrap());
+            }
+            assert_eq!(tracker.received(ids[0], at(19)), None);
+            assert_eq!(tracker.received(ids[1], at(172)), None);
+            assert_eq!(
+                tracker.received(ids[3], at(327)),
+                Some(RelayPressure::Estimate {
+                    delivered_kbps: delivered,
+                    offered_kbps: offered,
+                })
+            );
+        }
     }
 
     #[test]
