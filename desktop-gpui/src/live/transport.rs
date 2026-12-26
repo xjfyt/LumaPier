@@ -116,6 +116,7 @@ pub(super) enum Update {
     Power(crate::power::Event),
     Catalog(crate::catalog::Event),
     Stats(String, Stats),
+    RelayPressure(String, RelayPressure, Instant),
     Message(Signal),
     Path(String, MediaPath),
     InputReset(String, u64),

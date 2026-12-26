@@ -1,6 +1,7 @@
 //! WSS always owns the grant. Only an active, accepted same-account pair
 //! may switch its media and input to the ephemeral, authenticated LAN path.
 mod recovery;
+mod transit;
 use super::*;
 use crate::live::lan::{self, Notice};
 use recovery::{Action, Chain, Recovery};
@@ -336,6 +337,8 @@ struct Active {
     stats: Stats,
     // Keep a short history: a slow echo can arrive after the next probe.
     probes: std::collections::VecDeque<(u32, Instant)>,
+    samples: transit::Probes,
+    transit: transit::Transit,
     next_probe: u32,
     last_rtt: Option<Instant>,
 }
@@ -387,6 +390,8 @@ impl Active {
             frames: 0,
             regions: 0,
             probes: Default::default(),
+            samples: Default::default(),
+            transit: Default::default(),
             next_probe: 0,
             last_rtt: None,
         }
@@ -400,6 +405,9 @@ impl Active {
             if predictive && !self.avc {
                 return Ok(None);
             }
+            let sample = (predictive && self.sample_relay())
+                .then(|| transit::token(&data))
+                .flatten();
             #[cfg(feature = "office-observer")]
             crate::live::office::received(data.len(), self.stats.path);
             self.stats.avc = predictive;
@@ -452,9 +460,19 @@ impl Active {
                     }
                 }
             }
-            return Ok(self.repair());
+            if let Some(priority) = self.repair() {
+                return Ok(Some(priority));
+            }
+            if let Some(seq) = sample.and_then(|seq| self.samples.send(seq, Instant::now())) {
+                return Ok(Some(Message::text(
+                    json!({"type":"probe","sid":self.sid,"seq":seq}).to_string(),
+                )));
+            }
         }
         Ok(None)
+    }
+    fn sample_relay(&self) -> bool {
+        self.feedback && self.avc && !self.stats.negotiating && self.stats.path == MediaPath::Relay
     }
     // Also checked at each tick to enforce the deadline on a silent stream.
     fn repair(&mut self) -> Option<Message> {
@@ -519,6 +537,8 @@ impl Active {
     }
     fn reset_sample(&mut self) {
         self.probes.clear();
+        self.samples = Default::default();
+        self.transit = Default::default();
         self.last_rtt = None;
         self.stats.rtt_ms = None;
         self.bytes = 0;
@@ -640,7 +660,7 @@ impl Active {
         self.sample = Instant::now();
         let _ = sink.try_send(Update::Stats(self.sid.clone(), self.stats));
         if self.modern && self.stats.path == MediaPath::Relay {
-            self.next_probe = self.next_probe.wrapping_add(1);
+            self.next_probe = (self.next_probe.wrapping_add(1) & 0x7fff_ffff).max(1);
             let seq = self.next_probe;
             if self.probes.len() == 4 {
                 self.probes.pop_front();
@@ -899,6 +919,9 @@ impl<'a> Route<'a> {
                 if replacement && let Some(r) = &a.recovery {
                     r.chain.repaired();
                 }
+                if a.sample_relay() {
+                    a.transit.sent(&bytes, Instant::now());
+                }
                 Ok(Some(Message::binary(bytes)))
             }
         }
@@ -1070,11 +1093,20 @@ impl<'a> Route<'a> {
                         return Ok(None);
                     }
                     Signal::Probe { sid, seq } => {
-                        if self
+                        if let Some(a) = self
                             .active
-                            .as_ref()
-                            .is_some_and(|a| a.modern && a.decoder.is_none() && &a.sid == sid)
+                            .as_mut()
+                            .filter(|a| a.modern && a.decoder.is_none() && &a.sid == sid)
                         {
+                            if a.sample_relay()
+                                && let Some(pressure) = a.transit.received(*seq, Instant::now())
+                            {
+                                let _ = self.sink.try_send(Update::RelayPressure(
+                                    sid.clone(),
+                                    pressure,
+                                    Instant::now(),
+                                ));
+                            }
                             return Ok(Some(Message::text(
                                 json!({"type":"echo","sid":sid,"seq":seq}).to_string(),
                             )));
@@ -1082,6 +1114,12 @@ impl<'a> Route<'a> {
                         return Ok(None);
                     }
                     Signal::Echo { sid, seq } => {
+                        if let Some(a) = &mut self.active
+                            && &a.sid == sid
+                            && a.sample_relay()
+                        {
+                            a.samples.echo(*seq);
+                        }
                         if let Some(a) = &mut self.active
                             && &a.sid == sid
                             && a.stats.path == MediaPath::Relay
@@ -1292,6 +1330,73 @@ mod tests {
         let mut p = sid.as_bytes().to_vec();
         p.extend_from_slice(b"LPH1\0\0\0\x02\0\x07\x80\x04\x38\x07\x80\x04\x38\0\0\x01\x41\xff");
         p
+    }
+
+    #[tokio::test]
+    async fn relay_samples_require_feedback_and_never_complete_an_ordinary_probe() {
+        let (events, _updates) = event_channels(32);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let mut route = Route::new("1234567890", &events);
+        route.ready = true;
+        for (modern, feedback, avc, enabled) in [
+            (false, true, true, false),
+            (true, false, true, false),
+            (true, true, false, false),
+            (true, true, true, true),
+        ] {
+            let ext = Extensions {
+                feedback,
+                avc,
+                avc_recovery: true,
+                ..Default::default()
+            };
+            let mut active = Active::new(&sid, true, modern, false, ext, &events);
+            assert_eq!(active.sample_relay(), enabled);
+            if !enabled {
+                continue;
+            }
+            active.next_probe = 0x7fff_ffff;
+            // Discard this prediction while waiting for a repair, so the
+            // test does not depend on native decoder scheduling.
+            assert!(
+                active
+                    .recovery
+                    .as_mut()
+                    .unwrap()
+                    .request_from_viewer(Instant::now())
+            );
+            let packet = dependent(&sid);
+            let sample = active.video(packet.clone()).unwrap().unwrap();
+            let id = transit::token(&packet).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(sample.to_text().unwrap()).unwrap(),
+                json!({"type":"probe","sid":sid,"seq":id}),
+            );
+            route.active = Some(active);
+            let probe = route.tick(&mut Default::default()).unwrap().unwrap();
+            let value =
+                serde_json::from_str::<serde_json::Value>(probe.to_text().unwrap()).unwrap();
+            assert_eq!(value["seq"], 1);
+            receive(&mut route, json!({"type":"echo", "sid":sid, "seq": id}));
+            let active = route.active.as_ref().unwrap();
+            assert!(active.stats.rtt_ms.is_none());
+            assert_eq!(active.probes.len(), 1);
+
+            // A pre-sampling v2 host echoes the opaque sequence unchanged.
+            route.active = Some(Active::new(
+                &sid,
+                false,
+                true,
+                false,
+                Extensions::default(),
+                &events,
+            ));
+            let reply = route.incoming(sample).unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(reply.to_text().unwrap()).unwrap(),
+                json!({"type":"echo","sid":sid,"seq":id}),
+            );
+        }
     }
 
     #[tokio::test]

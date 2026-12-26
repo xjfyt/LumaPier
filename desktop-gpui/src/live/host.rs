@@ -144,6 +144,22 @@ impl Grant {
         self.wake();
     }
 
+    pub(super) fn relay_pressure(&self, pressure: RelayPressure) {
+        #[cfg(any(windows, target_os = "macos", test))]
+        if self.flow.path.load(Order::Acquire) == RELAY && self.flow.avc.load(Order::Acquire) {
+            let mut rate = self.flow.rate.lock().unwrap_or_else(|e| e.into_inner());
+            let now = std::time::Instant::now();
+            match pressure {
+                RelayPressure::Estimate {
+                    delivered_kbps,
+                    offered_kbps,
+                } => rate.pressure(delivered_kbps, offered_kbps, now),
+                RelayPressure::Backlog => rate.backlog(now),
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos", test)))]
+        let _ = pressure;
+    }
     pub(super) fn feedback(&self, kbps: u32, received: u16, decoded: u16, decode_ms: u16) {
         #[cfg(any(windows, target_os = "macos", test))]
         if self.flow.path.load(Order::Acquire) != DIRECT {

@@ -96,6 +96,15 @@ enum MediaPath {
     Tailnet,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelayPressure {
+    Estimate {
+        delivered_kbps: u32,
+        offered_kbps: u32,
+    },
+    Backlog,
+}
+
 #[derive(Default, Clone, Copy)]
 struct Stats {
     avc: bool,
@@ -515,6 +524,15 @@ impl Desktop {
             Update::Message(Signal::AvcStop { sid }) if self.live.sid == sid => {
                 if let Some(host) = &self.live.sharing {
                     host.stop_avc();
+                }
+            }
+            Update::RelayPressure(sid, pressure, sampled)
+                if self.live.modern
+                    && self.live.sid == sid
+                    && sampled.elapsed() < Duration::from_millis(300) =>
+            {
+                if let Some(host) = &self.live.sharing {
+                    host.relay_pressure(pressure);
                 }
             }
             Update::Message(Signal::Feedback {

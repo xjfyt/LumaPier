@@ -59,6 +59,18 @@ impl Rate {
             32_000_000
         }
     }
+    pub(super) fn pressure(&mut self, kbps: u32, offered_kbps: u32, now: Instant) {
+        if let Some(p) = self.profile
+            && p.mbps == 0
+        {
+            self.delivery.pressure(p, kbps, offered_kbps, now);
+        }
+    }
+    pub(super) fn backlog(&mut self, now: Instant) {
+        if self.profile.is_some_and(|p| p.mbps == 0) {
+            self.delivery.backlog(now);
+        }
+    }
     // Reports are scoped to a negotiated session. A viewer may influence
     // automatic pacing only, never a manual target or an unpaced LAN.
     pub(super) fn feedback(
@@ -71,9 +83,14 @@ impl Rate {
     ) {
         if let Some(p) = self.profile
             && p.mbps == 0
+            && self
+                .delivery
+                .observe(p, kbps, received, decoded, decode_ms, now)
         {
-            self.delivery
-                .observe(p, kbps, received, decoded, decode_ms, now);
+            // The next frame would commit a cold encoder and its large
+            // key before the finer transit sample has a chance to arrive.
+            // Drain queued bytes for one sample interval plus jitter.
+            self.next = self.next.max(Some(now + Duration::from_millis(200)));
         }
     }
 
@@ -133,20 +150,31 @@ impl Rate {
     pub(super) fn video_sent(&mut self, bytes: usize, now: Instant) {
         let Some(p) = self.profile else { return };
         let budget = self.delivery.budget(p, now);
-        let cost = Duration::from_secs_f64(bytes as f64 / budget);
+        let draining = p.mbps == 0 && self.delivery.draining(now);
+        let cost = Duration::from_secs_f64(bytes as f64 / budget * if draining { 1.6 } else { 1. });
         let mut total = self
             .paid_at
             .map_or(Duration::ZERO, |at| at.saturating_duration_since(now))
             + cost;
         // P frames vary in size. Let nearby small frames pay for a larger
         // one instead of stalling for the full size of each individual AU.
-        let mut wait = video_delay(total);
+        let mut wait = if draining {
+            // Use less burst credit while retiring a confirmed backlog.
+            // Keep servicing input even on an expensive first IDR.
+            total
+                .saturating_sub(Duration::from_millis(45))
+                .min(Duration::from_millis(120))
+                .max(video_delay(total))
+        } else {
+            video_delay(total)
+        };
         if p.mbps == 0 {
             total = total.min(AUTO_WAIT * 2);
             wait = wait.min(AUTO_WAIT);
             self.delivery.sent(
                 bytes,
                 wait > Duration::from_secs_f64(1. / f64::from(p.fps.max(1))),
+                true,
             );
         }
         self.paid_at = Some(now + total);
@@ -179,7 +207,7 @@ impl Rate {
             // allow a probe even though individual frames are now on time.
             let detail_limited = self.penalty > 0 && cost >= interval.mul_f64(0.9);
             self.delivery
-                .sent(bytes, !self.last_small || detail_limited);
+                .sent(bytes, !self.last_small || detail_limited, false);
         }
         let mut total = debt + cost;
         if p.mbps == 0 {
