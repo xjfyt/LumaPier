@@ -403,6 +403,9 @@ impl Drop for Decoder {
     fn drop(&mut self) {
         self.frames.close();
         self.latest.take();
+        // The route publishes samples only for its current viewer. Retire
+        // that sample with its picture before a new grant can start.
+        self.latest.take_stats();
     }
 }
 
@@ -875,8 +878,8 @@ impl<'a> Route<'a> {
                 a.reset_sample();
                 a.stats.path = path;
                 a.stats.negotiating = false;
-                // Input state changes on both ends. This event must survive
-                // even if the best-effort stats update below is dropped.
+                // Input state changes on both ends. Keep the reset ordered
+                // with control messages, independent of the latest sample.
                 a.announce_path(self.sink)?;
                 if a.decoder.is_some() {
                     let _ = self.sink.try_send(Update::Stats(a.sid.clone(), a.stats));
@@ -1285,6 +1288,7 @@ impl<'a> Route<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt;
 
     fn receive(route: &mut Route<'_>, signal: serde_json::Value) -> Option<Message> {
         route.incoming(Message::text(signal.to_string())).unwrap()
@@ -1346,7 +1350,7 @@ mod tests {
             }
             route.tick(&mut Default::default()).unwrap();
             loop {
-                if let Update::Stats(_, stats) = updates.control.try_recv().unwrap() {
+                if let Update::Stats(_, stats) = updates.recv().now_or_never().unwrap().unwrap() {
                     assert_eq!(stats.path, MediaPath::Relay);
                     assert_eq!(stats.safe_relay_reason(), Some(reason));
                     break;
@@ -1831,6 +1835,10 @@ mod tests {
         assert_eq!(waiting.video_status(), Some("本次连接已停用 H.264"));
         assert_eq!(waiting.frame_format(), "等待 JPEG");
         while updates.control.try_recv().is_ok() {}
+        assert!(matches!(
+            updates.recv().now_or_never(),
+            Some(Ok(Update::Stats(id, stats))) if id == sid && stats.waiting_for_still()
+        ));
         let mut still = sid.as_bytes().to_vec();
         image::codecs::jpeg::JpegEncoder::new(&mut still)
             .encode_image(&image::RgbImage::new(64, 64))
@@ -1908,7 +1916,7 @@ mod tests {
         active.direct.as_mut().unwrap().active = false;
         active.stats.path = MediaPath::Relay;
         active.stats.negotiating = true;
-        // Only one slot per transition: the input reset must win over stats.
+        // A cutover must fit in one control slot even with unread stats.
         route
             .on_lan(Some(Notice::Connected(MediaPath::Lan)))
             .unwrap();
@@ -1935,6 +1943,11 @@ mod tests {
         assert!(send(&mut route, 0).is_none());
         assert!(send(&mut route, 1).is_none());
         assert!(send(&mut route, 2).is_some());
+        assert!(matches!(
+            updates.recv().now_or_never(),
+            Some(Ok(Update::Stats(id, stats))) if id == sid && stats.path == MediaPath::Relay
+        ));
+        assert!(updates.recv().now_or_never().is_none());
     }
 
     #[tokio::test]
@@ -2020,17 +2033,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn link_failure_and_channel_close_precede_a_pending_sample() {
+        let (events, updates) = event_channels(1);
+        let sample = || Update::Stats("viewer".into(), Stats::default());
+        events.try_send(sample()).unwrap();
+        events.try_send(Update::Failed(LOST.into())).unwrap();
+        events.control.close();
+        assert!(matches!(updates.recv().await, Ok(Update::Failed(_))));
+        assert!(updates.recv().await.is_err());
+        assert_eq!(events.try_send(sample()), Err(LOST));
+    }
+
+    #[tokio::test]
     async fn busy_ui_preserves_control_messages_and_the_last_still_frame() {
-        let (events, updates) = event_channels(3);
+        let (events, updates) = event_channels(32);
         let sid = uuid::Uuid::new_v4().to_string();
         let decoder = Decoder::start(sid.clone(), events.clone(), false, false, false, None);
         timeout(Duration::from_secs(3), async {
-            for _ in 0..3 {
+            let sample = |elapsed| {
+                Update::Stats(
+                    sid.clone(),
+                    Stats {
+                        elapsed,
+                        ..Stats::default()
+                    },
+                )
+            };
+            for elapsed in 1..=128 {
+                events.try_send(sample(elapsed)).unwrap();
+            }
+            for _ in 0..32 {
                 events.try_send(Update::Message(Signal::Pong)).unwrap();
             }
-            // Wait for each decode so this tests the output slot, not JPEG
-            // coalescing in the decoder's input queue.
-            for (i, width) in [32, 48, 64].into_iter().enumerate() {
+            events.try_send(sample(129)).unwrap();
+            // The decode counter advances before publication. Wait for each
+            // output slot replacement without consuming its wake permit.
+            for width in [32, 48, 64] {
                 decoder
                     .frames
                     .try_send(Picture {
@@ -2038,19 +2076,27 @@ mod tests {
                         replacement: false,
                     })
                     .unwrap();
-                while decoder.decoded.load(Ordering::Acquire) <= i as u32 {
+                while !matches!(
+                    updates.latest.frame.lock().unwrap().as_ref(),
+                    Some(Update::Image(_, image, _)) if image.size(0).width.0 == width as i32
+                ) {
                     tokio::task::yield_now().await;
                 }
             }
-            for _ in 0..3 {
+            for _ in 0..32 {
                 assert!(matches!(
                     updates.recv().await,
                     Ok(Update::Message(Signal::Pong))
                 ));
             }
+            assert!(matches!(
+                updates.recv().await,
+                Ok(Update::Stats(id, stats)) if id == sid && stats.elapsed == 129
+            ));
             assert!(matches!(updates.recv().await,Ok(Update::Image(id,image,_))
                 if id==sid && image.size(0).width.0==64));
             assert!(updates.latest.take().is_none());
+            assert!(updates.recv().now_or_never().is_none());
         })
         .await
         .unwrap();
@@ -2077,6 +2123,7 @@ mod tests {
             .unwrap();
         let ack: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
         assert_eq!(ack, json!({"type":"frame_ack","sid":sid,"base":42}));
+        route.tick(&mut Default::default()).unwrap();
         receive(
             &mut route,
             json!({"type":"ended","sid":sid,"reason":"closed"}),
@@ -2089,6 +2136,23 @@ mod tests {
         assert!(matches!(
             updates.recv().await,
             Ok(Update::Message(Signal::Ended { .. }))
+        ));
+        let next = uuid::Uuid::new_v4().to_string();
+        route.waiting = Some(next.clone());
+        receive(
+            &mut route,
+            json!({"type":"started","sid":next,"v":2,"same":false}),
+        );
+        assert!(matches!(
+            updates.recv().now_or_never(),
+            Some(Ok(Update::Message(Signal::Started { sid, .. }))) if sid == next
+        ));
+        // The previous grant may have left wake permits, never a sample.
+        assert!(updates.recv().now_or_never().is_none());
+        route.tick(&mut Default::default()).unwrap();
+        assert!(matches!(
+            updates.recv().now_or_never(),
+            Some(Ok(Update::Stats(id, _))) if id == next
         ));
     }
 

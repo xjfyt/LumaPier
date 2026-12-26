@@ -141,11 +141,19 @@ struct Latest {
     viewport: Arc<fit::Viewport>,
     frame: std::sync::Mutex<Option<Update>>,
     ready: tokio::sync::Notify,
+    // A busy window only needs the latest sample. Use a separate permit
+    // so a statistics update cannot consume the wake for a final still.
+    stats: std::sync::Mutex<Option<Update>>,
+    stats_ready: tokio::sync::Notify,
 }
 
 impl Latest {
     fn take(&self) -> Option<Update> {
         self.frame.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    fn take_stats(&self) -> Option<Update> {
+        self.stats.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }
 
@@ -157,6 +165,14 @@ struct Events {
 
 impl Events {
     fn try_send(&self, event: Update) -> Result<(), &'static str> {
+        if matches!(event, Update::Stats(..)) {
+            if self.control.is_closed() {
+                return Err(LOST);
+            }
+            *self.latest.stats.lock().unwrap_or_else(|e| e.into_inner()) = Some(event);
+            self.latest.stats_ready.notify_one();
+            return Ok(());
+        }
         self.control.try_send(event).map_err(|_| LOST)
     }
 }
@@ -172,6 +188,11 @@ impl Updates {
             tokio::select! {
                 biased;
                 event = self.control.recv() => return event,
+                _ = self.latest.stats_ready.notified() => {
+                    if let Some(stats) = self.latest.take_stats() {
+                        return Ok(stats);
+                    }
+                }
                 _ = self.latest.ready.notified() => {
                     // Ending a grant can clear the picture after the wake.
                     if let Some(image) = self.latest.take() {
