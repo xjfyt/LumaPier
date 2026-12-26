@@ -28,6 +28,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct Controls {
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    device_pixel: Cell<Option<Pixels>>,
     prepaint: prepaint::Prepaint,
     menu: bool,
     section: Option<panel::Section>,
@@ -70,14 +71,17 @@ impl Controls {
 
     fn position(&self, pos: Point<Pixels>, clamp: bool) -> Option<(u16, u16)> {
         let bounds = self.bounds.get();
+        // The last addressable point is one physical pixel before the
+        // far edge. Events and bounds are both in logical coordinates.
+        let pixel = self.device_pixel.get().unwrap_or(px(1.));
         if (!clamp && !bounds.contains(&pos))
-            || bounds.size.width < px(1.)
-            || bounds.size.height < px(1.)
+            || bounds.size.width < pixel
+            || bounds.size.height < pixel
         {
             return None;
         }
         let axis = |offset: Pixels, extent: Pixels| {
-            ((offset / (extent - px(1.)).max(px(1.))).clamp(0., 1.) * f32::from(u16::MAX)).round()
+            ((offset / (extent - pixel).max(pixel)).clamp(0., 1.) * f32::from(u16::MAX)).round()
                 as u16
         };
         let delta = pos - bounds.origin;
@@ -367,6 +371,7 @@ impl Desktop {
         let mut navigator = None;
         if let Some(image) = &self.live.image {
             let dimensions = image.size(0);
+            controls.device_pixel.set(Some(px(1. / w.scale_factor())));
             let bounds = controls.bounds.clone();
             let observe = controls.prepaint.observer(w, image.id.0, dimensions);
             let scale = controls.scale;

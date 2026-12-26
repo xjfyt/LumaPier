@@ -47,6 +47,71 @@ fn click(cx: &mut HeadlessAppContext, h: AnyWindowHandle, x: f32, y: f32) {
 }
 
 #[test]
+fn native_size_distinguishes_final_physical_pixels_after_dpi_changes() {
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+        Arc::new(gpui_kit_assets::Assets),
+    );
+    cx.allow_parking();
+    cx.update(gpui_kit::init);
+    cx.update(crate::ui::apply_theme);
+    let (link, events) = test_link();
+    let handle = cx
+        .open_window(size(px(921.), px(681.)), |w, cx| {
+            cx.new(|cx| {
+                let mut v = Desktop::new(w, cx);
+                v.active = true;
+                v.live.phase = Phase::Viewing;
+                v.live.link = Some(link);
+                v.live.sid = "dpi".into();
+                v.live.controls.scale = Scale::Pixels(100);
+                v.live.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(
+                    image::RgbaImage::new(640, 360),
+                )])));
+                v
+            })
+        })
+        .unwrap();
+    for dpi in [1., 1.25, 1.5, 1.75, 2.] {
+        handle
+            .update(&mut cx, |_, w, cx| {
+                w.set_scale_factor(dpi);
+                cx.notify();
+            })
+            .unwrap();
+        draw(&mut cx, handle.into());
+        let origin = handle
+            .update(&mut cx, |v, _, _| v.live.controls.bounds.get().origin)
+            .unwrap();
+        for i in [1u32, 0] {
+            // Windows reports a physical device coordinate divided by DPI.
+            let offset = |p: gpui_kit::Pixels, n: u32| {
+                ((f32::from(p) * dpi).round() + (n - 1 - i) as f32) / dpi
+            };
+            click(
+                &mut cx,
+                handle.into(),
+                offset(origin.x, 640),
+                offset(origin.y, 360),
+            );
+            let mut seen = Vec::new();
+            while let Ok(msg) = events.try_recv() {
+                if let Outbound::Input {
+                    event: crate::live::Input::Button { x, y, down, .. },
+                    ..
+                } = msg
+                {
+                    seen.push((x, y, down));
+                }
+            }
+            let norm = |n: u32| (65535. * (n - 1 - i) as f32 / (n - 1) as f32).round() as u16;
+            let (x, y) = (norm(640), norm(360));
+            assert_eq!(seen, [(x, y, true), (x, y, false)], "dpi={dpi} i={i}");
+        }
+    }
+}
+
+#[test]
 fn fullscreen_viewer_restores_window_on_disconnect_or_close() {
     let mut cx = HeadlessAppContext::with_asset_source(
         Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
@@ -551,6 +616,107 @@ fn center_gallery() {
             image::imageops::thumbnail(&image, width, height)
                 .save(out.join(format!("{mode}-{width}.png")))
                 .unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "使用无头 GPU 验证实际大小、物理像素与平移，未连接远程设备"]
+fn native_size_keeps_one_pixel_strokes_at_fractional_dpi() {
+    use gpui_kit::PlatformHeadlessRenderer;
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+        Arc::new(gpui_kit_assets::Assets),
+        || {
+            gpui_wgpu::WgpuHeadlessRenderer::new()
+                .map(|r| Some(Box::new(r) as Box<dyn PlatformHeadlessRenderer>))
+        },
+    );
+    cx.allow_parking();
+    cx.update(gpui_kit::init);
+    cx.update(crate::ui::apply_theme);
+    let handle = cx
+        .open_window(size(px(921.), px(681.)), |w, cx| {
+            cx.new(|cx| Desktop::new(w, cx))
+        })
+        .unwrap();
+    // Check phase as well as sharpness. Gray avoids a channel-order dependency.
+    let value = |x: u32, y: u32| {
+        let black = (x ^ y ^ (x / 13) ^ (y / 23)) & 1 == 0;
+        if black { 0u8 } else { 255 }
+    };
+    for (width, height) in [(640, 360), (1920, 1440)] {
+        let source = image::RgbaImage::from_fn(width, height, |x, y| {
+            let shade = value(x, y);
+            image::Rgba([shade, shade, shade, 255])
+        });
+        let frame = Arc::new(RenderImage::new(vec![image::Frame::new(source)]));
+        for (dpi, pan) in [
+            (1., 0.5),
+            (1.25, 0.5),
+            (1.25, 0.317),
+            (1.5, 0.647),
+            (1.75, 0.5),
+            (2., 0.81),
+        ] {
+            handle
+                .update(&mut cx, |v, w, cx| {
+                    w.set_scale_factor(dpi);
+                    v.settings.reduce_motion = true;
+                    v.active = true;
+                    v.live.phase = Phase::Viewing;
+                    v.live.controls.scale = Scale::Pixels(100);
+                    v.live.controls.pan = point(pan, pan);
+                    v.live.image = Some(frame.clone());
+                    cx.notify();
+                })
+                .unwrap();
+            for _ in 0..2 {
+                draw(&mut cx, handle.into());
+            }
+            let b = handle
+                .update(&mut cx, |v, w, _| {
+                    assert_eq!(w.scale_factor(), dpi);
+                    v.live.controls.bounds.get()
+                })
+                .unwrap();
+            let integer = |p: gpui_kit::Pixels| {
+                let physical = f32::from(p) * dpi;
+                assert!(
+                    (physical - physical.round()).abs() < 0.001,
+                    "{dpi} {pan} {b:?}"
+                );
+                physical.round() as i32
+            };
+            let left = integer(b.origin.x);
+            let top = integer(b.origin.y);
+            assert_eq!(
+                (integer(b.size.width), integer(b.size.height)),
+                (width as i32, height as i32)
+            );
+            // The test backbuffer remains 2x. Read the interior of the actual
+            // scaled scene in device coordinates without resizing the result.
+            let image = cx.capture_screenshot(handle.into()).unwrap();
+            let mut worst = 0;
+            let mut mismatches = 0u32;
+            let mid_x = (921. * dpi * 0.5) as i32;
+            let mid_y = (681. * dpi * 0.5) as i32;
+            for y in mid_y - 96..mid_y + 96 {
+                for x in mid_x - 96..mid_x + 96 {
+                    let expected = value((x - left) as u32, (y - top) as u32);
+                    let actual = image.get_pixel(x as u32, y as u32)[0];
+                    let delta = actual.abs_diff(expected);
+                    worst = worst.max(delta);
+                    mismatches += u32::from(delta > 2);
+                }
+            }
+            println!(
+                "source={width}x{height} dpi={dpi} pan={pan} origin={left},{top} worst={worst} mismatches={mismatches}"
+            );
+            assert_eq!(
+                mismatches, 0,
+                "unexpected interpolation or shift at {dpi}x and pan {pan}"
+            );
         }
     }
 }
