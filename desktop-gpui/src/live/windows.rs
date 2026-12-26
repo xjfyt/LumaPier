@@ -2,6 +2,7 @@
 //! the user's grant. Capture never switches desktops or changes privileges.
 mod duplication;
 mod rows;
+mod scale;
 use super::Input;
 use duplication::{Sample, Stream};
 use image::RgbImage;
@@ -72,8 +73,8 @@ impl Host {
             .is_none_or(|s| s.size != (width, height))
         {
             self.surface = None;
-            let mut surface = Surface::new(screen.dc, width, height)?;
-            if (width, height) == (w, h) {
+            let mut surface = Surface::capture(screen.dc, (w, h), (width, height))?;
+            if surface.dib_size == (w, h) {
                 surface.stream = Stream::open((w, h))?;
             }
             self.surface = Some(surface);
@@ -276,6 +277,8 @@ impl Drop for Screen {
 #[derive(Default)]
 struct Surface {
     size: (i32, i32),
+    dib_size: (i32, i32),
+    area: Option<(scale::Scale, Vec<u8>)>,
     memory: HDC,
     bitmap: HBITMAP,
     bits: *mut std::ffi::c_void,
@@ -297,9 +300,31 @@ impl Drop for Surface {
 }
 
 impl Surface {
+    // Keep the same box filter for DXGI and GDI probes. Alternating it
+    // with HALFTONE would turn a still desktop into a stream of edits.
+    fn capture(dc: HDC, source: (i32, i32), output: (i32, i32)) -> Result<Self, String> {
+        if let Some(filter) = scale::Scale::new(source, output) {
+            let len = output.0 as usize * output.1 as usize * 4;
+            let mut pixels = Vec::new();
+            // A larger DIB or its scratch space can be unavailable under
+            // pressure. Retain the original smaller GDI surface in that case.
+            if pixels.try_reserve_exact(len).is_ok()
+                && let Ok(mut full) = Self::new(dc, source.0, source.1)
+            {
+                pixels.resize(len, 0);
+                full.size = output;
+                full.area = Some((filter, pixels));
+                return Ok(full);
+            }
+        }
+        Self::new(dc, output.0, output.1)
+    }
+
     fn new(dc: HDC, width: i32, height: i32) -> Result<Self, String> {
         let mut target = Surface {
             size: (width, height),
+            dib_size: (width, height),
+            area: None,
             stream: None,
             ..Default::default()
         };
@@ -349,7 +374,7 @@ impl Surface {
         let pixels = unsafe {
             std::slice::from_raw_parts_mut(
                 self.bits.cast::<u8>(),
-                self.size.0 as usize * self.size.1 as usize * 4,
+                self.dib_size.0 as usize * self.dib_size.1 as usize * 4,
             )
         };
         match stream.poll(pixels, force) {
@@ -373,7 +398,7 @@ impl Surface {
         if sample == Sample::Idle {
             return Ok(None);
         }
-        let (width, height) = self.size;
+        let (width, height) = self.dib_size;
         let memory = self.memory;
         let bits = self.bits;
         // SAFETY: The top-down 32-bit DIB has no row padding. Read only
@@ -419,8 +444,18 @@ impl Surface {
             let stride = width as usize * 4;
             let lines = std::slice::from_raw_parts(bits.cast::<u8>(), stride * height as usize)
                 .chunks_exact(stride);
+            // Composite the cursor at the DIB size first. Scale it with
+            // the background so its hotspot follows exactly the same grid.
+            let lines = if let Some((filter, pixels)) = &mut self.area {
+                if !filter.write(lines, pixels) {
+                    return Err(CAPTURE_ERROR.into());
+                }
+                pixels.chunks_exact(self.size.0 as usize * 4)
+            } else {
+                lines
+            };
             Ok(rows::convert(
-                (width as u32, height as u32),
+                (self.size.0 as u32, self.size.1 as u32),
                 lines,
                 previous,
             ))
