@@ -2,6 +2,8 @@
 //! may switch its media and input to the ephemeral, authenticated LAN path.
 #[cfg(windows)]
 mod backlog;
+#[cfg(windows)]
+mod burst;
 mod recovery;
 mod transit;
 use super::*;
@@ -160,10 +162,29 @@ fn queue_decode(
     frames: &async_channel::Sender<Picture>,
     pending: &async_channel::WeakReceiver<Picture>,
     picture: Picture,
+    extended: bool,
 ) -> Result<bool, &'static str> {
     if picture.replacement {
         let queue = pending.upgrade().ok_or(LOST)?;
         while queue.try_recv().is_ok() {}
+    } else if !extended && frames.len() >= VIDEO_QUEUE && frames.capacity() > Some(VIDEO_QUEUE) {
+        // The extra slots are for a train of small, ordered P pictures only.
+        // Independent frames still replace queued work at the normal limit.
+        if is_avc(&picture.bytes) {
+            return if frames.is_closed() {
+                Err(LOST)
+            } else {
+                Ok(false)
+            };
+        }
+        let queue = pending.upgrade().ok_or(LOST)?;
+        let mut intact = true;
+        while queue.len() >= VIDEO_QUEUE {
+            let Ok(old) = queue.try_recv() else { break };
+            intact &= !is_avc(&old.bytes);
+        }
+        drop(queue);
+        return queue_picture(frames, picture).map(|accepted| intact && accepted);
     }
     queue_picture(frames, picture)
 }
@@ -191,7 +212,14 @@ impl Decoder {
         avc: bool,
         chain: Option<Chain>,
     ) -> Self {
-        let (frames, rx) = async_channel::bounded::<Picture>(if avc { VIDEO_QUEUE } else { 1 });
+        let capacity = if avc { VIDEO_QUEUE } else { 1 };
+        #[cfg(windows)]
+        let capacity = if chain.is_some() {
+            burst::CAPACITY
+        } else {
+            capacity
+        };
+        let (frames, rx) = async_channel::bounded::<Picture>(capacity);
         let queued = rx.downgrade();
         let micros = Arc::new(AtomicU32::new(0));
         let decoded = Arc::new(AtomicU32::new(0));
@@ -434,6 +462,8 @@ struct Active {
     sid: String,
     modern: bool,
     decoder: Option<Decoder>,
+    #[cfg(windows)]
+    burst: burst::Burst,
     direct: Option<Direct>,
     input_epoch: u64,
     start: Instant,
@@ -479,6 +509,8 @@ impl Active {
             modern,
             direct,
             input_epoch: 0,
+            #[cfg(windows)]
+            burst: burst::Burst::default(),
             stats,
             decoder: viewer.then(|| {
                 Decoder::start(
@@ -551,6 +583,25 @@ impl Active {
                     });
                     r.relay_progress(now, measured.max(pending));
                 }
+                #[cfg(windows)]
+                let extended = if self.sample_relay()
+                    && admit == Some(false)
+                    && self.recovery.as_ref().is_some_and(|r| r.chain.healthy())
+                {
+                    let decoded = d.decoded.load(Ordering::Acquire);
+                    self.burst.allow(
+                        Instant::now(),
+                        &data,
+                        d.frames.len(),
+                        d.micros.load(Ordering::Relaxed),
+                        decoded,
+                    )
+                } else {
+                    self.burst = burst::Burst::default();
+                    false
+                };
+                #[cfg(not(windows))]
+                let extended = false;
                 if let Some(replacement) = admit
                     && !queue_decode(
                         &d.frames,
@@ -559,6 +610,7 @@ impl Active {
                             bytes: data,
                             replacement,
                         },
+                        extended,
                     )?
                 {
                     if let Some(r) = &mut self.recovery {
@@ -593,13 +645,13 @@ impl Active {
         } else {
             self.recovery
                 .as_mut()?
-                .poll_decoder(Instant::now(), decoder.frames.is_full())?
+                .poll_decoder(Instant::now(), decoder.frames.len() >= VIDEO_QUEUE)?
         };
         let kind = match action {
             Action::Request => "avc_refresh",
             Action::Stop => {
                 // Skip the obsolete video prefix so the repair JPEG isn't
-                // delayed by up to four more native decoder calls.
+                // delayed by additional native decoder calls.
                 decoder.failed.store(true, Ordering::Release);
                 self.avc = false;
                 self.stats.video_decoder = VideoDecoder::Stopped;
@@ -645,6 +697,10 @@ impl Active {
         Ok(None)
     }
     fn reset_sample(&mut self) {
+        #[cfg(windows)]
+        {
+            self.burst = burst::Burst::default();
+        }
         self.probes.clear();
         self.samples = Default::default();
         self.transit = Default::default();
@@ -729,6 +785,8 @@ impl Active {
         self.stats.elapsed = self.start.elapsed().as_secs();
         self.stats.kbps = self.bytes as f32 * 0.008 / dt;
         let decoded = d.decoded.swap(0, Ordering::Relaxed);
+        #[cfg(windows)]
+        self.burst.sample(decoded);
         #[cfg(windows)]
         if self.avc {
             self.stats.video_decoder = match d.output.load(Ordering::Acquire) {
@@ -834,7 +892,7 @@ impl<'a> Route<'a> {
     pub(super) async fn next_media(&mut self) -> Reply {
         let Some((wake, retry)) = self.active.as_ref().and_then(|a| {
             let d = a.decoder.as_ref()?;
-            let retry = if a.avc && !d.frames.is_full() {
+            let retry = if a.avc && d.frames.len() < VIDEO_QUEUE {
                 a.recovery.as_ref().and_then(Recovery::retry_at)
             } else {
                 None
@@ -1586,6 +1644,42 @@ mod tests {
         assert!(route.active.as_mut().unwrap().repair().is_none());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn only_short_relay_trains_can_exceed_the_normal_decode_limit() {
+        let (tx, rx) = async_channel::bounded(burst::CAPACITY);
+        let weak = rx.downgrade();
+        let sid = uuid::Uuid::new_v4().to_string();
+        let send = |bytes, extended| {
+            queue_decode(
+                &tx,
+                &weak,
+                Picture {
+                    bytes,
+                    replacement: false,
+                },
+                extended,
+            )
+        };
+        for _ in 0..VIDEO_QUEUE {
+            assert_eq!(send(dependent(&sid), false), Ok(true));
+        }
+        assert_eq!(send(dependent(&sid), false), Ok(false));
+        for _ in VIDEO_QUEUE..burst::CAPACITY {
+            assert_eq!(send(dependent(&sid), true), Ok(true));
+        }
+        assert_eq!(send(dependent(&sid), true), Ok(false));
+        // A still can end the train. Report displaced references and do
+        // not let a succession of large JPEGs claim the additional slots.
+        for i in 0..2 * VIDEO_QUEUE {
+            assert_eq!(send(vec![i as u8; 80], false), Ok(i >= VIDEO_QUEUE));
+            assert_eq!(rx.len(), VIDEO_QUEUE);
+        }
+        assert_eq!(rx.try_recv().unwrap().bytes[0], VIDEO_QUEUE as u8);
+        drop(rx);
+        assert_eq!(send(dependent(&sid), true), Err(LOST));
+    }
+
     #[test]
     fn replacement_idr_reclaims_the_old_prefix_before_the_next_burst() {
         let (tx, rx) = async_channel::bounded(VIDEO_QUEUE);
@@ -1597,7 +1691,7 @@ mod tests {
                 bytes[44] = 1;
                 bytes[56] = 0x65;
             }
-            queue_decode(&tx, &queue, Picture { bytes, replacement })
+            queue_decode(&tx, &queue, Picture { bytes, replacement }, false)
         };
         for _ in 0..VIDEO_QUEUE {
             assert_eq!(send(false), Ok(true));

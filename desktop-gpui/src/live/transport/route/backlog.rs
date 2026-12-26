@@ -61,7 +61,7 @@ impl Pressure {
         // on a requested replacement, which cannot arrive before WAITING.
         // Missed this window? Never start the transform on the incoming key.
         if self.reserve(Instant::now(), || {
-            rx.is_full() && !rx.is_closed() && chain.is_some_and(Chain::draining)
+            rx.len() >= super::VIDEO_QUEUE && !rx.is_closed() && chain.is_some_and(Chain::draining)
         }) {
             self.standby = video.prepare_memory();
         }
