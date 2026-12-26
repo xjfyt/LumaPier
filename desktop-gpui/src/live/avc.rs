@@ -64,6 +64,76 @@ fn annex_b(data: &[u8]) -> Option<bool> {
     }
 }
 
+// A bitrate change can restart the sender's sequence without changing
+// dimensions. Only reuse a Windows MFT for a self-contained IDR. Parameter
+// bytes can change, but the slice must refer to the new PPS and SPS.
+#[cfg(windows)]
+fn restart_idr(data: &[u8]) -> bool {
+    // Unsigned Exp-Golomb prefixes for IDs (0..255) and the first I slice.
+    // These short fields cannot span an emulation-prevention sequence.
+    fn fields<const N: usize>(bytes: &[u8]) -> Option<[u16; N]> {
+        let mut bits = bytes
+            .iter()
+            .flat_map(|b| (0..8).rev().map(move |i| b >> i & 1));
+        let mut out = [0; N];
+        for field in &mut out {
+            let zeros = bits.by_ref().take(9).position(|bit| bit == 1)?;
+            let mut value = 1;
+            for _ in 0..zeros {
+                value = (value << 1) | u16::from(bits.next()?);
+            }
+            *field = value - 1;
+        }
+        Some(out)
+    }
+
+    let mut starts = data
+        .windows(3)
+        .enumerate()
+        .filter_map(|(i, b)| (b == [0, 0, 1]).then_some(i))
+        .peekable();
+    let (mut sps, mut pps) = (None, None);
+    while let Some(i) = starts.next() {
+        let end = starts.peek().copied().unwrap_or(data.len());
+        let Some((&header, body)) = data[i + 3..end].split_first() else {
+            return false;
+        };
+        // Exclude the extra zero of a four-byte start code and trailing padding.
+        let Some(last) = body.iter().rposition(|&b| b != 0) else {
+            return false;
+        };
+        let body = &body[..=last];
+        if header & 0x80 != 0 {
+            return false;
+        }
+        match header & 31 {
+            6 | 9 => continue, // SEI, AUD
+            _ if header & 0x60 == 0 => return false,
+            7 if sps.is_none() && (5..=65535).contains(&body.len()) => {
+                let Some([id @ 0..=31]) = fields(&body[3..]) else {
+                    return false;
+                };
+                sps = Some(id);
+            }
+            8 if pps.is_none() && (2..=65535).contains(&body.len()) => {
+                let Some([id @ 0..=255, parent]) = fields(body) else {
+                    return false;
+                };
+                if sps != Some(parent) {
+                    return false;
+                }
+                pps = Some(id);
+            }
+            // Leave multi-slice and unfamiliar layouts on the fresh decoder path.
+            5 if end == data.len() && body.len() >= 2 => {
+                return matches!(fields(body), Some([0, 2 | 7, id]) if pps == Some(id));
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 struct Encoder {
     handle: NonNull<c_void>,
     nv12: Vec<u8>,
@@ -141,6 +211,21 @@ struct Reader {
     seq: u32,
     pixels: Vec<u8>,
 }
+impl Reader {
+    fn read(&mut self, unit: &[u8]) -> bool {
+        // SAFETY: bounded AU, exact writable output size, synchronous native call.
+        let n = unsafe {
+            lp_dec_frame(
+                self.handle.as_ptr(),
+                unit.as_ptr(),
+                unit.len() as u32,
+                self.pixels.as_mut_ptr(),
+                self.pixels.len() as u32,
+            )
+        };
+        n == self.pixels.len() as i32
+    }
+}
 impl Drop for Reader {
     fn drop(&mut self) {
         // SAFETY: the decoder is !Send and owns its native handle.
@@ -202,7 +287,18 @@ impl Decoder {
             source: (sw, sh),
         } = Header::parse(packet)?;
         let unit = &packet[HEADER..];
-        if key && (seq == 1 || self.0.as_ref().is_none_or(|r| r.size != (w, h))) {
+        // If the MFT rejects the new stream, discard it and retry this same
+        // independent picture once with the original initialization path.
+        #[cfg(windows)]
+        let reused = key
+            && seq == 1
+            && self
+                .0
+                .as_mut()
+                .is_some_and(|r| r.size == (w, h) && restart_idr(unit) && r.read(unit));
+        #[cfg(not(windows))]
+        let reused = false;
+        if !reused && key && (seq == 1 || self.0.as_ref().is_none_or(|r| r.size != (w, h))) {
             if !available() {
                 return None;
             }
@@ -221,17 +317,7 @@ impl Decoder {
         if reader.size != (w, h) || (!key && reader.seq.checked_add(1) != Some(seq)) {
             return None;
         }
-        // SAFETY: bounded AU, exact writable output size, synchronous native call.
-        let n = unsafe {
-            lp_dec_frame(
-                reader.handle.as_ptr(),
-                unit.as_ptr(),
-                unit.len() as u32,
-                reader.pixels.as_mut_ptr(),
-                reader.pixels.len() as u32,
-            )
-        };
-        if n != reader.pixels.len() as i32 {
+        if !reused && !reader.read(unit) {
             return None;
         }
         reader.seq = seq;
@@ -248,6 +334,68 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn restart_requires_matching_in_band_parameters_before_the_idr() {
+        // Only the header prefixes are used by the eligibility check.
+        let sps = &b"\0\0\0\x01\x27\x64\0\x28\xac\x2b\x60"[..];
+        let pps = &b"\0\0\x01\x28\xee\x3c\xb0"[..];
+        let idr = &b"\0\0\0\x01\x25\x88\x80\x4f"[..];
+        let aud = &b"\0\0\x01\x09\x10"[..];
+        let sei = &b"\0\0\x01\x06\x80"[..];
+        assert!(restart_idr(&[aud, sps, pps, sei, idr].concat()));
+        let wrong_sps = &b"\0\0\x01\x28\xa0\x80"[..]; // PPS 0 uses SPS 1
+        let wrong_pps = &b"\0\0\x01\x25\x88\x40"[..]; // IDR uses PPS 1
+        for unit in [
+            [sps, idr].concat(),
+            [pps, idr].concat(),
+            [pps, sps, idr].concat(),
+            [sps, wrong_sps, idr].concat(),
+            [sps, pps, wrong_pps].concat(),
+            [sps, &pps[..5], idr].concat(),
+            [sps, pps, &idr[..5]].concat(),
+            [sps, pps, idr, idr].concat(),
+            [sps, pps, b"\0\0\x01\x41\x88\x80"].concat(),
+            [sps, pps, b"\0\0\x01\xe5\x88\x80"].concat(),
+        ] {
+            assert!(!restart_idr(&unit));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a low-latency hardware encoder with single-slice IDR output"]
+    fn same_size_restart_reuses_decoder_and_retries_a_rejected_idr() {
+        let size = (640, 480);
+        let image = RgbImage::new(size.0, size.1);
+        let mut decoder = Decoder::default();
+        let encode_pair = |bps| {
+            let mut encoder = Encoder::new(size, 30, bps).unwrap();
+            let key = encoder.encode(&image, size, "").unwrap();
+            let next = encoder.encode(&image, size, "").unwrap();
+            assert!(restart_idr(&key[HEADER..]));
+            assert_eq!(next[8], 0);
+            (key, next)
+        };
+        let (first, second) = encode_pair(2_000_000);
+        let (restart, next) = encode_pair(900_000);
+        decoder.decode(&first).unwrap();
+        decoder.decode(&second).unwrap();
+        let reader = decoder.0.as_mut().unwrap();
+        reader.pixels.reserve_exact(1);
+        let capacity = reader.pixels.capacity();
+        decoder.decode(&restart).unwrap();
+        assert_eq!(decoder.0.as_ref().unwrap().pixels.capacity(), capacity);
+        decoder.decode(&next).unwrap();
+
+        // The native shim refuses a short output buffer before submitting.
+        // A fresh reader must receive that same IDR and preserve the next P.
+        decoder.0.as_mut().unwrap().pixels.pop();
+        decoder.decode(&first).unwrap();
+        decoder.decode(&second).unwrap();
+        assert_eq!(decoder.0.as_ref().unwrap().seq, 2);
+    }
+
     #[test]
     fn rejects_truncated_unbounded_and_non_independent_video() {
         let mut frame =
