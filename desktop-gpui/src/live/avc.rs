@@ -34,6 +34,8 @@ unsafe extern "C" {
     fn lp_enc_new(w: u32, h: u32, fps: u32, bps: u32) -> *mut c_void;
     fn lp_enc_frame(ctx: *mut c_void, nv12: *const u8, size: u32, out: *mut u8, cap: u32) -> i32;
     #[cfg(windows)]
+    fn lp_enc_prepare_inputs(ctx: *mut c_void) -> i32;
+    #[cfg(windows)]
     fn lp_enc_set_bitrate(ctx: *mut c_void, bps: u32) -> i32;
     fn lp_enc_request_idr(ctx: *mut c_void) -> i32;
     fn lp_enc_free(ctx: *mut c_void);
@@ -173,6 +175,11 @@ impl Encoder {
             size: (w, h),
             seq: 0,
         })
+    }
+    #[cfg(windows)]
+    fn prepare_inputs(&mut self) -> bool {
+        // SAFETY: same thread, exclusive handle, before the first frame.
+        self.seq == 0 && unsafe { lp_enc_prepare_inputs(self.handle.as_ptr()) == 1 }
     }
     #[cfg(windows)]
     fn set_bitrate(&mut self, bps: u32) -> bool {
@@ -514,6 +521,44 @@ mod tests {
         decoder.decode(&first).unwrap();
         decoder.decode(&second).unwrap();
         assert_eq!(decoder.0.as_ref().unwrap().seq, 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires Windows hardware encoding and a D3D11 sample allocator"]
+    fn recycled_inputs_preserve_frame_order_across_an_idr() {
+        let size = (1920, 1080);
+        let mut encoder = Encoder::new(size, 30, 5_000_000).unwrap();
+        assert!(encoder.prepare_inputs());
+        assert!(!encoder.prepare_inputs());
+        let mut image = RgbImage::new(size.0, size.1);
+        let mut packets = Vec::new();
+        for i in 0u8..10 {
+            for row in image.as_chunks_mut::<{ 1920 * 3 }>().0 {
+                for (bit, block) in row.as_chunks_mut::<{ 480 * 3 }>().0.iter_mut().enumerate() {
+                    block.fill(if i & (1 << bit) == 0 { 32 } else { 224 });
+                }
+            }
+            if i == 5 {
+                assert!(encoder.request_idr());
+            }
+            let packet = encoder.encode(&image, size, "").unwrap();
+            if i == 0 || i == 5 {
+                assert_eq!(packet[8], 1);
+            }
+            packets.push(packet);
+        }
+        assert!(!encoder.prepare_inputs());
+        drop(encoder);
+        let mut decoder = Decoder::default();
+        for (i, packet) in packets.iter().enumerate() {
+            decoder.decode(packet).unwrap();
+            let y = &decoder.0.as_ref().unwrap().pixels;
+            for bit in 0..4 {
+                let value = y[540 * 1920 + bit * 480 + 240];
+                assert_eq!(value > 128, i & (1 << bit) != 0, "frame {i}, bit {bit}");
+            }
+        }
     }
 
     #[cfg(windows)]

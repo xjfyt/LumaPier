@@ -18,6 +18,12 @@ enum Request {
     Bitrate(u32, mpsc::SyncSender<bool>),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Inputs {
+    Fresh,
+    Reuse,
+}
+
 // Give a replacement encoder time to produce its first IDR. A single
 // desktop JPEG on a 1 Mbps link can otherwise block it for two seconds.
 const RETUNE_GRACE: Duration = Duration::from_millis(450);
@@ -53,6 +59,7 @@ impl Worker {
         settings: Profile,
         bps: u32,
         since: Instant,
+        _inputs: Inputs,
     ) -> Option<Self> {
         let (tx, requests) = mpsc::sync_channel::<Request>(1);
         let (packets, rx) = mpsc::sync_channel(1);
@@ -66,6 +73,12 @@ impl Worker {
                 let Some(mut encoder) = Encoder::new(size, settings.fps, bps) else {
                     return;
                 };
+                #[cfg(windows)]
+                if _inputs == Inputs::Reuse {
+                    // Unsupported allocators leave the original per-frame
+                    // upload intact. Never block an active frame on setup.
+                    let _ = encoder.prepare_inputs();
+                }
                 active.store(true, Ordering::Release);
                 let _ = begun.send(());
                 #[cfg(windows)]
@@ -196,6 +209,7 @@ pub(in crate::live) struct Motion {
     unavailable: bool,
     refresh: bool,
     retry_after: Option<Instant>,
+    avoid_pool: bool,
 }
 
 fn target((w, h): (u32, u32), profile: Profile, budget: u32) -> u32 {
@@ -257,7 +271,8 @@ impl Motion {
                         && self.upgrade.failed_at.is_none()
                         && w.ready.load(Ordering::Acquire) =>
                 {
-                    self.upgrade.pending = Worker::start(_sid, w.size, w.settings, bps, now);
+                    self.upgrade.pending =
+                        Worker::start(_sid, w.size, w.settings, bps, now, Inputs::Fresh);
                     if self.upgrade.pending.is_none() {
                         self.upgrade.failed_at = Some(now);
                     }
@@ -273,12 +288,31 @@ impl Motion {
         #[cfg(windows)]
         self.upgrade.cancel();
         self.worker = None;
+        // Even if the delayed retry succeeds and clears its cooldown, a
+        // later size change must not reintroduce a rejected upload method.
+        self.avoid_pool = true;
         // A transient device reset or heavily loaded system gets one
         // new IDR attempt. Never spin on unsupported hardware.
         if self.retry_after.is_some() {
             self.unavailable = true;
         } else {
             self.retry_after = Some(now + Duration::from_secs(2));
+        }
+    }
+
+    fn inputs(&self, (w, h): (u32, u32), budget: u32, restart: bool) -> Inputs {
+        // Opening a pool can delay warm-up. Only try it on an ordinary
+        // asynchronous start with room for JPEGs while the worker opens.
+        if cfg!(windows)
+            && !self.avoid_pool
+            && !self.refresh
+            && !restart
+            && budget > 12_000_000
+            && u64::from(w) * u64::from(h) <= 1920 * 1080
+        {
+            Inputs::Reuse
+        } else {
+            Inputs::Fresh
         }
     }
     // If one complete JPEG alone costs at least a second of link time,
@@ -417,7 +451,7 @@ impl Motion {
             && self.retry_after.is_none_or(|at| now >= at)
             && valid(size.0, size.1)
         {
-            self.worker = Worker::start(sid, size, p, target(size, p, budget), now);
+            self.worker = Worker::start(sid, size, p, target(size, p, budget), now, Inputs::Fresh);
             self.unavailable = self.worker.is_none();
         }
     }
@@ -497,7 +531,7 @@ impl Motion {
             self.worker = None;
         }
         if self.worker.is_none() {
-            self.worker = Worker::start(sid, size, p, bps, now);
+            self.worker = Worker::start(sid, size, p, bps, now, self.inputs(size, budget, restart));
             self.unavailable = self.worker.is_none();
             if !self.refresh {
                 if restart && let Some(worker) = &mut self.worker {
@@ -817,6 +851,26 @@ mod tests {
         assert!(!state.observe(b"LPS1", during));
         assert!(state.observe(&vec![0; 80_000], during));
     }
+    #[cfg(windows)]
+    #[test]
+    fn only_ordinary_async_starts_can_try_input_reuse() {
+        let mut m = Motion::default();
+        let hd = (1920, 1080);
+        let lan = 32_000_000;
+        assert_eq!(m.inputs(hd, lan, false), Inputs::Reuse);
+        assert_eq!(m.inputs(hd, 12_000_000, false), Inputs::Fresh);
+        assert_eq!(m.inputs((1920, 1082), lan, false), Inputs::Fresh);
+        assert_eq!(m.inputs(hd, lan, true), Inputs::Fresh);
+        m.request_idr();
+        assert_eq!(m.inputs(hd, lan, false), Inputs::Fresh);
+        m.refresh = false;
+        m.failed(Instant::now());
+        assert_eq!(m.inputs(hd, lan, false), Inputs::Fresh);
+        m.retry_after = None;
+        assert_eq!(m.inputs(hd, lan, false), Inputs::Fresh);
+        assert_eq!(Motion::default().inputs(hd, lan, false), Inputs::Reuse);
+    }
+
     #[test]
     fn device_failure_has_only_one_delayed_retry() {
         let mut state = Motion::default();

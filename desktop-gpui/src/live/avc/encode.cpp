@@ -66,9 +66,93 @@ struct Candidates {
     }
 };
 
+// Only AllocateSample may hand a surface back for writing. An output event
+// alone does not prove that the MFT released the previous input sample.
+struct InputPool {
+    ComPtr<IMFVideoSampleAllocatorEx> allocator;
+    ComPtr<IMFVideoSampleAllocatorCallback> status;
+    ComPtr<ID3D11DeviceContext> context;
+
+    ~InputPool() {
+        if (allocator) allocator->UninitializeSampleAllocator();
+    }
+
+    bool open(ID3D11Device* device, IMFDXGIDeviceManager* manager, IMFMediaType* type) {
+        const auto module = GetModuleHandleW(L"mfplat.dll");
+        if (!module || allocator) return false;
+        const auto create = reinterpret_cast<decltype(&MFCreateVideoSampleAllocatorEx)>(
+            GetProcAddress(module, "MFCreateVideoSampleAllocatorEx"));
+        ComPtr<IMFVideoSampleAllocatorEx> pool;
+        ComPtr<IMFVideoSampleAllocatorCallback> counts;
+        ComPtr<IMFAttributes> attrs;
+        if (!create || create(IID_PPV_ARGS(&pool)) != S_OK || !pool ||
+            FAILED(pool.As(&counts)) ||
+            FAILED(pool->SetDirectXManager(manager)) ||
+            FAILED(MFCreateAttributes(&attrs, 2)) ||
+            FAILED(attrs->SetUINT32(MF_SA_D3D11_USAGE, D3D11_USAGE_DEFAULT)) ||
+            FAILED(attrs->SetUINT32(MF_SA_D3D11_BINDFLAGS, D3D11_BIND_SHADER_RESOURCE)) ||
+            FAILED(pool->InitializeSampleAllocatorEx(2, 2, attrs.Get(), type))) return false;
+        device->GetImmediateContext(&context);
+        status.Swap(counts);
+        allocator.Swap(pool);
+        return context != nullptr;
+    }
+
+    bool upload(IMFSample* sample, ID3D11Device* device, const uint8_t* pixels,
+                UINT width, UINT height, UINT size) {
+        ComPtr<IMFMediaBuffer> buffer;
+        ComPtr<IMFDXGIBuffer> surface;
+        ComPtr<ID3D11Texture2D> texture;
+        DWORD count = 0, capacity = 0;
+        UINT index = 0;
+        if (size != width * height * 3 / 2 ||
+            FAILED(sample->GetBufferCount(&count)) || count != 1 ||
+            FAILED(sample->GetBufferByIndex(0, &buffer)) ||
+            FAILED(buffer->GetMaxLength(&capacity)) || capacity < size ||
+            FAILED(buffer.As(&surface)) || FAILED(surface->GetResource(IID_PPV_ARGS(&texture))) ||
+            FAILED(surface->GetSubresourceIndex(&index))) return false;
+
+        ComPtr<ID3D11Device> owner;
+        texture->GetDevice(&owner);
+        D3D11_TEXTURE2D_DESC desc{};
+        texture->GetDesc(&desc);
+        if (owner.Get() != device || desc.Format != DXGI_FORMAT_NV12 ||
+            desc.Width != width || desc.Height != height || desc.MipLevels != 1 ||
+            index >= desc.ArraySize || desc.SampleDesc.Count != 1 ||
+            desc.Usage != D3D11_USAGE_DEFAULT || desc.CPUAccessFlags != 0 ||
+            !(desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) ||
+            FAILED(buffer->SetCurrentLength(size))) return false;
+
+        context->UpdateSubresource(texture.Get(), index, nullptr, pixels, width, size);
+        return true;
+    }
+
+    ComPtr<IMFSample> acquire(ID3D11Device* device, const uint8_t* pixels,
+                             UINT width, UINT height, UINT size) {
+        if (!context) return {};
+        // AllocateSample can wait a second on an empty pool. This worker
+        // alone takes samples, so concurrent returns can only add capacity.
+        LONG available = 0;
+        if (status->GetFreeSampleCount(&available) != S_OK) {
+            context.Reset();
+            return {};
+        }
+        if (available <= 0) return {};
+        ComPtr<IMFSample> sample;
+        const auto hr = allocator->AllocateSample(&sample);
+        if (hr == MF_E_SAMPLEALLOCATOR_EMPTY) return {};
+        if (hr == S_OK && sample && upload(sample.Get(), device, pixels, width, height, size))
+            return sample;
+        // Keep the allocator alive for outstanding samples but stop using it.
+        context.Reset();
+        return {};
+    }
+};
+
 struct Backend {
     ComPtr<ID3D11Device> device;
     ComPtr<IMFDXGIDeviceManager> manager;
+    InputPool pool; // Destroy after the MFT, before the manager and device.
     ComPtr<IMFActivate> factory;
     ComPtr<IMFTransform> mft;
     ComPtr<IMFMediaEventGenerator> events;
@@ -242,7 +326,7 @@ struct Encoder {
         }
     }
 
-    void submit(const uint8_t* pixels, int64_t pts) {
+    ComPtr<IMFSample> fresh(const uint8_t* pixels) {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = width;
         desc.Height = height;
@@ -259,8 +343,22 @@ struct Encoder {
         ComPtr<IMFSample> s;
         check(MFCreateSample(&s));
         check(s->AddBuffer(buffer.Get()));
-        check(s->SetSampleTime(pts));
-        check(s->SetSampleDuration((index + 1) * 10000000 / fps - pts));
+        return s;
+    }
+
+    void submit(const uint8_t* pixels, int64_t pts) {
+        auto s = hw->pool.acquire(hw->device.Get(), pixels, width, height, size);
+        const auto duration = (index + 1) * 10000000 / fps - pts;
+        if (s && (FAILED(s->SetSampleTime(pts)) || FAILED(s->SetSampleDuration(duration)))) {
+            hw->pool.context.Reset();
+            s.Reset();
+        }
+        if (!s) {
+            s = fresh(pixels);
+            check(s->SetSampleTime(pts));
+            check(s->SetSampleDuration(duration));
+        }
+        // Once submitted, never retry the same PTS on this transform.
         check(hw->mft->ProcessInput(0, s.Get(), 0));
     }
 
@@ -344,6 +442,18 @@ extern "C" void* lp_enc_new(uint32_t w, uint32_t h, uint32_t fps, uint32_t bps) 
         !fps || fps > 120 || bps < 100000 || bps > 100000000) return nullptr;
     try { return new Encoder(w, h, fps, bps); }
     catch (...) { return nullptr; }
+}
+
+// Optional setup on the encoder's own worker, before announcing readiness.
+// The two textures cost about 6 MiB at 1080p, excluding driver padding.
+extern "C" int32_t lp_enc_prepare_inputs(void* ctx) noexcept {
+    auto enc = static_cast<Encoder*>(ctx);
+    if (!enc || enc->failed || enc->index || enc->width * enc->height > 1920u * 1080u)
+        return 0;
+    auto& hw = *enc->hw;
+    ComPtr<IMFMediaType> type;
+    if (FAILED(hw.mft->GetInputCurrentType(0, &type)) || !type) return 0;
+    return hw.pool.open(hw.device.Get(), hw.manager.Get(), type.Get()) ? 1 : 0;
 }
 
 // Between complete access units only. Keep the existing MFT, reference
