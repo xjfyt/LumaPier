@@ -25,6 +25,7 @@ pub(super) struct Sender {
     issued: Option<Instant>,
     last_jpeg: Option<Instant>,
     retained_detail: bool,
+    last_tiny: Vec<u8>,
 }
 
 impl Sender {
@@ -50,9 +51,16 @@ impl Sender {
         // Keep continuous large updates on 4:2:0. Retain full color on
         // the first screen, after a pause, and for small text edits.
         self.retained_detail = false;
+        let mut last_tiny = std::mem::take(&mut self.last_tiny);
         let last = self.last_jpeg.replace(now);
         let interval = last.map(|at| now.saturating_duration_since(at));
         let quiet = interval.is_none_or(|gap| gap >= RENEW);
+        // Encoder timestamps may be closer than the four-second capture
+        // repair timer. Require two distinct tiny edits before extending.
+        let spaced = !last_tiny.is_empty()
+            && interval.is_some_and(|gap| {
+                (Duration::from_secs(1)..=Duration::from_millis(3900)).contains(&gap)
+            });
         let detail = quality >= DETAIL_QUALITY
             && (quiet || self.budget.previous != Some((pixels.dimensions(), quality)));
         let Some(size) = source.filter(|_| flow.regions) else {
@@ -86,6 +94,7 @@ impl Sender {
                 || (!base.needs_detail
                     && now.saturating_duration_since(base.created) < Duration::from_secs(45)
                     && (last == Some(base.created)
+                        || (spaced && base.quality == quality)
                         || interval.is_some_and(|gap| gap < Duration::from_secs(1)))))
             && let Some(update) = regions::plan(&base.pixels, &pixels, flow.atlas)
             // A scrolling viewport exposes an ever larger strip relative
@@ -133,8 +142,8 @@ impl Sender {
             // Permit the first tiny edit after an acknowledged still (a
             // pointer move before a click) and frequent edits like a caret.
             // A later pause still allows a full repair of the final patch.
-            let tiny_only =
-                base.quality != quality || now.saturating_duration_since(base.created) >= REBASE;
+            let old = now.saturating_duration_since(base.created) >= REBASE;
+            let tiny_only = base.quality != quality || old;
             if !tiny_only || small_edit {
                 encode(
                     &mut bytes,
@@ -144,9 +153,21 @@ impl Sender {
                     None,
                     (detail || small_edit).then_some(MAX_JPEG + sid.len()),
                 )?;
+                let tiny = small_edit && bytes.len() <= 8192.min(base.key_size / 8);
                 if bytes.len() <= MAX_JPEG + sid.len()
-                    && (!tiny_only || bytes.len() <= 8192.min(base.key_size / 8))
+                    && (!tiny_only || tiny)
+                    && !(old && spaced && bytes == last_tiny)
                 {
+                    if tiny
+                        && interval.is_some_and(|gap| gap >= Duration::from_secs(1))
+                        && base.quality == quality
+                        && !base.needs_detail
+                        && self.budget.penalty == 0
+                        && self.budget.fallback.is_none()
+                    {
+                        last_tiny.clone_from(&bytes);
+                        self.last_tiny = last_tiny;
+                    }
                     base.scroll_bytes = if copy.is_some() {
                         base.scroll_bytes.saturating_add(bytes.len())
                     } else {
@@ -297,6 +318,101 @@ mod tests {
             let packet = tx.next(sid, next, 56, size, &flow, now + delay).unwrap();
             assert_eq!(&packet[36..38], &[0xff, 0xd8]);
             assert!(!tx.preserved_detail(false, p.quality));
+        }
+    }
+
+    #[test]
+    fn spaced_edits_keep_a_confirmed_base_until_the_final_repair() {
+        let mut tx = Sender::default();
+        let flow = Flow {
+            regions: true,
+            ..Default::default()
+        };
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let page = RgbImage::from_fn(512, 256, |x, y| image::Rgb([((x ^ y) * 23) as u8; 3]));
+        let size = Some(page.dimensions());
+        tx.next(sid, Arc::new(page.clone()), 85, size, &flow, start)
+            .unwrap();
+        flow.ack.store(tx.next_id, Ordering::Release);
+        let mut last = Arc::new(page.clone());
+        // J11: offsets on the sender, measured from encoding the full key.
+        for (i, age) in [6078, 9389, 13007, 16319, 19279].into_iter().enumerate() {
+            last = Arc::new(page.clone());
+            if i % 2 == 0 {
+                Arc::make_mut(&mut last).put_pixel(30, 30, image::Rgb([255; 3]));
+            }
+            let packet = tx
+                .next(sid, last.clone(), 85, size, &flow, start + ms(age))
+                .unwrap();
+            assert_eq!(&packet[36..40], b"LPR1");
+            assert!(packet.len() <= 8192);
+        }
+        assert!(flow.repair_due(ms(4000), Some(&last)));
+        let key = tx
+            .next(sid, last.clone(), 85, size, &flow, start + ms(23279))
+            .unwrap();
+        let id = crate::live::dimensions::base(&key[36..]).unwrap();
+        assert_ne!(id, flow.ack.load(Ordering::Acquire));
+        flow.ack.store(id, Ordering::Release);
+        assert!(!flow.repair_due(ms(44999), Some(&last)));
+        assert!(flow.repair_due(ms(45000), Some(&last)));
+    }
+
+    #[test]
+    fn spaced_edits_require_two_distinct_tiny_patches_and_a_current_ack() {
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let page = Arc::new(RgbImage::from_fn(512, 256, |x, y| {
+            image::Rgb([((x ^ y) * 23) as u8; 3])
+        }));
+        let size = Some(page.dimensions());
+        let mut edit = page.clone();
+        Arc::make_mut(&mut edit).put_pixel(30, 30, image::Rgb([255; 3]));
+        let mut large = (*page).clone();
+        for y in 0..240 {
+            for x in 0..240 {
+                large.put_pixel(x, y, image::Rgb([((x * y) ^ (x + y)) as u8; 3]));
+            }
+        }
+        let large = Arc::new(large);
+        for (case, gap) in [1000, 3900, 3901, 3899, 3100, 3100, 3100, 3100, 3100]
+            .into_iter()
+            .enumerate()
+        {
+            let mut tx = Sender::default();
+            let flow = Flow {
+                regions: true,
+                ..Default::default()
+            };
+            tx.next(sid, page.clone(), 85, size, &flow, start).unwrap();
+            flow.ack.store(tx.next_id, Ordering::Release);
+            let at = if case == 8 { 41900 } else { 7000 };
+            let prior = if case == 7 {
+                large.clone()
+            } else {
+                edit.clone()
+            };
+            let first = tx
+                .next(sid, prior, 85, size, &flow, start + ms(at))
+                .unwrap();
+            assert_eq!(&first[36..40], b"LPR1");
+            assert_eq!(first.len() > 8192, case == 7);
+            if case == 4 {
+                flow.ack.store(0, Ordering::Release);
+            }
+            let pixels = match case {
+                3 => edit.clone(),
+                5 => large.clone(),
+                _ => page.clone(),
+            };
+            let quality = if case == 6 { 72 } else { 85 };
+            let packet = tx
+                .next(sid, pixels, quality, size, &flow, start + ms(at + gap))
+                .unwrap();
+            assert_eq!(&packet[36..40] == b"LPR1", case < 2);
         }
     }
 
