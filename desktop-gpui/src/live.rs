@@ -715,6 +715,36 @@ mod tests {
         assert!(actions.is_empty());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn native_close_ends_only_the_viewer_when_tray_start_fails() {
+        use gpui_kit::{TestAppContext, TestDispatcher};
+        let mut app = TestAppContext::build_with_text_system(
+            TestDispatcher::new(0),
+            None,
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+        );
+        app.skip_drawing();
+        app.update(gpui_kit::init);
+        let (desktop, window) = app.add_window_view(Desktop::new);
+        window.cx.update(|cx| {
+            let handle = desktop.read(cx).window;
+            crate::resident::attach_with(handle, &desktop, || Err("no tray".into()), cx);
+            desktop.update(cx, |v, _| {
+                assert_eq!(v.notice, "no tray");
+                v.settings.close_to_tray = true;
+                v.live.phase = Phase::Viewing;
+                v.live.sid = "current".into();
+            });
+        });
+        assert!(!window.simulate_close());
+        window
+            .cx
+            .update(|cx| assert!(!desktop.read(cx).live.engaged()));
+        assert!(window.simulate_close());
+        window.update(|w, _| w.remove_window());
+    }
+
     #[test]
     fn desktop_flow_resets_authority_and_ignores_stale_signals() {
         use gpui_kit::{AppContext, HeadlessAppContext, px, size};

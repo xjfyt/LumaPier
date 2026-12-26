@@ -50,16 +50,16 @@ pub(super) fn should_close(v: &mut Desktop, w: &Window, cx: &mut Context<Desktop
 }
 
 pub(super) fn attach(handle: AnyWindowHandle, desktop: &Entity<Desktop>, cx: &mut App) {
-    let (icon, events) = match tray::Tray::start() {
-        Ok(pair) => pair,
-        Err(error) => {
-            desktop.update(cx, |v, cx| {
-                v.notice = error;
-                cx.notify()
-            });
-            return;
-        }
-    };
+    attach_with(handle, desktop, tray::Tray::start, cx);
+}
+
+pub(super) fn attach_with(
+    handle: AnyWindowHandle,
+    desktop: &Entity<Desktop>,
+    start: impl FnOnce() -> Result<(tray::Tray, async_channel::Receiver<Action>), String>,
+    cx: &mut App,
+) {
+    // Alt+F4 must still close just the viewer if the tray cannot start.
     let weak = desktop.downgrade();
     let close = weak.clone();
     if handle
@@ -74,6 +74,16 @@ pub(super) fn attach(handle: AnyWindowHandle, desktop: &Entity<Desktop>, cx: &mu
     {
         return;
     }
+    let (icon, events) = match start() {
+        Ok(pair) => pair,
+        Err(error) => {
+            desktop.update(cx, |v, cx| {
+                v.notice = error;
+                cx.notify()
+            });
+            return;
+        }
+    };
     desktop.update(cx, |view, _| view.tray = Some(icon));
     cx.spawn(async move |cx| {
         loop {
