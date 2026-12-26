@@ -131,7 +131,7 @@ impl Desktop {
         if profile.auto {
             "网络繁忙时自动调节画质和帧率。"
         } else {
-            "手动模式 · 已关闭自适应，不改变对方屏幕设置。"
+            "已关闭自适应，不改变对方屏幕设置。"
         }
     }
 
@@ -324,9 +324,10 @@ impl Desktop {
 
     // Only allowlisted local metrics, no peer names, addresses, session
     // identifiers or server-provided text. Copy only on explicit click.
-    pub(super) fn diagnostics_summary(&self) -> String {
+    pub(super) fn diagnostics_summary(&self, cx: &App) -> String {
         let l = &self.live;
         let s = &l.stats;
+        let (prepaint, zoom) = l.controls.prepaint.report(cx);
         let mut lines = vec![
             format!(
                 "LumaPier {} · {}",
@@ -353,6 +354,7 @@ impl Desktop {
                 s.fps,
                 bitrate(s.kbps)
             ),
+            format!("窗口预绘 {prepaint} fps · 显示缩放 {zoom}"),
             format!(
                 "往返 {} · 最近解码 {:.1} ms · 本端 QUIC 丢包 {}",
                 latency(s),
@@ -360,6 +362,9 @@ impl Desktop {
                 loss(s)
             ),
         ];
+        if let Some(reason) = s.safe_relay_reason() {
+            lines.push(format!("中转原因　{reason}"));
+        }
         if let Some((w, h)) = l.source_size {
             lines.push(format!("原屏　{w} × {h}"));
         }
@@ -536,7 +541,15 @@ impl Desktop {
                     }),
                 )
                 .child(separator())
-                .child(note("放大后可拖动左下角的导航框查看其他区域。")),
+                .child(note({
+                    let zoom = c.prepaint.report(cx).1;
+                    match c.scale {
+                        Scale::Pixels(100) => {
+                            format!("当前显示 {zoom}。画面超出窗口时，拖动左下角导航框可移动视野。")
+                        }
+                        _ => format!("当前显示 {zoom}。选“实际大小”可按 1:1 查看收到的画面。"),
+                    }
+                })),
             Bandwidth if !live.atlas => body.child(note(
                 "当前连接使用自动带宽。两台电脑和服务端升级后，可手动设置目标码率。",
             )),
@@ -598,9 +611,11 @@ impl Desktop {
                 .child(
                     div().p_3().child(
                         v_flex()
-                            .gap_2()
+                            .gap(px(5.))
                             .text_size(px(13.))
-                            .children(
+                            .line_height(px(18.))
+                            .children({
+                                let (prepaint, zoom) = c.prepaint.report(cx);
                                 [
                                     ("连接方式", route(stats).to_owned()),
                                     (
@@ -613,6 +628,8 @@ impl Desktop {
                                     ),
                                     ("接收帧率", format!("{:.0} fps", stats.received_fps)),
                                     ("解码帧率", format!("{:.0} fps", stats.fps)),
+                                    ("窗口预绘", format!("{prepaint} fps")),
+                                    ("显示缩放", zoom),
                                     ("接收码率", bitrate(stats.kbps)),
                                     (
                                         "往返延迟",
@@ -626,8 +643,8 @@ impl Desktop {
                                     ("本端丢包率", loss(stats)),
                                 ]
                                 .into_iter()
-                                .map(|(k, v)| row(k).child(v)),
-                            )
+                                .map(|(k, v)| row(k).child(v))
+                            })
                             .when_some(stats.region_pct, |b, n| {
                                 b.child(row("局部帧占比").child(format!("{n}%")))
                             }),
@@ -638,11 +655,14 @@ impl Desktop {
                         "画面通过 Tailscale 传输。底层可能直连或经 Tailscale 中继。",
                     ))
                 })
-                .when_some(stats.relay_reason, |b, text| b.child(note(text)))
+                .when_some(stats.safe_relay_reason(), |b, text| {
+                    b.child(note(format!("中转原因　{text}")))
+                })
                 .child(separator())
                 .child(
                     item("copy-diagnostics", cx, |v, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(v.diagnostics_summary()));
+                        let text = v.diagnostics_summary(cx);
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
                         v.live.controls.stats_copied = true;
                         cx.notify();
                     })
@@ -659,7 +679,7 @@ impl Desktop {
     pub(super) fn center_panel(&self, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let c = &self.live.controls;
         let full = w.is_fullscreen();
-        let right = if cfg!(target_os = "macos") || full {
+        let right = if cfg!(target_os = "macos") || (full && !cfg!(windows)) {
             8.
         } else {
             110.
@@ -730,7 +750,7 @@ impl Desktop {
             .child(
                 item("live-disconnect", cx, |v, w, cx| {
                     v.stop_live(cx);
-                    if w.is_fullscreen() {
+                    if !cfg!(windows) && w.is_fullscreen() {
                         w.toggle_fullscreen();
                     }
                 })

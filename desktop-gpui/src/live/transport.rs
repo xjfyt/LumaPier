@@ -292,7 +292,14 @@ where
             tokio::select! {
                 _=timer.tick()=>route.tick(&mut replies)?,
                 _=heartbeat.tick()=>Some(Message::text(r#"{"type":"ping"}"#)),
-                cmd=rx.recv(), if can_send=>route.outgoing(cmd.map_err(|_|LOST)?)?,
+                cmd=rx.recv(), if can_send=>{
+                    // A failed control enqueue revokes the link. async-channel
+                    // still returns queued keys on close, even to a waiting recv.
+                    if rx.is_closed() {
+                        return Err(LOST.into());
+                    }
+                    route.outgoing(cmd.map_err(|_|LOST)?)?
+                },
                 event=route.next_media()=>event?,
                 packet=reader.next()=>route.incoming(packet.ok_or(LOST)?.map_err(|_|LOST)?)?,
             }
@@ -335,11 +342,20 @@ pub(super) mod tests {
     // Use a real pair of WebSocket codecs over memory, never a user's desktop.
     #[tokio::test]
     async fn native_viewer_receives_only_the_accepted_frame_and_sends_control() {
+        viewer_until_disconnect(false).await;
+    }
+
+    #[tokio::test]
+    async fn overflowing_a_release_revokes_queued_key_presses() {
+        viewer_until_disconnect(true).await;
+    }
+
+    async fn viewer_until_disconnect(overflow: bool) {
         use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
         let (a, b) = tokio::io::duplex(65536);
         let client = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
         let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
-        let (tx, rx) = async_channel::bounded(2);
+        let (link, rx) = test_link();
         let (events, updates) = event_channels(8);
         let id = "1234567890";
         let sid = uuid::Uuid::new_v4().to_string();
@@ -365,13 +381,26 @@ pub(super) mod tests {
                 assert!(matches!(updates.recv().await,Ok(Update::Message(_))));
             }
             assert!(matches!(updates.recv().await,Ok(Update::Image(actual,image,_)) if actual==sid && image.size(0).width.0==120));
-            tx.send(Outbound::Signal(json!({"type":"input","sid":sid,"event":Input::Release}))).await.unwrap();
+            let capacity = link.tx.capacity().unwrap();
+            let live = Live { link: Some(link), phase: Phase::Viewing, sid: sid.clone(), ..Default::default() };
+            live.send_input(Input::Release);
             let message=server.next().await.unwrap().unwrap().into_text().unwrap();
             let value:serde_json::Value=serde_json::from_str(&message).unwrap();
             assert_eq!(value["event"]["kind"],"release");
             assert_eq!(value["sid"],sid);
-            server.close(None).await.unwrap();
-            assert!(task.await.unwrap().is_err());
+            if !overflow {
+                server.close(None).await.unwrap();
+                assert!(task.await.unwrap().is_err());
+                return;
+            }
+            // The single-threaded pump cannot run during this burst. The final
+            // release overflows the link and must revoke the queued key presses.
+            for _ in 0..capacity {
+                live.send_input(Input::Key { key: "a".into(), down: true });
+            }
+            live.send_input(Input::Release);
+            assert_eq!(task.await.unwrap(), Err(LOST.into()));
+            assert!(!matches!(server.next().await, Some(Ok(Message::Text(_)))));
         }).await.unwrap();
     }
 

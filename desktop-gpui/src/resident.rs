@@ -31,6 +31,24 @@ pub(super) fn show(window: &Window, cx: &App) {
     window.activate_window();
 }
 
+// Use one policy for the native close request (e.g. Alt+F4) and the
+// client-side title button. A session owns the workspace, not the app.
+pub(super) fn should_close(v: &mut Desktop, w: &Window, cx: &mut Context<Desktop>) -> bool {
+    if v.live.viewing() {
+        v.stop_live(cx);
+        return false;
+    }
+    if v.tray.is_some()
+        && v.settings.close_to_tray
+        && !v.live.engaged()
+        && let Some(hwnd) = native(w)
+    {
+        // SAFETY: this callback runs on the window owner while HWND is valid.
+        return !unsafe { ShowWindowAsync(hwnd, SW_HIDE) }.as_bool();
+    }
+    true
+}
+
 pub(super) fn attach(handle: AnyWindowHandle, desktop: &Entity<Desktop>, cx: &mut App) {
     let (icon, events) = match tray::Tray::start() {
         Ok(pair) => pair,
@@ -47,26 +65,9 @@ pub(super) fn attach(handle: AnyWindowHandle, desktop: &Entity<Desktop>, cx: &mu
     if handle
         .update(cx, move |_, window, cx| {
             window.on_window_should_close(cx, move |w, cx| {
-                // The session occupies the workspace. Closing it returns to
-                // the device list without terminating the resident app.
-                if let Some(v) = close.upgrade()
-                    && v.read(cx).live.viewing()
-                {
-                    v.update(cx, |v, cx| v.stop_live(cx));
-                    if w.is_fullscreen() {
-                        w.toggle_fullscreen();
-                    }
-                    return false;
-                }
-                let hide = close.upgrade().is_some_and(|v| {
-                    let view = v.read(cx);
-                    view.tray.is_some() && view.settings.close_to_tray && !view.live.engaged()
-                });
-                if hide && let Some(hwnd) = native(w) {
-                    // SAFETY: this callback runs on the window owner while HWND is valid.
-                    return !unsafe { ShowWindowAsync(hwnd, SW_HIDE) }.as_bool();
-                }
-                true
+                close
+                    .upgrade()
+                    .is_none_or(|view| view.update(cx, |v, cx| should_close(v, w, cx)))
             });
         })
         .is_err()

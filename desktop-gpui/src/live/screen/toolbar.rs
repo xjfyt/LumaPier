@@ -1,10 +1,9 @@
 //! The session has one draggable title bar. Interactive regions own clicks so
 //! clicking a tool won't move/maximize the window or pass an input to a peer.
 use super::*;
-use gpui_kit::component::{
-    TitleBar,
-    button::{Button, ButtonVariants},
-};
+#[cfg(not(windows))]
+use gpui_kit::component::TitleBar;
+use gpui_kit::component::button::{Button, ButtonVariants};
 
 pub(super) const SCREEN:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g stroke="black" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" fill="none"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v3m-5 0h10"/></g></svg>"#;
 pub(super) const FULL:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6" stroke="black" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" fill="none"/></svg>"#;
@@ -131,7 +130,6 @@ impl Desktop {
                     .gap(px(6.))
                     .rounded_md()
                     .accessibility_label("显示或隐藏实时连接信息")
-                    .when(!menu, |b| b.tooltip("显示或隐藏实时连接信息"))
                     .when(diag, |b| b.bg(rgba(0xffffff8c)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(bars(stats))
@@ -140,7 +138,7 @@ impl Desktop {
                             div()
                                 .text_size(px(12.))
                                 .text_color(rgb(MUTED))
-                                .child(latency),
+                                .child(format!("{} · {latency}", route(stats))),
                         )
                     })
                     .child(
@@ -178,6 +176,37 @@ impl Desktop {
                     )
                     .on_click(cx.listener(move |v, _, w, cx| v.show_center(!menu, w, cx))),
             );
+        #[cfg(windows)]
+        {
+            let close = if self.live.watch {
+                "退出观看"
+            } else {
+                "退出远控"
+            };
+            h_flex()
+                .flex_none()
+                .h(px(BAR))
+                .pl(px(14.))
+                .bg(rgb(0xeaf0f6))
+                .border_b_1()
+                .border_color(rgb(0xdbe4ec))
+                .text_size(px(13.))
+                .text_color(rgb(INK))
+                .child(
+                    h_flex()
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
+                        .when(!fullscreen, |bar| {
+                            bar.window_control_area(WindowControlArea::Drag)
+                        })
+                        .child(identity)
+                        .child(tools),
+                )
+                .child(self.caption_controls(w, cx, Some(close)))
+                .into_any_element()
+        }
+        #[cfg(not(windows))]
         TitleBar::new()
             .h(px(BAR))
             .bg(rgb(0xeaf0f6))
@@ -191,6 +220,7 @@ impl Desktop {
             }))
             .child(identity)
             .child(tools)
+            .into_any_element()
     }
 
     pub(super) fn frame_size_label(&self) -> String {
@@ -202,8 +232,10 @@ impl Desktop {
             },
         )
     }
-    pub(super) fn stats_overlay(&self) -> Div {
+    pub(super) fn stats_overlay(&self, cx: &App) -> Div {
         let stats = &self.live.stats;
+        let (prepaint, zoom) = self.live.controls.prepaint.report(cx);
+        let reason = stats.safe_relay_reason();
         v_flex()
             .absolute()
             .occlude()
@@ -212,12 +244,16 @@ impl Desktop {
             .rounded_lg()
             .bg(rgba(0x101822ca))
             .text_size(px(12.))
+            .line_height(px(16.))
             .text_color(white())
             .px_3()
             .py_2()
-            .gap(px(2.))
-            .w(px(136.))
+            .gap(px(1.))
+            .w(px(if reason.is_some() { 192. } else { 168. }))
             .child(h_flex().gap_2().child(bars(stats)).child(route(stats)))
+            .when_some(reason, |overlay, text| {
+                overlay.child(div().text_color(rgb(0xffdfa3)).child(text))
+            })
             .child(
                 div()
                     .text_color(rgb(0xcbddf9))
@@ -234,7 +270,10 @@ impl Desktop {
             .children(
                 [
                     ("时长", elapsed(stats.elapsed)),
+                    ("接收帧率", format!("{:.0} fps", stats.received_fps)),
                     ("解码帧率", format!("{:.0} fps", stats.fps)),
+                    ("窗口预绘", format!("{prepaint} fps")),
+                    ("缩放", zoom),
                     ("码率", bitrate(stats.kbps)),
                     (
                         "往返",
@@ -244,7 +283,7 @@ impl Desktop {
                             "不支持".into()
                         },
                     ),
-                    ("解码", format!("{:.1} ms", stats.decode_ms)),
+                    ("解码用时", format!("{:.1} ms", stats.decode_ms)),
                     ("丢包", loss(stats)),
                 ]
                 .into_iter()

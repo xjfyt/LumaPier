@@ -336,7 +336,7 @@ impl Render for Desktop {
                     cx.stop_propagation();
                 }
             }))
-            .child(self.title_bar(cx))
+            .child(self.title_bar(w, cx))
             .when(self.live.engaged(), |root| root.child(self.live_banner(cx)))
             .when(self.transfer.busy(), |root| {
                 root.child(self.transfer_banner(cx))

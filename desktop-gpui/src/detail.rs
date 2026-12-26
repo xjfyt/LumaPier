@@ -467,7 +467,7 @@ impl Desktop {
         let offline = d.online != Some(true);
         let enter = match d.online {
             Some(true) if !d.can_host() => hero_button("detail-enter", "此设备仅可主控", cx),
-            Some(true) => hero_button("detail-enter", "进入桌面", cx).tooltip("打开远程桌面"),
+            Some(true) => hero_button("detail-enter", "进入桌面", cx),
             Some(false) => banner_action("detail-refresh", "刷新状态", Glyph::RefreshCw, cx)
                 .tooltip("设备离线，请确认已开机并联网"),
             None => banner_action("detail-refresh", "刷新状态", Glyph::RefreshCw, cx)

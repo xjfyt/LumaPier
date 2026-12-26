@@ -3,7 +3,7 @@ use super::{Desktop, Device, Page};
 use crate::ui::{BLUE, INK, LINE, RAIL, hint};
 use gpui_kit::{
     component::{
-        Disableable, Icon, TitleBar,
+        Disableable, Icon,
         button::{Button, ButtonVariants},
         h_flex,
         popover::Popover,
@@ -14,6 +14,9 @@ use gpui_kit::{
 };
 use gpui_kit_assets::IconName as Glyph;
 use std::collections::{HashMap, VecDeque};
+
+#[cfg(not(windows))]
+use gpui_kit::component::TitleBar;
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
 enum Menu {
@@ -342,7 +345,7 @@ impl Desktop {
             }))
             .child(items)
     }
-    pub(super) fn title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn title_bar(&self, _w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let controls = h_flex()
             .id("title-tools")
             .h_full()
@@ -375,23 +378,112 @@ impl Desktop {
             })
             .child(self.tools_menu(Menu::More, cx))
             .child(div().w(px(1.)).h(px(20.)).mr_2().bg(rgb(0xd9e1e7)));
+        let identity = h_flex()
+            .gap_2()
+            .child(img(self.logo.clone()).size(px(19.)))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("LumaPier"),
+            );
+        #[cfg(windows)]
+        {
+            h_flex()
+                .flex_none()
+                .h(px(48.))
+                .bg(rgb(RAIL))
+                .pl(px(16.))
+                .child(
+                    h_flex()
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
+                        .justify_between()
+                        .window_control_area(WindowControlArea::Drag)
+                        .child(identity)
+                        .child(controls),
+                )
+                .child(self.caption_controls(_w, cx, None))
+        }
+        #[cfg(not(windows))]
         TitleBar::new()
             .h(px(48.))
             .bg(rgb(RAIL))
             .border_color(rgb(RAIL))
             .pl(px(if cfg!(target_os = "macos") { 82. } else { 16. }))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(img(self.logo.clone()).size(px(19.)))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child("LumaPier"),
-                    ),
-            )
-            .when(!self.live.viewing(), |bar| bar.child(controls))
+            .child(identity)
+            .child(controls)
+    }
+
+    // GPUI's Win32 non-client hit test uses the last mouse event and is
+    // bypassed in fullscreen. A close action must work even if the first
+    // event over X is the button press itself. Leave native snap intact.
+    #[cfg(windows)]
+    pub(crate) fn caption_controls(
+        &self,
+        w: &Window,
+        cx: &Context<Self>,
+        session: Option<&'static str>,
+    ) -> impl IntoElement + use<> {
+        use gpui_kit::component::TITLE_BAR_HEIGHT;
+        let fullscreen = w.is_fullscreen();
+        // Don't attach floating tooltips to buttons that may disappear
+        // asynchronously while the pointer remains stationary.
+        let control = |id: &'static str, icon: Glyph, label: &'static str| {
+            Button::new(id)
+                .ghost()
+                .w(TITLE_BAR_HEIGHT)
+                .h_full()
+                .p_0()
+                .rounded_none()
+                .icon(icon)
+                .accessibility_label(label)
+        };
+        let minimize = control("caption-minimize", Glyph::WindowMinimize, "最小化")
+            .when(!fullscreen, |b| {
+                b.window_control_area(WindowControlArea::Min)
+            })
+            .when(fullscreen, |b| b.on_click(|_, w, _| w.minimize_window()));
+        let resize = if fullscreen {
+            control("caption-restore", Glyph::WindowRestore, "退出全屏").on_click(cx.listener(
+                |v, _, w, cx| {
+                    if v.live.viewing() {
+                        v.show_center(false, w, cx);
+                    }
+                    if w.is_fullscreen() {
+                        w.toggle_fullscreen();
+                    }
+                },
+            ))
+        } else {
+            let (icon, label) = if w.is_maximized() {
+                (Glyph::WindowRestore, "还原")
+            } else {
+                (Glyph::WindowMaximize, "最大化")
+            };
+            control("caption-zoom", icon, label).window_control_area(WindowControlArea::Max)
+        };
+        let (id, label) = match session {
+            Some(label) => ("live-close", label),
+            None => ("desktop-close", "关闭"),
+        };
+        let close =
+            control(id, Glyph::WindowClose, label).on_click(cx.listener(move |v, _, w, cx| {
+                cx.stop_propagation();
+                // A disconnect between press and release must not close
+                // the newly restored device list.
+                if session.is_some() == v.live.viewing() && crate::resident::should_close(v, w, cx)
+                {
+                    w.remove_window();
+                }
+            }));
+        h_flex()
+            .h_full()
+            .flex_none()
+            .child(minimize)
+            .child(resize)
+            .child(close)
     }
 }
 

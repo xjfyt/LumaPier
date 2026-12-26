@@ -3,6 +3,9 @@
 #[cfg(all(test, windows))]
 mod click_tests;
 mod panel;
+#[cfg(all(test, windows))]
+mod pointer_tests;
+mod prepaint;
 mod toolbar;
 
 use super::{Input, Profile, Stats};
@@ -25,6 +28,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct Controls {
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    prepaint: prepaint::Prepaint,
     menu: bool,
     section: Option<panel::Section>,
     hover: Option<(panel::Section, Task<()>)>,
@@ -40,6 +44,7 @@ pub(crate) struct Controls {
     fullscreen_key: bool,
     keys: HashSet<String>,
     buttons: [bool; 3],
+    drag_position: (u16, u16),
     wheel: f32,
     last_move: Option<Instant>,
     pending: Option<(u16, u16)>,
@@ -238,11 +243,32 @@ impl Desktop {
         if !self.can_control() || self.live.controls.adjusting {
             return;
         }
+        // An up event can be missed when capture changes. Release at the last
+        // held point before moving, or the next hover would extend the drag.
+        if event.pressed_button.is_none() && self.live.controls.buttons.contains(&true) {
+            let controls = &mut self.live.controls;
+            let (x, y) = controls.drag_position;
+            let held = std::mem::take(&mut controls.buttons);
+            controls.reset_motion();
+            for (button, pressed) in held.into_iter().enumerate() {
+                if pressed {
+                    self.live.send_input(Input::Button {
+                        x,
+                        y,
+                        button: button as u8,
+                        down: false,
+                    });
+                }
+            }
+        }
         let controls = &mut self.live.controls;
         let dragging = controls.buttons.contains(&true);
         let Some((x, y)) = controls.position(event.position, dragging) else {
             return;
         };
+        if dragging {
+            controls.drag_position = (x, y);
+        }
         let interval = Duration::from_millis(12);
         if let Some(delay) = controls
             .last_move
@@ -280,6 +306,7 @@ impl Desktop {
             return;
         }
         controls.buttons[button as usize] = down;
+        controls.drag_position = (x, y);
         controls.reset_motion();
         self.sync_modifiers(modifiers);
         self.live.send_input(Input::Button { x, y, button, down });
@@ -301,7 +328,7 @@ impl Desktop {
         }
     }
 
-    fn show_center(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_center(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.release_live_input();
         self.live.controls.menu = show;
         self.live.controls.section = None;
@@ -337,6 +364,7 @@ impl Desktop {
         if let Some(image) = &self.live.image {
             let dimensions = image.size(0);
             let bounds = controls.bounds.clone();
+            let observe = controls.prepaint.observer(w, image.id.0, dimensions);
             let scale = controls.scale;
             let mut picture = img(image.clone()).size_full();
             if let Scale::Pixels(percent) = scale {
@@ -404,9 +432,11 @@ impl Desktop {
             };
             stage = stage
                 .child(picture.object_fit(fit()))
-                .on_children_prepainted(move |children, _, _| {
+                .on_children_prepainted(move |children, window, cx| {
                     if let Some(&rect) = children.first() {
-                        bounds.set(fit().get_bounds(rect, dimensions));
+                        let picture = fit().get_bounds(rect, dimensions);
+                        bounds.set(picture);
+                        observe(picture.size, window, cx);
                     }
                 });
             if !self.live.watch && !controls.paused && !controls.menu {
@@ -459,7 +489,7 @@ impl Desktop {
                 |c| c.child(self.zoom_tools(cx)),
             )
             .when(controls.diagnostics && !controls.menu, |c| {
-                c.child(self.stats_overlay())
+                c.child(self.stats_overlay(cx))
             })
             .when_some(self.live.app_notice.as_ref(), |c, (_, text)| {
                 c.child(

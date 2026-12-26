@@ -11,6 +11,40 @@ type Reply = Result<Option<Message>, String>;
 
 const VIDEO_QUEUE: usize = 4;
 const RTT_TTL: Duration = Duration::from_secs(4);
+const LEGACY_PROTOCOL: &str = "未协商桌面协议 v2，请检查两端和站点版本";
+const CROSS_ACCOUNT: &str = "跨账号协助通过服务器中转";
+const DIRECT_INTERRUPTED: &str = "直连已中断，已切换至中转";
+const RELAY_BEFORE_OFFER: &str = "对端请求中转，未收到直连地址";
+const RELAY_AFTER_OFFER: &str = "已收到直连地址，对端请求中转";
+const NEGOTIATION_ABORTED: &str = "直连协商未完成，已切换至中转";
+
+impl Stats {
+    // Only local, fixed messages may be copied into shareable diagnostics.
+    pub(in crate::live) fn safe_relay_reason(&self) -> Option<&'static str> {
+        if self.path != MediaPath::Relay || self.negotiating {
+            return None;
+        }
+        const KNOWN: &[&str] = &[
+            LEGACY_PROTOCOL,
+            CROSS_ACCOUNT,
+            DIRECT_INTERRUPTED,
+            RELAY_BEFORE_OFFER,
+            RELAY_AFTER_OFFER,
+            NEGOTIATION_ABORTED,
+            lan::UNAVAILABLE,
+            lan::NO_ADAPTER,
+            lan::NO_MATCH,
+            lan::NO_OFFER,
+            lan::TIMEOUT,
+            lan::CLOSED,
+        ];
+        Some(
+            self.relay_reason
+                .filter(|s| KNOWN.contains(s))
+                .unwrap_or("原因未知"),
+        )
+    }
+}
 
 fn is_avc(packet: &[u8]) -> bool {
     packet.get(36..40) == Some(b"LPH1")
@@ -317,7 +351,12 @@ impl Active {
         let direct = (modern && same).then(|| Direct::start(viewer, ext.tailnet, avc));
         let stats = Stats {
             negotiating: direct.is_some(),
-            relay_reason: (modern && !same).then_some("跨账号协助通过服务器中转"),
+            // A legacy "started" omits the account relationship entirely.
+            relay_reason: match (modern, same) {
+                (false, _) => Some(LEGACY_PROTOCOL),
+                (true, false) => Some(CROSS_ACCOUNT),
+                (true, true) => None,
+            },
             ..Stats::default()
         };
         Self {
@@ -491,11 +530,17 @@ impl Active {
         if self.decoder.is_none() {
             sink.try_send(Update::Path(self.sid.clone(), MediaPath::Relay))?;
         }
+        // A peer's relay message has no error detail. The one-shot sender
+        // is consumed only when we receive its candidates for this grant.
         if self.stats.relay_reason.is_none() {
             self.stats.relay_reason = Some(if conn.active {
-                "直连已中断，已切换至中转"
+                DIRECT_INTERRUPTED
+            } else if !notify && conn.peer.is_some() {
+                RELAY_BEFORE_OFFER
+            } else if !notify {
+                RELAY_AFTER_OFFER
             } else {
-                "对方未能建立直连，已切换至中转"
+                NEGOTIATION_ABORTED
             });
         }
         if self.decoder.is_some() {
@@ -1073,6 +1118,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn viewer_reports_the_last_verified_stage_before_relay() {
+        for (v, same, offered, reason) in [
+            (1, false, false, LEGACY_PROTOCOL),
+            (2, false, false, CROSS_ACCOUNT),
+            (2, true, false, RELAY_BEFORE_OFFER),
+            (2, true, true, RELAY_AFTER_OFFER),
+        ] {
+            let (events, updates) = event_channels(8);
+            let mut route = Route::new("1234567890", &events);
+            let sid = uuid::Uuid::new_v4().to_string();
+            receive(&mut route, json!({"type":"ready","id":"1234567890"}));
+            receive(&mut route, json!({"type":"waiting","sid":sid}));
+            let started = json!({"type":"started","sid":sid,"v":v,"same":same});
+            receive(&mut route, started);
+            if offered {
+                let lan = json!({"type":"lan","sid":sid,"cert":"AQID","addrs":["10.1.2.3:50000"]});
+                receive(&mut route, lan);
+            }
+            if same {
+                receive(&mut route, json!({"type":"relay","sid":sid}));
+            }
+            route.tick(&mut Default::default()).unwrap();
+            loop {
+                if let Update::Stats(_, stats) = updates.control.try_recv().unwrap() {
+                    assert_eq!(stats.path, MediaPath::Relay);
+                    assert_eq!(stats.safe_relay_reason(), Some(reason));
+                    break;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn no_initial_media_relay_and_explicit_fallback_when_the_peer_is_unreachable() {
         let (events, updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
@@ -1086,7 +1164,7 @@ mod tests {
         assert!(route.outgoing(frame()).unwrap().is_none());
         assert!(packets.is_empty());
         let reply = route
-            .on_lan(Some(Notice::Unavailable("无同网段地址")))
+            .on_lan(Some(Notice::Unavailable(lan::TIMEOUT)))
             .unwrap()
             .unwrap();
         assert!(reply.is_text());
@@ -1098,8 +1176,8 @@ mod tests {
             Some(Message::Binary(_))
         ));
         assert_eq!(
-            route.active.as_ref().unwrap().stats.relay_reason,
-            Some("无同网段地址")
+            route.active.as_ref().unwrap().stats.safe_relay_reason(),
+            Some(lan::TIMEOUT)
         );
     }
 

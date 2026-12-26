@@ -194,6 +194,19 @@ impl Live {
             && cfg!(any(windows, target_os = "macos"))
     }
     fn end(&mut self, cx: &mut Context<Desktop>) {
+        #[cfg(windows)]
+        if self.viewing() {
+            // GPUI queues fullscreen changes on the foreground executor. Run
+            // after any pending toggle, including one just before link loss.
+            cx.spawn(async move |view, cx| {
+                let _ = view.update_in(cx, |v, w, _| {
+                    if !v.live.viewing() && w.is_fullscreen() {
+                        w.toggle_fullscreen();
+                    }
+                });
+            })
+            .detach();
+        }
         self.sharing = None;
         self.pending_app = None;
         self.app_title.clear();
@@ -215,7 +228,9 @@ impl Live {
         self.profile_notice = None;
         self.source_size = None;
         if let Some(old) = self.image.take() {
-            cx.drop_image(old, None);
+            // A click or native close temporarily checks the window out of
+            // App.windows. Release its last texture once the callback returns.
+            cx.defer(move |cx| cx.drop_image(old, None));
         }
     }
 }
