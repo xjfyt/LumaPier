@@ -4,7 +4,7 @@
 mod candidates;
 mod race;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use candidates::{Interfaces, Path, matched};
+use candidates::{Interfaces, Matched, Path, matched};
 use quinn::{
     Connection, Endpoint, RecvStream, SendStream, VarInt,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
@@ -28,12 +28,12 @@ const ALPN: &[u8] = b"lumapier-desktop/1";
 const LIMIT: usize = 1024 * 1024 + 36;
 const MAX_ADDRS: usize = 4;
 const WAIT: Duration = Duration::from_secs(1);
-const UNAVAILABLE: &str = "直连握手或身份验证失败";
-const NO_ADAPTER: &str = "无可用私网网卡";
-const NO_MATCH: &str = "没有可用的局域网或 Tailscale 路径";
-const NO_OFFER: &str = "未收到对端直连地址";
-const TIMEOUT: &str = "直连握手超时";
-const CLOSED: &str = "直连已断开";
+pub(super) const UNAVAILABLE: &str = "直连握手或身份验证失败";
+pub(super) const NO_ADAPTER: &str = "无可用私网网卡";
+pub(super) const NO_MATCH: &str = "没有可用的局域网或 Tailscale 路径";
+pub(super) const NO_OFFER: &str = "未收到对端直连地址";
+pub(super) const TIMEOUT: &str = "直连握手超时";
+pub(super) const CLOSED: &str = "直连已断开";
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub(super) enum Notice {
@@ -121,57 +121,54 @@ async fn connect(role: Role<'_>, paths: Vec<Path>, id: Identity, peer: &str) -> 
     let mut store = RootCertStore::empty();
     store.add(cert.clone()).map_err(|_| UNAVAILABLE)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    match role {
-        Role::Viewer => {
-            let mut tls = rustls::ClientConfig::builder_with_provider(provider)
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(|_| UNAVAILABLE)?
-                .with_root_certificates(store)
-                .with_client_auth_cert(vec![id.cert], id.key.into())
-                .map_err(|_| UNAVAILABLE)?;
-            tls.alpn_protocols = vec![ALPN.to_vec()];
-            let crypto = QuicClientConfig::try_from(tls).map_err(|_| UNAVAILABLE)?;
-            let mut config = quinn::ClientConfig::new(Arc::new(crypto));
-            config.transport_config(settings(true, false));
-            race::dial(paths, config, &cert).await
+    // The desktop role controls who opens the stream, regardless of which
+    // peer initiated QUIC. Both directions use the same WSS-approved identity.
+    let viewer = matches!(role, Role::Viewer);
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| UNAVAILABLE)?
+        .with_root_certificates(store.clone())
+        .with_client_auth_cert(vec![id.cert.clone()], id.key.clone_key().into())
+        .map_err(|_| UNAVAILABLE)?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let crypto = QuicClientConfig::try_from(tls).map_err(|_| UNAVAILABLE)?;
+    let mut client = quinn::ClientConfig::new(Arc::new(crypto));
+    client.transport_config(settings(viewer, false));
+
+    let verify = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(store),
+        provider.clone(),
+    )
+    .build()
+    .map_err(|_| UNAVAILABLE)?;
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| UNAVAILABLE)?
+        .with_client_cert_verifier(verify)
+        .with_single_cert(vec![id.cert], id.key.into())
+        .map_err(|_| UNAVAILABLE)?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let crypto = QuicServerConfig::try_from(tls).map_err(|_| UNAVAILABLE)?;
+    let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+    server
+        .transport_config(settings(viewer, false))
+        .migration(false)
+        .max_incoming(MAX_ADDRS);
+    for path in &paths {
+        let mut listener = server.clone();
+        if path
+            .peers
+            .first()
+            .is_some_and(|a| candidates::is_tailnet(*a.ip()))
+        {
+            listener.transport_config(settings(viewer, true));
         }
-        Role::Host(local, proposal) => {
-            let verify = rustls::server::WebPkiClientVerifier::builder_with_provider(
-                Arc::new(store),
-                provider.clone(),
-            )
-            .build()
-            .map_err(|_| UNAVAILABLE)?;
-            let mut tls = rustls::ServerConfig::builder_with_provider(provider)
-                .with_protocol_versions(&[&rustls::version::TLS13])
-                .map_err(|_| UNAVAILABLE)?
-                .with_client_cert_verifier(verify)
-                .with_single_cert(vec![id.cert], id.key.into())
-                .map_err(|_| UNAVAILABLE)?;
-            tls.alpn_protocols = vec![ALPN.to_vec()];
-            let crypto = QuicServerConfig::try_from(tls).map_err(|_| UNAVAILABLE)?;
-            let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
-            config
-                .transport_config(settings(false, false))
-                .migration(false)
-                .max_incoming(MAX_ADDRS);
-            // Arm every listener before advertising it. A fast viewer can start
-            // from the first WSS reply, even while other adapters are unreachable.
-            for path in &paths {
-                let mut listener = config.clone();
-                if path
-                    .peers
-                    .first()
-                    .is_some_and(|a| candidates::is_tailnet(*a.ip()))
-                {
-                    listener.transport_config(settings(false, true));
-                }
-                path.endpoint.set_server_config(Some(listener));
-            }
-            local.send(proposal).await.map_err(|_| CLOSED)?;
-            race::accept(&paths, &cert).await
-        }
+        path.endpoint.set_server_config(Some(listener));
     }
+    if let Role::Host(local, proposal) = role {
+        local.send(proposal).await.map_err(|_| CLOSED)?;
+    }
+    race::connect(&paths, client, &cert, viewer).await
 }
 
 async fn negotiate<'a>(
@@ -179,7 +176,7 @@ async fn negotiate<'a>(
     tailnet: bool,
     local: &'a mpsc::Sender<Notice>,
     remote: oneshot::Receiver<(String, Vec<String>)>,
-) -> Result<(Role<'a>, Vec<Path>, Identity, String)> {
+) -> Result<(Role<'a>, Matched, Identity, String)> {
     let interfaces = tokio::task::spawn_blocking(move || Interfaces::enumerate(tailnet))
         .await
         .map_err(|_| NO_ADAPTER)??;
@@ -212,11 +209,18 @@ async fn start(
     remote: oneshot::Receiver<(String, Vec<String>)>,
 ) -> Result<Channel> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
-    let (role, paths, id, peer) =
+    let (role, matched, id, peer) =
         tokio::time::timeout_at(deadline, negotiate(viewer, tailnet, local, remote))
             .await
             .map_err(|_| NO_OFFER)??;
-    tokio::time::timeout_at(deadline, connect(role, paths, id, &peer))
+    // Nearby VLANs can be isolated. Allow a reverse attempt and a retry,
+    // without delaying the first relay frame for the full QUIC idle timeout.
+    let deadline = if matched.routed_only {
+        deadline.min(Instant::now() + Duration::from_millis(1350))
+    } else {
+        deadline
+    };
+    tokio::time::timeout_at(deadline, connect(role, matched.paths, id, &peer))
         .await
         .map_err(|_| TIMEOUT)?
 }
@@ -513,6 +517,58 @@ pub(super) mod tests {
         let (host, viewer) = (host.unwrap(), viewer.unwrap());
         let selected = (host.conn.remote_address(), viewer.conn.remote_address());
         assert!(selected == (vc.into(), ha.into()) || selected == (vd.into(), hb.into()));
+    }
+
+    #[tokio::test]
+    async fn host_can_initiate_without_reversing_the_desktop_stream() {
+        let (host, host_addr) = bound();
+        let (viewer, viewer_addr) = bound();
+        let host_id = Identity::create().unwrap();
+        let viewer_id = Identity::create().unwrap();
+        let (host_cert, viewer_cert) = (host_id.public(), viewer_id.public());
+        let (notices, mut rx) = mpsc::channel(1);
+        let proposal = Notice::Candidates {
+            cert: host_cert.clone(),
+            addrs: vec![host_addr.to_string()],
+        };
+        let host_paths = vec![Path {
+            endpoint: host.clone(),
+            peers: vec![viewer_addr],
+        }];
+        let viewer_paths = vec![Path {
+            endpoint: viewer,
+            peers: vec![host_addr],
+        }];
+        timeout(Duration::from_secs(2), async {
+            let (a, b) = tokio::join!(
+                connect(
+                    Role::Host(&notices, proposal),
+                    host_paths,
+                    host_id,
+                    &viewer_cert
+                ),
+                async {
+                    assert!(matches!(rx.recv().await, Some(Notice::Candidates { .. })));
+                    // Reject new connections at the host while retaining its advertised socket.
+                    host.set_server_config(None);
+                    connect(Role::Viewer, viewer_paths, viewer_id, &host_cert).await
+                }
+            );
+            let (mut host, mut viewer) = (a.unwrap(), b.unwrap());
+            assert_eq!(host.conn.side(), quinn::Side::Client);
+            assert_eq!(viewer.conn.side(), quinn::Side::Server);
+            assert_eq!(host.conn.remote_address(), viewer_addr.into());
+            assert_eq!(viewer.conn.remote_address(), host_addr.into());
+            let mut byte = [0];
+            viewer.tx.write_all(&[1]).await.unwrap();
+            host.rx.read_exact(&mut byte).await.unwrap();
+            assert_eq!(byte, [1]);
+            host.tx.write_all(&[2]).await.unwrap();
+            viewer.rx.read_exact(&mut byte).await.unwrap();
+            assert_eq!(byte, [2]);
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

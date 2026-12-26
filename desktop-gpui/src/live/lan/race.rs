@@ -1,5 +1,5 @@
 use super::*;
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use futures_util::{StreamExt, future::Either, stream::FuturesUnordered};
 
 fn handshake_error(error: quinn::ConnectionError) -> &'static str {
     match error {
@@ -64,18 +64,27 @@ pub(super) fn schedule(paths: &[Path]) -> Vec<(&Path, SocketAddrV4, Duration)> {
     plan
 }
 
-pub(super) async fn dial(
-    paths: Vec<Path>,
+// Give the original direction the first chance and allow the viewer time
+// to install its listener after receiving the host's certificate over WSS.
+const REVERSE_DELAY: Duration = Duration::from_millis(200);
+
+pub(super) async fn connect(
+    paths: &[Path],
     config: quinn::ClientConfig,
     cert: &CertificateDer<'static>,
+    viewer: bool,
 ) -> Result<Channel> {
     let attempts = FuturesUnordered::new();
-    for (path, addr, delay) in schedule(&paths) {
+    for path in paths {
+        attempts.push(Either::Left(accept_path(path, cert, viewer)));
+    }
+    for (path, addr, delay) in schedule(paths) {
         let mut config = config.clone();
         if candidates::is_tailnet(*addr.ip()) {
-            config.transport_config(settings(true, true));
+            config.transport_config(settings(viewer, true));
         }
-        attempts.push(async move {
+        attempts.push(Either::Right(async move {
+            let delay = if viewer { delay } else { delay + REVERSE_DELAY };
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
@@ -85,10 +94,19 @@ pub(super) async fn dial(
                 .map_err(|_| UNAVAILABLE)?
                 .await
                 .map_err(handshake_error)?;
-            authenticate(conn, addr, cert, true).await
-        });
+            authenticate(conn, addr, cert, viewer).await
+        }));
     }
-    first_verified(attempts).await
+    // Only the host chooses, across all adapters and both directions.
+    // The viewer waits for this acknowledgement inside authenticate().
+    let mut selected = first_verified(attempts).await?;
+    for path in paths {
+        path.endpoint.set_server_config(None);
+    }
+    if !viewer {
+        selected.tx.write_all(ALPN).await.map_err(|_| UNAVAILABLE)?;
+    }
+    Ok(selected)
 }
 
 async fn first_verified<F: Future<Output = Result<Channel>>>(
@@ -104,7 +122,7 @@ async fn first_verified<F: Future<Output = Result<Channel>>>(
     Err(failure)
 }
 
-async fn accept_path(path: &Path, cert: &CertificateDer<'static>) -> Result<Channel> {
+async fn accept_path(path: &Path, cert: &CertificateDer<'static>, viewer: bool) -> Result<Channel> {
     let mut allowed = path.peers.clone();
     let mut pending = FuturesUnordered::new();
     let mut failure = UNAVAILABLE;
@@ -119,7 +137,7 @@ async fn accept_path(path: &Path, cert: &CertificateDer<'static>) -> Result<Chan
                 let addr = allowed.swap_remove(index);
                 pending.push(async move {
                     let conn = incoming.await.map_err(handshake_error)?;
-                    authenticate(conn, addr, cert, false).await
+                    authenticate(conn, addr, cert, viewer).await
                 });
             }
             Some(result) = pending.next(), if !pending.is_empty() => {
@@ -131,16 +149,4 @@ async fn accept_path(path: &Path, cert: &CertificateDer<'static>) -> Result<Chan
         }
     }
     Err(failure)
-}
-
-pub(super) async fn accept(paths: &[Path], cert: &CertificateDer<'static>) -> Result<Channel> {
-    let attempts: FuturesUnordered<_> = paths.iter().map(|path| accept_path(path, cert)).collect();
-    let mut selected = first_verified(attempts).await?;
-    // Only the chosen session gets an acknowledgement. Racing both
-    // directions independently could leave each side on a different NIC.
-    for path in paths {
-        path.endpoint.set_server_config(None);
-    }
-    selected.tx.write_all(ALPN).await.map_err(|_| UNAVAILABLE)?;
-    Ok(selected)
 }

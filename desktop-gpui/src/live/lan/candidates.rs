@@ -104,12 +104,44 @@ impl Interface {
             && remote != (self.network() | !self.mask)
     }
 
+    // An office can route between several access VLANs. Limit this extra
+    // attempt to a nearby private unicast and a dynamic peer port. Never
+    // reinterpret our own network or broadcast address as a routed peer.
+    fn routed(self, peer: &SocketAddrV4) -> bool {
+        let ip = *peer.ip();
+        let host = ip.to_bits() & !self.mask;
+        self.ip.is_private()
+            && ip.is_private()
+            && self.ip.to_bits() >> 16 == ip.to_bits() >> 16
+            && ip.to_bits() & self.mask != self.network()
+            && host != 0
+            && host != !self.mask
+            && !matches!(ip.octets()[3], 0 | 255)
+            && peer.port() >= 49_152
+    }
+
     fn reaches(
         self,
         peer: &SocketAddrV4,
         route: impl FnOnce(&SocketAddrV4) -> Option<Ipv4Addr>,
     ) -> bool {
-        self.on_link(*peer.ip()) && (!is_tailnet(self.ip) || route(peer) == Some(self.ip))
+        if self.on_link(*peer.ip()) {
+            return !is_tailnet(self.ip) || route(peer) == Some(self.ip);
+        }
+        if !self.routed(peer) {
+            return false;
+        }
+        match route(peer) {
+            Some(src) if src == self.ip => true,
+            // A Windows TUN may use benchmark space as its default route.
+            // Check the same local binding as Quinn only in that case.
+            // Never substitute a different private or public egress.
+            #[cfg(windows)]
+            Some(src) if matches!(src.octets(), [198, 18 | 19, ..]) => {
+                route_from(self.ip, peer) == Some(self.ip)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -204,13 +236,16 @@ impl Interfaces {
             .copied()
             .filter(|iface| {
                 peers.is_empty()
-                    || (peers.iter().any(|addr| iface.on_link(*addr.ip()))
+                    || (peers
+                        .iter()
+                        .any(|addr| iface.on_link(*addr.ip()) || iface.routed(addr))
                         && (!is_tailnet(iface.ip) || preferred.contains(&iface.ip)))
             })
             .collect();
         interfaces.sort_by_key(|iface| {
             (
                 is_tailnet(iface.ip),
+                !peers.iter().any(|addr| iface.on_link(*addr.ip())),
                 !preferred.contains(&iface.ip),
                 iface.rank,
             )
@@ -235,6 +270,11 @@ impl Interfaces {
         let mut local = Vec::new();
         for iface in self.ranked(peers, &preferred) {
             if local.iter().any(|c: &Candidate| c.iface.ip == iface.ip) {
+                continue;
+            }
+            // A routed peer may share a /16 with several virtual adapters.
+            // Do not let unusable sources consume the host's four offers.
+            if !peers.is_empty() && !peers.iter().any(|addr| iface.reaches(addr, route_to)) {
                 continue;
             }
             let Ok(endpoint) = Endpoint::client(SocketAddrV4::new(iface.ip, 0).into()) else {
@@ -263,9 +303,13 @@ impl Interfaces {
 }
 
 // UDP connect performs a local routing lookup without transmitting a packet.
-// It is only used on validated, on-link endpoints advertised by the peer.
+// Only the authorized peer's validated candidates reach this lookup.
 fn route_to(addr: &SocketAddrV4) -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    route_from(Ipv4Addr::UNSPECIFIED, addr)
+}
+
+fn route_from(source: Ipv4Addr, addr: &SocketAddrV4) -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((source, 0)).ok()?;
     socket.connect(addr).ok()?;
     match socket.local_addr().ok()? {
         std::net::SocketAddr::V4(local) => Some(*local.ip()),
@@ -284,12 +328,18 @@ pub(super) struct Path {
     pub(super) peers: Vec<SocketAddrV4>,
 }
 
+pub(super) struct Matched {
+    pub(super) paths: Vec<Path>,
+    pub(super) routed_only: bool,
+}
+
 // A single listener per local endpoint dispatches exact peer addresses. Two
 // concurrent accept loops on the same socket could steal each other's Initial.
-pub(super) fn matched(local: Vec<Candidate>, peers: &[SocketAddrV4]) -> Result<Vec<Path>> {
+pub(super) fn matched(local: Vec<Candidate>, peers: &[SocketAddrV4]) -> Result<Matched> {
     let mut paths = Vec::new();
+    let mut routed_only = true;
     for candidate in local {
-        let peers: Vec<_> = peers
+        let mut peers: Vec<_> = peers
             .iter()
             .copied()
             // Recheck at pairing time. A disconnected VPN must never send
@@ -297,6 +347,8 @@ pub(super) fn matched(local: Vec<Candidate>, peers: &[SocketAddrV4]) -> Result<V
             .filter(|addr| candidate.iface.reaches(addr, route_to))
             .collect();
         if !peers.is_empty() {
+            peers.sort_by_key(|peer| !candidate.iface.on_link(*peer.ip()));
+            routed_only &= !candidate.iface.on_link(*peers[0].ip());
             paths.push(Path {
                 endpoint: candidate.endpoint,
                 peers,
@@ -306,7 +358,7 @@ pub(super) fn matched(local: Vec<Candidate>, peers: &[SocketAddrV4]) -> Result<V
     if paths.is_empty() {
         Err(NO_MATCH)
     } else {
-        Ok(paths)
+        Ok(Matched { paths, routed_only })
     }
 }
 
@@ -448,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn only_private_nonlocal_unicast_candidates_on_the_same_network() {
+    fn on_link_candidates_exclude_self_reserved_and_non_unicast_addresses() {
         let lan = iface("192.168.41.7", "en0");
         let interfaces = Interfaces {
             available: vec![lan],
@@ -472,6 +524,44 @@ mod tests {
         assert!(interfaces.parse(&vec![peer.clone(); 5]).is_err());
         assert_eq!(interfaces.parse(&[peer.clone(), peer]).unwrap().len(), 1);
         assert_eq!(interfaces.parse(&["10.0.4.3:12345".into()]), Err(NO_MATCH));
+    }
+
+    #[test]
+    fn routed_office_subnets_need_a_matching_source_and_an_ephemeral_peer_port() {
+        let lan = Interface::new("172.22.7.18".parse().unwrap(), 23, "Wi-Fi").unwrap();
+        let interfaces = Interfaces {
+            available: vec![lan],
+            own: HashSet::from([lan.ip]),
+        };
+        let peer = "172.22.32.9:55331".parse::<SocketAddrV4>().unwrap();
+        let addrs = [peer.to_string()];
+        let accepted = interfaces.parse_with(&addrs, |_| Some(lan.ip)).unwrap();
+        assert_eq!(accepted, [peer]);
+        assert_eq!(interfaces.ranked(&accepted, &[lan.ip]).len(), 1);
+        assert_eq!(interfaces.parse_with(&addrs, |_| None), Err(NO_MATCH));
+        for source in ["10.0.0.2", "100.98.12.2", "203.0.113.21"] {
+            assert_eq!(
+                interfaces.parse_with(&addrs, |_| source.parse().ok()),
+                Err(NO_MATCH)
+            );
+        }
+        for dest in [
+            "172.22.32.9:49151",
+            "172.22.32.255:55331",
+            "172.22.32.0:55331",
+            "172.23.32.9:55331",
+        ] {
+            assert_eq!(
+                interfaces.parse_with(&[dest.into()], |_| Some(lan.ip)),
+                Err(NO_MATCH)
+            );
+        }
+        let neighbor = iface("172.22.32.7", "vEthernet");
+        let mixed = Interfaces {
+            available: vec![lan, neighbor],
+            own: HashSet::from([lan.ip, neighbor.ip]),
+        };
+        assert_eq!(mixed.ranked(&accepted, &[lan.ip])[0].ip, neighbor.ip);
     }
 
     #[test]

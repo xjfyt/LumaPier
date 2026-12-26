@@ -2,7 +2,7 @@
 
 > **状态** — CURRENT · 桌面客户端、移动端与历史版本<br>
 > **维护提示** — 新增、迁移或停用编号文档时，同步更新本索引。<br>
-> **最后验证** — 2026-12-22（v0.1.2 公开版与本地开发内容分列）
+> **最后验证** — 2026-12-26（v0.1.2 公开版与本地开发内容分列）
 
 **在电脑间连接**　请先升级服务端，再将参与连接的电脑都升级到桌面版 v0.1.2。按[下载指南](02-getting-started/01-download.md)选包。登录同一站点和账号后，查看「我的设备」或在「开始协助」复制本机 ID。保持登录、设备工具、控制中心、系统权限及故障排查见[桌面使用说明](../desktop-gpui/README.md)。
 
@@ -32,6 +32,7 @@
 - [RustDesk 基线与官方便携程序](07-inspired/projects/rustdesk.md)记录源码、运行版本、上游入口与画质控制参考。
 - [Windows 硬件编码离线验证](../desktop-gpui/tools/mf-probe/README.md)记录合成画面、硬件编解码边界和码率实测。
 - [TailRemote 会话码率](07-inspired/projects/tailremote.md)与 [KuKu Remote 网络配置](07-inspired/projects/kuku-remote.md)分别记录传输反馈和按路径设置带宽的源码参考。
+- [ICE 候选配对](07-inspired/projects/ice.md)与 [Tailscale 路径判断](07-inspired/projects/tailscale.md)说明跨子网握手与中转位置的区别。
 - [RDP 图形更新](07-inspired/projects/rdp.md)说明底图确认、垂直位移复用和补画边界。
 - [CrossDesk 体验参考](07-inspired/projects/crossdesk.md)说明请求耗时的含义和适用范围。
 - RustDesk 上游的[中文贡献指南](CONTRIBUTING-ZH.md)和[中文行为准则](CODE_OF_CONDUCT-ZH.md)保留原项目的流程与联系方式。LumaPier 的一般问题请在[本仓提交](https://github.com/xjfyt/LumaPier/issues)，请先移除个人资料、设备标识和完整配置。安全问题请按[报告指南](SECURITY.md)私下沟通。

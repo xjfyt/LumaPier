@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 原生客户端、Windows 工具与 RustDesk 1.5.5 接入约定<br>
 > **对应代码** — [桌面账号](../../desktop-gpui/src/account.rs)、[桌面通道](../../desktop-gpui/src/account/socket.rs)、[原生首次接入](../../src/public_profile.rs)、[构建校验](../../src/public_profile/format.rs)、[Profile.cs](../../tools/lumapier-windows/Profile.cs)、[Client.cs](../../tools/lumapier-windows/Client.cs)、[ApiHealth.cs](../../tools/lumapier-windows/ApiHealth.cs)<br>
 > **维护提示** — 配置字段、路径、权限、健康响应或原版客户端版本变化时复测。<br>
-> **最后验证** — 2026-12-22（v0.1.2 发行附件、v0.1.3 首轮源码与本地改动核对，历史验收按原日期）
+> **最后验证** — 2026-12-26（本地 Windows 双机会话，历史验收按原日期）
 
 ## 一、配置输入与输出
 
@@ -103,7 +103,7 @@ Windows 和 macOS 默认通过[系统凭据库](../../desktop-gpui/src/account/r
 
 **编码策略**　[被控端编码器](../../desktop-gpui/src/live/host/encoder.rs)以源主屏像素为限，保持比例且不放大。v0.1.2 在持续积压时可降低传输尺寸。v0.1.3 首轮源码在所有档位只自动调整帧率和 JPEG 质量。单帧 JPEG 另受 1 MiB 限制，手动模式同样适用。降低编码质量后仍超限的画面会继续等比缩小。
 
-仅同账号的 v2 会话可通过 `lan` 交换临时公钥证书和候选地址。[局域网传输](../../desktop-gpui/src/live/lan.rs)只尝试当前私有 IPv4 子网内对端公布的地址，使用会话证书双向认证的 QUIC。失败时用 `relay` 通知对方切回 WSS，不能绕过站点授权。经服务器中转的内容对服务器可见。部署与数据库变更见 [LumaPierServer](https://github.com/xjfyt/LumaPierServer)。
+仅同账号的 v2 会话可通过 `lan` 交换临时公钥证书和候选地址。[局域网传输](../../desktop-gpui/src/live/lan.rs)只尝试已授权对端公布且匹配本地接口的地址，使用会话证书双向认证的 QUIC。失败时用 `relay` 通知对方切回 WSS，不能绕过站点授权。经服务器中转的内容对服务器可见。部署与数据库变更见 [LumaPierServer](https://github.com/xjfyt/LumaPierServer)。
 
 ## 七、同账号设备工具
 
@@ -139,7 +139,9 @@ Windows 和 macOS 默认通过[系统凭据库](../../desktop-gpui/src/account/r
 
 ### 1、选择连接路径
 
-[地址选择](../../desktop-gpui/src/live/lan/candidates.rs)结合系统到对端的路由、网卡类型和子网去重排序，最多公布四个候选地址。同账号会话优先尝试对端公布的同一私有 IPv4 子网地址，经协商还可尝试 Tailscale。多条路径[并发握手](../../desktop-gpui/src/live/lan/race.rs)，同网段组合优先，每隔 20 毫秒启动一次尝试。最后一个局域网候选启动 60 毫秒后才开始尝试 Tailscale。只有 Tailscale 时立即开始。最终使用一条经双向认证的 QUIC 连接。
+[地址选择](../../desktop-gpui/src/live/lan/candidates.rs)结合系统路由、网卡类型和子网去重排序，每端最多公布四个候选。优先尝试同一私有 IPv4 子网。跨子网仅尝试前 16 位相同的私有单播地址，对端端口至少为 49152，排除本机、网络地址、广播地址以及末段为 0 或 255 的地址。系统路由须选中本地候选源地址。Windows 默认路由选到 198.18.0.0/15 时，再用绑定该私网源地址的 UDP 套接字复核。查询路由不发送数据包。
+
+[双向握手](../../desktop-gpui/src/live/lan/race.rs)沿用相同的信令和流格式。主控先发起连接。被控端提交候选后等 200 毫秒，仍未选定连接就从已公布的端口反向尝试。每个方向的候选间隔 20 毫秒。最后一个局域网候选启动 60 毫秒后才尝试 Tailscale，只有 Tailscale 时不额外等待。双方严格核对本次会话证书和对端地址、端口。无论连接方向如何，主控打开数据流，被控端只确认一条流。地址协商和握手合计最多四秒。如果所有组合都需跨私网子网，握手阶段另设 1.35 秒上限。参见[候选配对依据](../07-inspired/projects/ice.md)。
 
 [路由层](../../desktop-gpui/src/live/transport/route.rs)在协商期间暂缓发送画面，保持 WSS 可处理信令。直连失败或中断时切回 WSS，控制中心提示原因。WSS 授权通道中断时停止会话。跨账号协助仍使用服务器中转。
 
