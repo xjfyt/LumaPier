@@ -1,7 +1,9 @@
 //! Primary monitor only. The live session owns this host for the duration of
 //! the user's grant. Capture never switches desktops or changes privileges.
+mod duplication;
 mod rows;
 use super::Input;
+use duplication::{Sample, Stream};
 use image::RgbImage;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -53,6 +55,7 @@ impl Host {
         _: u8,
         mut previous: Option<&mut Arc<RgbImage>>,
     ) -> Result<Option<RgbImage>, String> {
+        duplication::check_desktop()?;
         let screen = Screen::acquire()?;
         let source = self.primary.as_ref().map(|p| p.physical);
         let (w, h) = dimensions(&mut self.primary)?;
@@ -68,21 +71,36 @@ impl Host {
             .as_ref()
             .is_none_or(|s| s.size != (width, height))
         {
-            self.surface = Some(Surface::new(screen.dc, width, height)?);
+            self.surface = None;
+            let mut surface = Surface::new(screen.dc, width, height)?;
+            if (width, height) == (w, h) {
+                surface.stream = Stream::open((w, h))?;
+            }
+            self.surface = Some(surface);
         }
         let surface = self.surface.as_mut().ok_or(CAPTURE_ERROR)?;
-        match surface.grab(screen.dc, w, h, previous.as_deref_mut()) {
-            Ok(frame) => Ok(frame),
+        let sample = surface.sample(previous.is_none())?;
+        let frame = match surface.grab(screen.dc, w, h, previous.as_deref_mut(), sample) {
+            Ok(frame) => {
+                if sample == Sample::Gdi
+                    && let Some(stream) = &mut surface.stream
+                {
+                    stream.probed(frame.is_some());
+                }
+                frame
+            }
             // A driver/display reset may invalidate the memory DC independently
             // of the logical dimensions. Recreate it once before reporting loss.
             Err(_) => {
                 self.surface = None;
                 let mut replacement = Surface::new(screen.dc, width, height)?;
-                let frame = replacement.grab(screen.dc, w, h, previous)?;
+                let frame = replacement.grab(screen.dc, w, h, previous, Sample::Gdi)?;
                 self.surface = Some(replacement);
-                Ok(frame)
+                frame
             }
-        }
+        };
+        duplication::check_desktop()?;
+        Ok(frame)
     }
 
     pub(super) fn input(&mut self, event: &Input) -> Result<(), String> {
@@ -262,6 +280,7 @@ struct Surface {
     bitmap: HBITMAP,
     bits: *mut std::ffi::c_void,
     cursor: Option<CursorMetrics>,
+    stream: Option<Stream>,
 }
 
 impl Drop for Surface {
@@ -281,6 +300,7 @@ impl Surface {
     fn new(dc: HDC, width: i32, height: i32) -> Result<Self, String> {
         let mut target = Surface {
             size: (width, height),
+            stream: None,
             ..Default::default()
         };
         let info = BITMAPINFO {
@@ -289,7 +309,7 @@ impl Surface {
                 biWidth: width,
                 biHeight: -height,
                 biPlanes: 1,
-                biBitCount: 24,
+                biBitCount: 32,
                 biCompression: BI_RGB.0,
                 ..Default::default()
             },
@@ -303,9 +323,16 @@ impl Surface {
             target.bitmap =
                 CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut target.bits, None, 0)
                     .map_err(|_| CAPTURE_ERROR)?;
-            if target.bits.is_null()
-                || SelectObject(target.memory, target.bitmap.into()).is_invalid()
-            {
+            if target.bits.is_null() {
+                return Err(CAPTURE_ERROR.into());
+            }
+            // BI_RGB reserves the high byte. Initialize it once before
+            // viewing whole pixels, even when a driver only writes BGR.
+            target
+                .bits
+                .cast::<u8>()
+                .write_bytes(0, width as usize * height as usize * 4);
+            if SelectObject(target.memory, target.bitmap.into()).is_invalid() {
                 return Err(CAPTURE_ERROR.into());
             }
             SetStretchBltMode(target.memory, HALFTONE);
@@ -313,20 +340,46 @@ impl Surface {
         }
         Ok(target)
     }
+    fn sample(&mut self, force: bool) -> Result<Sample, String> {
+        let Some(stream) = &mut self.stream else {
+            return Ok(Sample::Gdi);
+        };
+        // SAFETY: Unique, initialized 32-bit DIB. The preceding grab
+        // completed GdiFlush; no GDI access takes place during the copy.
+        let pixels = unsafe {
+            std::slice::from_raw_parts_mut(
+                self.bits.cast::<u8>(),
+                self.size.0 as usize * self.size.1 as usize * 4,
+            )
+        };
+        match stream.poll(pixels, force) {
+            Ok(sample) => Ok(sample),
+            Err(error) => {
+                self.stream = None;
+                duplication::fallback(error)?;
+                Ok(Sample::Gdi)
+            }
+        }
+    }
+
     fn grab(
         &mut self,
         dc: HDC,
         w: i32,
         h: i32,
         previous: Option<&mut Arc<RgbImage>>,
+        sample: Sample,
     ) -> Result<Option<RgbImage>, String> {
+        if sample == Sample::Idle {
+            return Ok(None);
+        }
         let (width, height) = self.size;
         let memory = self.memory;
         let bits = self.bits;
-        // SAFETY: The 24-bit DIB has four-byte aligned scanlines. Read only
+        // SAFETY: The top-down 32-bit DIB has no row padding. Read only
         // complete pixels after a successful blit and flush, while still alive.
         unsafe {
-            if (width, height) == (w, h) {
+            if sample == Sample::Gdi && (width, height) == (w, h) {
                 BitBlt(
                     memory,
                     0,
@@ -339,31 +392,33 @@ impl Surface {
                     SRCCOPY | CAPTUREBLT,
                 )
                 .map_err(|_| CAPTURE_ERROR)?;
-            } else if !StretchBlt(
-                memory,
-                0,
-                0,
-                width,
-                height,
-                Some(dc),
-                0,
-                0,
-                w,
-                h,
-                SRCCOPY | CAPTUREBLT,
-            )
-            .as_bool()
+            } else if sample == Sample::Gdi
+                && !StretchBlt(
+                    memory,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(dc),
+                    0,
+                    0,
+                    w,
+                    h,
+                    SRCCOPY | CAPTUREBLT,
+                )
+                .as_bool()
             {
                 return Err(CAPTURE_ERROR.into());
             }
-            draw_cursor(memory, w, h, width, height, &mut self.cursor);
+            if sample != Sample::Composited {
+                draw_cursor(memory, w, h, width, height, &mut self.cursor);
+            }
             if !GdiFlush().as_bool() {
                 return Err(CAPTURE_ERROR.into());
             }
-            let row = width as usize * 3;
-            let stride = row.next_multiple_of(4);
-            let lines = (0..height as usize)
-                .map(|i| std::slice::from_raw_parts(bits.cast::<u8>().add(i * stride), row));
+            let stride = width as usize * 4;
+            let lines = std::slice::from_raw_parts(bits.cast::<u8>(), stride * height as usize)
+                .chunks_exact(stride);
             Ok(rows::convert(
                 (width as u32, height as u32),
                 lines,
@@ -562,6 +617,9 @@ fn transition(key: VIRTUAL_KEY, down: bool, point: Option<(u16, u16)>) -> INPUT 
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: key,
+                // Chromium derives KeyboardEvent.code from the scan code.
+                // Keep VK dispatch and encode the extended prefix in dwFlags.
+                wScan: unsafe { MapVirtualKeyW(u32::from(key.0), MAPVK_VK_TO_VSC) } as u16,
                 dwFlags: flags,
                 ..Default::default()
             },
@@ -686,6 +744,17 @@ mod tests {
             unsafe { release.Anonymous.ki.dwFlags },
             KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
         );
+    }
+
+    #[test]
+    fn digit_key_events_keep_the_virtual_key_and_report_a_scan_code() {
+        let key = virtual_key("1").unwrap();
+        let down = unsafe { transition(key, true, None).Anonymous.ki };
+        let up = unsafe { transition(key, false, None).Anonymous.ki };
+        assert_eq!((down.wVk, down.wScan), (VK_1, 0x02));
+        assert_eq!((up.wVk, up.wScan), (VK_1, 0x02));
+        assert_eq!(down.dwFlags, KEYBD_EVENT_FLAGS::default());
+        assert_eq!(up.dwFlags, KEYEVENTF_KEYUP);
     }
 
     #[test]

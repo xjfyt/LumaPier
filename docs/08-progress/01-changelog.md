@@ -146,4 +146,8 @@ Windows 采集复用可独占的图像缓冲，视频接收优先尝试 D3D11。
 
 同账号 v2 会话在指定私网范围内检查跨子网候选，被控端可从原端口反向连接。在两台不同子网的 Windows 电脑上，原版没有匹配候选，仅扩展地址范围仍超时。启用[双向握手](../07-inspired/projects/ice.md)后，未更改系统路由或防火墙即可建立局域网直连。站点 WSS 中断时仍立即结束会话。
 
+### 12、2026-12-26 Windows 主屏读回与输入
+
+[Windows 采集](../../desktop-gpui/src/live/windows.rs)在原尺寸、未旋转的 SDR 主屏尝试 DXGI，保留 GDI 缩放和停更复查。数字键注入补齐扫描码，双机通过 Edge 办公页的实体键位置事件验证。参见 [Sunshine](../07-inspired/projects/sunshine.md) 和 [WebRTC](../07-inspired/projects/webrtc.md) 的源码对照。
+
 [beta.9 说明](03-beta9.md) · [验证矩阵](../06-build/02-source.md) · [已有路径及变更原因](02-regression.md) · [返回文档中心](../README.md)
