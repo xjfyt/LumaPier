@@ -309,6 +309,8 @@ impl Decoder {
                         {
                             if replacement {
                                 pressure.repair(&mut video, &packet[36..])
+                            } else if packet.get(44) == Some(&1) {
+                                pressure.natural(&mut video, &packet[36..], &rx, chain.as_ref())
                             } else if !rx.is_empty() && chain.as_ref().is_some_and(Chain::healthy) {
                                 let batch = backlog::read(
                                     &mut video,
@@ -417,7 +419,16 @@ impl Decoder {
                 if !stop.load(Ordering::Acquire) && predictive {
                     pressure.prepare(&video, &rx, chain.as_ref());
                 } else {
-                    pressure.release(stop.load(Ordering::Acquire));
+                    let stopped = stop.load(Ordering::Acquire);
+                    pressure.release(stopped);
+                    if !stopped
+                        && packet[36..].starts_with(&[0xff, 0xd8])
+                        && rx.is_empty()
+                        && !rx.is_closed()
+                        && chain.as_ref().is_some_and(Chain::healthy)
+                    {
+                        pressure.still(Instant::now());
+                    }
                 }
             }
         });

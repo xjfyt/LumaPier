@@ -3,13 +3,16 @@
 use super::{Chain, Duration, Instant, Picture, is_avc};
 use crate::live::avc::{Decoded, Decoder, Standby};
 
-// Only try a different backend when a stream is already requesting
-// repairs. A temporary scheduling delay or a slow key is not evidence
-// against the GPU. Keep this history local to one viewer and one grant.
+// Only try a different backend after repeated GPU readback stalls.
+// History and both transforms belong to one viewer and one grant.
 #[derive(Default)]
 pub(super) struct Pressure {
     slow: [Option<(Instant, bool)>; 3],
     tried: bool,
+    // Keep timestamps only. A real standby belongs exclusively to DRAINING.
+    first: Option<Instant>,
+    eligible: Option<Instant>,
+    attempted: bool,
     standby: Option<Standby>,
     retired: Option<Standby>,
 }
@@ -29,25 +32,80 @@ impl Pressure {
             && us >= 60_000
         {
             let severe = us >= 80_000 && elapsed >= Duration::from_millis(100);
+            if self.slow[2].is_some_and(|(at, _)| now.saturating_duration_since(at) > Self::FRESH) {
+                self.first = None;
+            }
             self.slow = [self.slow[1], self.slow[2], Some((now, severe))];
+            // Without an intervening still, require two disjoint pressure
+            // windows in the same run. Isolated stalls never extend a grant.
+            if self.recent(now)
+                && now.saturating_duration_since(*self.first.get_or_insert(now))
+                    > Duration::from_secs(2)
+            {
+                self.eligible = Some(now);
+            }
         }
     }
 
-    fn reserve(&mut self, now: Instant, claim: impl FnOnce() -> bool) -> bool {
+    fn recent(&self, now: Instant) -> bool {
         // Two severe waits or three moderate ones. A moderate wait between
         // two severe ones already satisfies the three-sample rule.
         let since = match self.slow {
             [_, Some((at, true)), Some((_, true))] => Some(at),
             [oldest, ..] => oldest.map(|(at, _)| at),
         };
-        if self.tried
-            || since.is_none_or(|at| now.saturating_duration_since(at) > Duration::from_secs(2))
-            || !claim()
-        {
+        since.is_some_and(|at| now.saturating_duration_since(at) <= Duration::from_secs(2))
+    }
+
+    fn reserve(&mut self, now: Instant, claim: impl FnOnce() -> bool) -> bool {
+        if self.tried || !self.recent(now) || !claim() {
             return false;
         }
         self.tried = true;
         true
+    }
+
+    const FRESH: Duration = Duration::from_secs(3);
+
+    pub(super) fn still(&mut self, now: Instant) {
+        if self.first.is_some() && self.recent(now) {
+            // Repeated JPEGs must not renew the last pressure timestamp.
+            self.eligible = self.slow[2].map(|(at, _)| at);
+        }
+    }
+
+    pub(super) fn natural(
+        &mut self,
+        video: &mut Decoder,
+        packet: &[u8],
+        rx: &async_channel::Receiver<Picture>,
+        chain: Option<&Chain>,
+    ) -> Option<Decoded> {
+        self.first = None;
+        let now = Instant::now();
+        let idle = || rx.is_empty() && !rx.is_closed() && chain.is_some_and(Chain::healthy);
+        if self
+            .eligible
+            .take()
+            .is_some_and(|at| now.saturating_duration_since(at) <= Self::FRESH)
+            && !self.attempted
+            && !self.tried
+            && idle()
+        {
+            self.attempted = true;
+            // A slow factory must not compound an expensive first IDR.
+            // try_memory checks dimensions and SPS/PPS before switching.
+            if let Some(mut next) = video.prepare_memory()
+                && now.elapsed() <= Duration::from_millis(16)
+                && idle()
+                && let Some(frame) = video.try_memory(&mut next, packet)
+            {
+                self.tried = true;
+                self.retired = Some(next);
+                return Some(frame);
+            }
+        }
+        video.decode(packet)
     }
 
     pub(super) fn prepare(
@@ -68,6 +126,8 @@ impl Pressure {
     }
 
     pub(super) fn repair(&mut self, video: &mut Decoder, packet: &[u8]) -> Option<Decoded> {
+        self.first = None;
+        self.eligible = None;
         if let Some(mut next) = self.standby.take() {
             let result = video.try_memory(&mut next, packet);
             // Driver teardown can stall long enough to lose the P pictures
@@ -200,6 +260,36 @@ mod tests {
         fill();
         late.prepare(&decoder, &rx, Some(&recovery.chain));
         assert!(!late.tried);
+    }
+
+    #[test]
+    fn only_a_recent_still_or_two_disjoint_windows_qualify_a_natural_key() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut p = Pressure::default();
+        let slow =
+            |p: &mut Pressure, ms| p.observe(at(ms), 2, Duration::from_millis(70), || Some(60_000));
+        for ms in [0, 220, 460] {
+            slow(&mut p, ms);
+        }
+        assert!(p.eligible.is_none());
+        p.still(at(1050));
+        p.still(at(1800));
+        assert_eq!(p.eligible.take(), Some(at(460)));
+        for ms in [1800, 2020, 2300] {
+            slow(&mut p, ms);
+        }
+        assert!(p.eligible.is_none());
+        slow(&mut p, 2510);
+        assert_eq!(p.eligible.take(), Some(at(2510)));
+        p.repair(&mut Decoder::default(), b"");
+        p.still(at(2520));
+        assert!(p.eligible.is_none());
+        for ms in [6000, 6100, 6200] {
+            slow(&mut p, ms);
+        }
+        assert!(p.eligible.is_none());
+        assert!(p.reserve(at(6200), || true));
     }
 
     #[test]
