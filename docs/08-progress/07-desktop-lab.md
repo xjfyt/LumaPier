@@ -1,6 +1,6 @@
 # Windows 桌面双机实测与复验
 
-> **状态** — CURRENT · 本地开发版实测，未发布<br>
+> **状态** — CURRENT · 分阶段开发构建的实测记录，发行附件另见[版本说明](08-release-013.md)<br>
 > **对应代码** — [Windows 采集](../../desktop-gpui/src/live/windows.rs) · [路径与解码](../../desktop-gpui/src/live/transport/route.rs) · [办公页](../../desktop-gpui/tools/office.html) · [观测器](../../desktop-gpui/src/live/office.rs) · [统计脚本](../../desktop-gpui/tools/office_stats.py)<br>
 > **维护提示** — 更换测试场景、码率策略、采集或显示路径时重测。不同分辨率、DPI、窗口尺寸、网络路径与设置分开记录。<br>
 > **最后验证** — 2026-12-26（两台 Windows 电脑，独立站点）
@@ -662,7 +662,7 @@ X 组保留同一截止时间。除严重降档以外，预算低于初始值且
 
 ## 七、本地交付核对
 
-客户端代码为 `c099d44f7`，服务端为 `1bbb8ff`。均为本地提交，未在公开发布页替换原版，也未更新线上站点。双机数据按上文各轮构建理解。
+客户端代码为 `c099d44f7`，服务端为 `1bbb8ff`。以上是双机测试结束时的本地提交，当时尚未公开发布，也未更新线上站点。双机数据按上文各轮构建理解。
 
 ### 1、自动化回归
 

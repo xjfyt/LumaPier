@@ -1,27 +1,34 @@
 # 从下载到第一次打开 LumaPier 客户端
 
-> **状态** — CURRENT · 现行客户端试用和选包指南<br>
-> **对应代码** — [桌面客户端](../../desktop-gpui/README.md) · [移动构建](../../.github/workflows/lumapier-source.yml) · [制品验收](../../.github/workflows/lumapier-verify.yml)<br>
+> **状态** — CURRENT · 桌面版 v0.1.3 下载、升级与历史选包指南<br>
+> **对应代码** — [桌面客户端](../../desktop-gpui/README.md) · [桌面构建](../../.github/workflows/lumapier-gpui.yml) · [移动构建](../../.github/workflows/lumapier-source.yml) · [移动制品验收](../../.github/workflows/lumapier-verify.yml)<br>
 > **维护提示** — 下载入口、包名、签名、安装行为或平台验证范围变化时更新本页。<br>
-> **最后验证** — 2026-12-26（区分公开版、源码基线和双机测试版本）
+> **最后验证** — 2026-12-26（v0.1.3 打包配置、升级步骤和 Windows 双机实测范围）
 
 ## 一、选择适合设备的包
 
 ### 1、当前桌面客户端
 
-打开[桌面版 v0.1.2 下载页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.2)，按平台选择附件，同时下载 `SHA256SUMS` 核对摘要。历史版本见[全部发行记录](https://github.com/xjfyt/LumaPier/releases)。
+正式包以[桌面版 v0.1.3 发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3)列出的附件为准。请同时下载同一版本的 `SHA256SUMS`。若目标平台的附件尚未列出，可继续使用 [v0.1.2](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.2)。更早的版本见[全部发行记录](https://github.com/xjfyt/LumaPier/releases)。
 
-| 平台 | v0.1.2 公开附件 |
+| 平台 | v0.1.3 桌面包 |
 | --- | --- |
 | Windows x64 | 建议使用 `LumaPierSetup.exe` 安装。另有 `LumaPier.msi` 和免安装压缩包 `LumaPier-windows-x64.zip` |
 | macOS Apple 芯片 | `LumaPier-macos-arm64.zip` |
 | Linux x86_64 | `LumaPier-linux-x86_64.tar.gz` |
 
-请在主控和被控电脑上都安装 v0.1.2，并确认站点支持桌面协议 v2。
+**下载后先校验**　将下载文件的 SHA-256 与 `SHA256SUMS` 中的同名条目核对。Windows 在 PowerShell 运行 `Get-FileHash .\LumaPierSetup.exe -Algorithm SHA256`，macOS 用 `shasum -a 256 LumaPier-macos-arm64.zip`，Linux 用 `sha256sum LumaPier-linux-x86_64.tar.gz`。换用其他附件时替换文件名。摘要不一致或缺失时请勿运行。Windows 包没有发布者签名，macOS 应用仅有本地临时签名，未做发行公证。
 
-**源码与发行版的区别**　[v0.1.3 首轮源码](https://github.com/xjfyt/LumaPier/commit/2330074afd9375ab614f1b64e0df3632f702e289)已推送，尚未公开发行。「1080p 清晰」、按设备保存画质、原屏与实收对照、发送文件队列均属于这次源码改动。[源码基线 f6cbd8179](https://github.com/xjfyt/LumaPier/commit/f6cbd8179702f413207f91f06b7d7d4e30058035)已经包含多网卡候选、区域编码、手动带宽、新版控制中心和 Windows H.264。双向私网直连与新的采集、读回和断线恢复另见[开发版双机实测](../08-progress/07-desktop-lab.md)。
+**升级到 v0.1.3**
 
-**核对同版本开发包**　源码基线和后续开发包都显示 0.1.3。Windows 上先按随包的 `SHA256SUMS` 核对两台电脑的 ZIP。选择不在使用的时段，从两端托盘退出原客户端，再从各自的新目录启动同一份解压包。可通过任务管理器的「打开文件所在的位置」核对当前路径，在两个目录分别用 `Get-FileHash .\LumaPier.exe -Algorithm SHA256` 比较主程序。ZIP 不注册协议，与安装版共用当前 Windows 用户的设置和身份。需要隔离时使用单独的 Windows 测试用户。无站点预设时先在「网络设置」填写自己的 HTTPS 站点。
+1. 先结束会话，由管理员备份站点并将 [LumaPierServer](https://github.com/xjfyt/LumaPierServer) 升至 v0.1.3。新带宽设置、区域更新和视频能力需要双方与站点一起协商。
+2. 完全退出两台电脑上的旧客户端。Windows 默认关闭到托盘，需右键托盘图标选择「退出」。
+3. 主控和被控都升级至 v0.1.3。Windows 任选安装向导、MSI 或在新目录完整解压 ZIP。安装版按当前用户安装，免安装包不注册协议，两者共用同一 Windows 用户的设置和身份。Mac 将 `LumaPier.app` 拖入「应用程序」。Linux 解压后运行 `LumaPier/bin/LumaPier`。
+4. 重新启动，在「设置 → 常规」核对版本，在「设置 → 网络」核对站点。首次启动若未预填站点，从右上角「网络设置」填写可信的 HTTPS 站点。开发包也可能显示 0.1.3，除核对下载摘要外，还可在 Windows 任务管理器通过「打开文件所在的位置」确认正在运行的程序。
+
+**与 v0.1.2 的区别**　新版增加同账号跨子网双向直连、按设备保存画质和带宽、文件队列与失败重试。Windows 另有采集、H.264 编解码、文字显示和断线关窗改动。参见[双机实测](../08-progress/07-desktop-lab.md)和[已知问题](../08-progress/09-known-issues.md)。
+
+**测试构建**
 
 如需测试构建，从 [LumaPier 桌面构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-gpui.yml)选择可信的 `master` 提交，确认对应平台作业通过。在「制品」中下载对应条目，解开外层 ZIP，先对照 `SHA256SUMS` 核对准备使用的文件。
 
@@ -31,13 +38,9 @@
 | macOS | `LumaPier-macOS` | 选适合本机架构的应用 ZIP |
 | Linux | `LumaPier-Linux` | 选适合本机架构的 `.tar.gz` |
 
-可用架构以实际构建为准。校验时将下载文件的 SHA-256 与对应版本和平台的摘要逐项核对。Windows 可用 `Get-FileHash .\LumaPierSetup.exe -Algorithm SHA256`。macOS 应用使用本地临时签名，未做发行公证。
+**实收画面小于预期**　打开「控制中心 → 显示屏 1」，核对「对方屏幕」和「当前画面」。v0.1.1 被控端共享 16:9 主屏时最高传 1600 × 900。v0.1.2 可能在拥堵时自动降低分辨率。v0.1.3 保留所选分辨率档位，但不会放大原屏，单帧仍超限时也可能缩小。若已收到 1080p 而小字模糊，切到「窗口 → 实际大小」核对。详见[控制中心与连接质量](../../desktop-gpui/README.md)。
 
-安装前退出旧版程序。升级后若 Windows 托盘里还有旧进程，右键 LumaPier 图标选择「退出」，再从安装目录或开始菜单重新启动。仅关闭窗口可能仍在运行旧版。两台电脑都要在「设置 → 常规」核对版本，并在「设置 → 网络」核对站点，再重新发起连接。
-
-**实收画面小于预期**　v0.1.1 被控端共享 16:9 主屏时最高传输 1600 × 900。仅升级主控无法提高该上限。若已升级，核对目标电脑实际运行的版本和主屏像素尺寸。若只能缩放而不能调传输画质，请检查双方版本、服务端 v2 支持及代理配置。v0.1.2 在网络拥堵时可能自动降低分辨率，可先手动关闭「网络自适应」再比较。原屏小于所选尺寸或压缩后仍超过单帧上限时，实收尺寸仍可能较小。详见[控制中心与连接质量](../../desktop-gpui/README.md)。
-
-各台电脑用同一个账号登录，在「开始协助」查看本机 ID，在「我的设备」选择另一台在线电脑。Windows 和 macOS 支持接收协助，Linux 可发起连接。三平台均可在两端空闲时收发文件。公开版一次发送一个文件，接收方需手动确认。
+**开始连接**　各台电脑用同一个账号登录，在「开始协助」查看本机 ID，在「我的设备」选择另一台在线电脑。Windows 和 macOS 可发起和接收协助，Linux 仅可发起。三平台均可在两端空闲时收发文件。v0.1.3 发送端一次可选 1 至 32 个非空普通文件，每个最多 64 MiB，接收方逐个确认。
 
 **保留登录状态**　从 v0.1.1 升级需要先登录一次。Windows 和 macOS 默认开启「保持登录」，后续覆盖安装前退出程序即可。保留原系统用户、配置和系统凭据库，重启后会向服务端核验会话。新版站点支持的桌面专用会话在使用时自动续期，连续 30 天未使用需重新登录。旧站点或管理台确认的网页授权仍按原时限。退出登录或安全锁定会清除保存的登录信息。
 

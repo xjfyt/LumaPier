@@ -73,7 +73,7 @@ LumaPierServer 的新接口只返回服务与数据库状态，反向代理可�
 
 ## 六、桌面版设备注册与会话
 
-[公开版 v0.1.2](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.2)支持协议 v2 和同账号单文件传输。[v0.1.3 首轮源码](https://github.com/xjfyt/LumaPier/commit/2330074afd9375ab614f1b64e0df3632f702e289)已推送，尚未公开发行。画质偏好、原屏尺寸元数据、新的自适应策略及发送队列均来自这次提交。该版本将分辨率与画质分开处理，切换分辨率保留当前自适应状态。第八节涵盖[源码基线 f6cbd8179](https://github.com/xjfyt/LumaPier/commit/f6cbd8179702f413207f91f06b7d7d4e30058035)已有的多网卡候选、区域编码、H.264 与反馈，以及后续双向私网握手、Windows 采集解码和恢复改动。两种开发包均显示 0.1.3，须核对文件摘要。
+[公开版 v0.1.2](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.2)支持协议 v2 和同账号单文件传输。[v0.1.3 首轮源码](https://github.com/xjfyt/LumaPier/commit/2330074afd9375ab614f1b64e0df3632f702e289)引入画质偏好、原屏尺寸元数据、新的自适应策略及发送队列。该版本将分辨率与画质分开处理，切换分辨率保留当前自适应状态。第八节涵盖[源码基线 f6cbd8179](https://github.com/xjfyt/LumaPier/commit/f6cbd8179702f413207f91f06b7d7d4e30058035)已有的多网卡候选、区域编码、H.264 与反馈，以及后续双向私网握手、Windows 采集解码和恢复改动。开发构建和[正式版本](../08-progress/08-release-013.md)均显示 0.1.3，须核对各自的文件摘要。
 
 [桌面工作区](../../desktop-gpui/src/main.rs)从构建变量 `LUMAPIER_PUBLIC_PROFILE` 的 JSON 对象中仅读取 `api`，值为可信的 HTTPS 根地址。未提供预设时，在「设置 → 网络」保存站点。此工作区使用 LumaPierServer 分配的设备编号，无需填写原版 ID 服务器、密钥或中继设置。
 

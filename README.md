@@ -1,12 +1,14 @@
 # LumaPier 客户端
 
-[下载桌面版 v0.1.2](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.2) · [桌面端构建](desktop-gpui/README.md) · [移动端构建与验收](docs/06-build/02-source.md) · [服务端和管理台](https://github.com/xjfyt/LumaPierServer) · [文档中心](docs/README.md) · [开源许可](LICENCE)
+[桌面版 v0.1.3](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3) · [桌面使用与构建](desktop-gpui/README.md) · [移动端构建与验收](docs/06-build/02-source.md) · [服务端和管理台](https://github.com/xjfyt/LumaPierServer) · [文档中心](docs/README.md) · [开源许可](LICENCE)
 
 LumaPier 是基于 RustDesk 的开源远程桌面项目。桌面应用使用独立的 Rust 工作区。登录后可查看本人设备、收藏常用设备或发起协助。
 
 ## 一、运行桌面客户端
 
-Windows x64 使用 `LumaPierSetup.exe` 安装。Mac 和 Linux 用户请按[下载与升级说明](docs/02-getting-started/01-download.md)选择对应架构的安装文件。
+正式包以 [v0.1.3 发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3)列出的附件为准。若尚无所需附件，可继续使用 [v0.1.2](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.2)。Windows x64 可选择 `LumaPierSetup.exe` 或免安装 ZIP。Apple 芯片 Mac 和 Linux x86_64 的包名及校验方法见[下载与升级说明](docs/02-getting-started/01-download.md)。
+
+**升级顺序**　先结束会话并备份站点，再由管理员升级 [LumaPierServer](https://github.com/xjfyt/LumaPierServer) 至 v0.1.3。完全退出主控和被控端的旧程序，两端都换用 v0.1.3。Windows 默认关闭到托盘，需右键托盘图标选择「退出」。开发包也可能显示 0.1.3，请按发行页的 `SHA256SUMS` 核对下载文件。
 
 从源码运行时，从仓库根目录进入桌面工作区，使用该目录指定的 Rust 工具链。
 
@@ -21,22 +23,20 @@ Windows、macOS 和 Linux 使用[同一条桌面构建流程](.github/workflows/
 
 核对站点地址，通过账号密码或站点提供的浏览器授权方式登录。若构建未预填站点，请输入可信的 HTTPS 服务根地址。发布者可通过 [`LUMAPIER_PUBLIC_PROFILE`](docs/10-developer-api/01-client.md) 编入公开接入信息，请勿填写账户、令牌或私钥。
 
-请在主控和被控电脑上安装公开版 v0.1.2。登录同一账号后，在「我的设备」选中另一台在线电脑，点击「进入桌面」或「观看模式」。若要协助其他账号，在「开始协助」复制本机 ID 或输入对方 ID。
+两台电脑登录同一账号后，在「我的设备」选中另一台在线电脑，点击「进入桌面」或「观看模式」。若要协助其他账号，在「开始协助」复制本机 ID 或输入对方 ID。
 
 选中自己的 Windows 或 Mac 电脑，在「快速启动」点「添加」。首次由目标电脑勾选要分享的应用，之后可搜索、多选并保存到当前设备页。点击快捷项会先进入远程桌面，再请求打开应用。
 
-传文件前请先断开桌面，在「文件传输」中核对文件和接收设备。公开版每次发送一个非空文件，最多 64 MiB，接收方手动选择保存位置。详见[设备工具说明](desktop-gpui/README.md)。
+**从 v0.1.2 升级后**
 
-同账号设备在同一私有 IPv4 子网时优先尝试加密直连，无法直连时经站点中转。会话内打开「控制中心」可查看连接路径、延迟、帧率和码率，调节传输分辨率、画质及帧率上限。调节传输画质至少需要两端均为 v0.1.2 且站点支持桌面协议 v2。若仍只有 1600 × 900，请先按[升级说明](docs/02-getting-started/01-download.md)核对两端实际运行的版本。
-
-**版本与功能范围**
-
-| 版本 | 可用范围 |
+| 场景 | v0.1.3 的变化 |
 | --- | --- |
-| [v0.1.2 公开版](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.2) | 会话内调画质和查看连接质量，同账号收发单个文件。网络自适应在持续拥堵时可能降低分辨率 |
-| [v0.1.3 首轮源码](https://github.com/xjfyt/LumaPier/commit/2330074afd9375ab614f1b64e0df3632f702e289) | 已推送，尚未公开发行。新增「1080p 清晰」、按设备保存画质、对照原屏与实收、暂停键鼠控制和文件队列。网络自适应仅调帧率与 JPEG 质量 |
-| [源码基线 f6cbd8179](https://github.com/xjfyt/LumaPier/commit/f6cbd8179702f413207f91f06b7d7d4e30058035) | [控制中心](desktop-gpui/README.md)可调整显示、画质和带宽。多区域更新与手动带宽需两端和服务端共同支持。已有多网卡候选、Windows H.264 和中转反馈 |
-| 本地开发版，仍显示 0.1.3 | 双向尝试同账号私网直连，改进 Windows 采集、解码、静止补画和断线后的窗口关闭。复验请核对两端文件摘要，见[双机实测与边界](docs/08-progress/07-desktop-lab.md) |
+| 同账号连接 | 优先尝试同一子网。双方私网 IPv4 地址前 16 位相同且子网互通时，还会双向尝试跨子网直连。双方和站点均支持时可尝试 Tailscale。直连失败时经站点中转 |
+| 调画质 | 在「控制中心」分别选分辨率、画质、帧率和带宽，按设备保存。可核对对方屏幕、当前画面和显示缩放，也能暂停键鼠控制 |
+| Windows 远控 | 改进桌面采集、运动画面 H.264 编解码和静态文字显示。断线后退出会话全屏。菜单「更多」可分别查看接收、解码和窗口预绘帧率 |
+| 同账号传文件 | 先结束桌面会话。一次可选 1 至 32 个非空普通文件，每个最多 64 MiB，接收方逐个确认。失败时可手动重试或跳过 |
+
+新传输功能取决于两端和站点共同支持的协议。见[桌面使用说明](desktop-gpui/README.md)、[Windows 双机实测](docs/08-progress/07-desktop-lab.md)和[已知问题](docs/08-progress/09-known-issues.md)。
 
 Windows 和 macOS 默认开启「在此电脑保持登录」。从 v0.1.1 升级后需先登录一次。配套服务端支持的桌面专用会话会自动续期，连续 30 天未使用需重新登录。通过管理台网页确认的登录仍受原到期时间限制。
 
@@ -66,5 +66,5 @@ Windows 和 macOS 可接受协助，Linux 可发起连接。三者都可收发�
 
 > **状态** — CURRENT · 现行客户端说明<br>
 > **维护提示** — 发布版本、平台支持、启动方式或签名范围变化时同步更新首页和下载指南。<br>
-> **最后验证** — 2026-12-26（区分公开版、源码基线和双机测试版本）
+> **最后验证** — 2026-12-26（v0.1.3 源码、打包流程和 Windows 双机实测范围）
 
