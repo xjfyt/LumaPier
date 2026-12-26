@@ -3,6 +3,8 @@
 //! one frame at a time. Never move a COM object between worker threads.
 use super::{Encoder, RgbImage, valid};
 use crate::live::Profile;
+#[cfg(windows)]
+use std::sync::OnceLock;
 use std::{
     sync::{
         Arc,
@@ -22,6 +24,26 @@ enum Request {
 enum Inputs {
     Fresh,
     Reuse,
+    #[cfg(windows)]
+    RateCut,
+}
+
+// A whole-second report can include mostly fast traffic. A finer sample
+// may arrive while a driver which refused the rate change is opening.
+// Seal the decision before publishing readiness, on the same COM thread.
+#[cfg(windows)]
+fn finish_cut<T>(
+    initial: T,
+    bps: u32,
+    correction: &OnceLock<u32>,
+    reopen: impl FnOnce(u32) -> Option<T>,
+) -> Option<(T, u32)> {
+    let final_bps = *correction.get_or_init(|| bps);
+    if final_bps == bps {
+        return Some((initial, bps));
+    }
+    drop(initial);
+    Some((reopen(final_bps)?, final_bps))
 }
 
 // Give a replacement encoder time to produce its first IDR. A single
@@ -63,6 +85,8 @@ struct Worker {
     predictions: u8,
     #[cfg(windows)]
     delivery: Option<(Instant, Instant)>,
+    #[cfg(windows)]
+    cut: Option<Arc<OnceLock<u32>>>,
 }
 impl Worker {
     fn start(
@@ -78,6 +102,10 @@ impl Worker {
         let ready = Arc::new(AtomicBool::new(false));
         let active = ready.clone();
         let (begun, startup) = mpsc::sync_channel(1);
+        #[cfg(windows)]
+        let cut = (_inputs == Inputs::RateCut).then(|| Arc::new(OnceLock::new()));
+        #[cfg(windows)]
+        let opening = cut.clone();
         let id = sid.to_owned();
         let _task = std::thread::Builder::new()
             .name("desktop-avc".into())
@@ -86,6 +114,22 @@ impl Worker {
                     return;
                 };
                 #[cfg(windows)]
+                let mut bps = bps;
+                #[cfg(windows)]
+                if let Some(slot) = opening {
+                    let Some(opened) = finish_cut(encoder, bps, &slot, |target| {
+                        // No frames can be submitted before readiness. A
+                        // closed channel means the session retired this run.
+                        if !matches!(requests.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                            return None;
+                        }
+                        Encoder::new(size, settings.fps, target)
+                    }) else {
+                        return;
+                    };
+                    (encoder, bps) = opened;
+                }
+                #[cfg(windows)]
                 if _inputs == Inputs::Reuse {
                     // Unsupported allocators leave the original per-frame
                     // upload intact. Never block an active frame on setup.
@@ -93,8 +137,6 @@ impl Worker {
                 }
                 active.store(true, Ordering::Release);
                 let _ = begun.send(());
-                #[cfg(windows)]
-                let mut bps = bps;
                 while let Ok(request) = requests.recv() {
                     let (image, source, refresh) = match request {
                         Request::Frame(image, source, refresh) => (image, source, refresh),
@@ -154,7 +196,25 @@ impl Worker {
             predictions: 0,
             #[cfg(windows)]
             delivery: None,
+            #[cfg(windows)]
+            cut,
         })
+    }
+
+    #[cfg(windows)]
+    fn correct_cut(&mut self, target: u32, now: Instant) {
+        // Never reset the startup deadline or the ordinary rate hysteresis.
+        if let Some(slot) = &self.cut
+            && self.settings.mbps == 0
+            && target <= self.bps / 2
+            && self
+                .defer
+                .as_ref()
+                .is_some_and(|r| now < r.start + RETUNE_GRACE)
+            && slot.set(target).is_ok()
+        {
+            self.bps = target;
+        }
     }
 
     #[cfg(windows)]
@@ -436,6 +496,10 @@ impl Motion {
     }
 
     fn inputs(&self, (w, h): (u32, u32), budget: u32, restart: bool) -> Inputs {
+        #[cfg(windows)]
+        if self.retune.is_some() {
+            return Inputs::RateCut;
+        }
         // Opening a pool can delay warm-up. Only try it on an ordinary
         // asynchronous start with room for JPEGs while the worker opens.
         if cfg!(windows)
@@ -496,6 +560,9 @@ impl Motion {
         {
             self.retune = None;
             self.upgrade.cancel();
+            if let Some(w) = &mut self.worker {
+                w.cut = None;
+            }
         }
         self.refresh = true;
     }
@@ -507,6 +574,7 @@ impl Motion {
             if let Some(worker) = &mut self.worker {
                 worker.delivery = None;
                 worker.predictions = 0;
+                worker.cut = None;
             }
         }
         self.last = None;
@@ -544,6 +612,12 @@ impl Motion {
             return true;
         }
         self.worker.as_ref().is_some_and(|w| {
+            #[cfg(windows)]
+            if w.cut.is_some() && self.streak >= 2 && w.defer.as_ref().is_some_and(|r| now < r.end)
+            {
+                // It may have become ready just after next returned None.
+                return true;
+            }
             w.defer.as_ref().is_some_and(|window| now < window.end)
                 && (w.since == now || !w.ready.load(Ordering::Acquire))
         })
@@ -643,6 +717,12 @@ impl Motion {
         if !self.may_start(size) || !self.retry_ready(now) {
             return None;
         }
+        #[cfg(windows)]
+        if source.is_none()
+            && let Some(w) = &mut self.worker
+        {
+            w.cut = None;
+        }
         let source = source?;
         let bps = target(size, p, budget);
         if self
@@ -698,6 +778,12 @@ impl Motion {
                 return None;
             }
         }
+        #[cfg(windows)]
+        if !self.refresh
+            && let Some(w) = &mut self.worker
+        {
+            w.correct_cut(bps, now);
+        }
         let restart = self.needs_restart(sid, bps, now);
         if restart {
             #[cfg(windows)]
@@ -709,13 +795,12 @@ impl Motion {
                     .is_some_and(|w| bps < w.bps && w.ready.load(Ordering::Acquire));
             self.discard_worker();
             #[cfg(windows)]
-            if cut && !self.retry_ready(now) {
+            if cut {
                 self.retune = Some(Retune {
                     since: now,
                     size,
                     settings: p,
                 });
-                return None;
             }
         }
         if self.worker.is_none() {
@@ -744,6 +829,10 @@ impl Motion {
         }
         self.last = Some(now);
         let refresh = std::mem::take(&mut self.refresh);
+        #[cfg(windows)]
+        {
+            worker.cut = None;
+        }
         let timeout = if refresh {
             Duration::from_millis(900)
         } else {
@@ -821,6 +910,7 @@ mod tests {
             task: Some(task),
             predictions: 0,
             delivery: None,
+            cut: None,
             startup: mpsc::sync_channel(1).1,
         }
     }
@@ -974,6 +1064,94 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_second_cut_can_correct_one_unpublished_open_without_extending_its_deadline() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let mut worker = simulated_worker(t, 3_736_530, true);
+        let slot = Arc::new(OnceLock::new());
+        worker.cut = Some(slot.clone());
+        worker.defer = Some(t..t + RETUNE_GRACE);
+        worker.ready.store(false, Ordering::Release);
+        worker.correct_cut(1_868_266, at(100));
+        assert!(slot.get().is_none());
+        worker.correct_cut(748_440, at(168));
+        worker.correct_cut(300_000, at(210));
+        assert_eq!(worker.bps, 748_440);
+        assert_eq!(worker.since, t);
+        let original = Arc::new(());
+        let weak = Arc::downgrade(&original);
+        let (_, selected) = finish_cut(original, 3_736_530, &slot, |rate| {
+            assert!(weak.upgrade().is_none());
+            assert_eq!(rate, worker.bps);
+            Some(Arc::new(()))
+        })
+        .unwrap();
+        assert_eq!(selected, 748_440);
+        let ready = worker.ready.clone();
+        let mut m = Motion {
+            worker: Some(worker),
+            streak: 2,
+            last: Some(t),
+            ..Default::default()
+        };
+        assert!(m.coalescing(at(449)) && !m.coalescing(at(450)));
+        assert!(!m.defer_large(103_949, 831_600, Duration::ZERO, at(450)));
+        assert!(m.defer_large(103_950, 831_600, Duration::ZERO, at(450)));
+        assert!(m.coalescing(at(849)) && !m.coalescing(at(850)));
+        assert!(m.defer_large(169_549, 831_600, Duration::ZERO, at(860)));
+        assert!(m.coalescing(at(1099)) && !m.coalescing(at(1100)));
+        ready.store(true, Ordering::Release);
+        assert!(m.coalescing(at(870)));
+        let image = Arc::new(RgbImage::new(640, 480));
+        let packet = m.next(
+            "",
+            &image,
+            Some(image.dimensions()),
+            Profile::default(),
+            831_600,
+            at(899),
+        );
+        assert_eq!(packet.unwrap()[8], 1);
+        assert!(!m.coalescing(at(900)));
+        assert!(m.worker.as_ref().unwrap().cut.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn opening_is_sealed_before_the_first_frame_and_ignores_late_or_ineligible_cuts() {
+        let t = Instant::now();
+        let mut w = simulated_worker(t, 3_736_530, true);
+        w.defer = Some(t..t + Duration::from_millis(1100));
+        let slot = Arc::new(OnceLock::new());
+        w.cut = Some(slot.clone());
+        w.correct_cut(748_440, t + RETUNE_GRACE);
+        assert!(slot.get().is_none());
+        w.settings.mbps = 1;
+        w.correct_cut(748_440, t);
+        assert!(slot.get().is_none());
+        w.settings.mbps = 0;
+        assert_eq!(
+            finish_cut(7, w.bps, &slot, |_| unreachable!()),
+            Some((7, w.bps))
+        );
+        w.correct_cut(748_440, t);
+        assert_eq!(w.bps, 3_736_530);
+        let failed = OnceLock::from(748_440);
+        assert!(finish_cut(7, w.bps, &failed, |_| None).is_none());
+
+        let mut m = Motion {
+            worker: Some(w),
+            ..Default::default()
+        };
+        m.rest();
+        assert!(m.worker.as_ref().unwrap().cut.is_none());
+        m.worker.as_mut().unwrap().cut = Some(slot);
+        m.request_idr();
+        assert!(m.worker.as_ref().unwrap().cut.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn retune_uses_the_actual_slow_jpeg_cost_and_never_extends_past_startup() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
@@ -1025,6 +1203,8 @@ mod tests {
                 predictions: 0,
                 #[cfg(windows)]
                 delivery: None,
+                #[cfg(windows)]
+                cut: None,
                 startup: mpsc::sync_channel(1).1,
             }),
             ..Default::default()
