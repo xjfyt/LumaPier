@@ -7,13 +7,21 @@ are event type followed by the fields listed here.
 
     0,media_message_bytes,path     path 0 relay / 1 LAN / 2 tailnet
     1                              successful decode
-    2,width,height,scene,phase,value
+    2,width,height,scene,phase,value[,lag_peak_us,lag_over500_us,lag_over1000_us]
     3                              observer overflow, discard trace
 
 Type 2 is the first visible prepaint of a new image. Phase 2 uses -1/0/1
 for a regressed/repeated/advanced page counter. Phase 3 gives the total
 animation callbacks at rest. Scene 0 means no valid office marker. The
 viewer cannot measure physical screen presentation with these events.
+
+Only the first stop of a complete 60 s fast scroll can carry lag totals.
+For each moving prepaint subtract the page counter scaled by the final
+callback rate, then subtract the run's fifth percentile. Count the time
+to the next prepaint (or stop) if that sample exceeds the threshold.
+This assumes approximately steady page callbacks. It measures relative
+picture age, including render jitter, and cannot measure input latency.
+Legacy traces and unsuitable runs leave these columns empty.
 """
 import csv
 import sys
@@ -32,6 +40,11 @@ def valid(row):
             return size > 0 and 0 <= route < len(PATHS)
         case [_, 1]:
             return True
+        case [_, 2, w, h, 2, 3, total, peak, half, whole]:
+            return (w > 0 and h > 0 and 0 < total <= 65535
+                    and 0 <= peak <= 62 * SECOND and 0 <= whole <= half <= 62 * SECOND
+                    and (peak > SECOND // 2) == (half > 0)
+                    and (peak > SECOND) == (whole > 0))
         case [_, 2, w, h, scene, phase, value] if w > 0 and h > 0:
             if phase == 2 and scene in SECONDS:
                 return -1 <= value <= 1
@@ -55,7 +68,25 @@ def read(path):
             if not valid(row) or row[0] < 0:
                 raise ValueError(f'invalid event at row {number}')
             rows.append(row)
-    return sorted(rows, key=lambda row: row[0])
+    rows.sort(key=lambda row: row[0])
+    # A lag summary must close the same rolling sequence exactly once.
+    moving = []
+    for row in rows:
+        if row[1] != 2:
+            continue
+        if row[4:6] == (2, 2):
+            moving.append(row)
+            continue
+        if len(row) == 10:
+            if (not 5 <= len(moving) <= 16384
+                    or not 58 * SECOND <= row[0] - moving[0][0] <= 62 * SECOND
+                    or not 0 < row[0] - moving[-1][0] <= 2 * SECOND
+                    or row[8] > row[0] - moving[0][0]
+                    or any(r[6] < 0 for r in moving)
+                    or any(a[0] >= b[0] for a, b in pairwise(moving))):
+                raise ValueError('invalid lag summary')
+        moving.clear()
+    return rows
 
 
 def worst_second(times, start, end):
@@ -108,6 +139,9 @@ def summarize(rows):
         if not gaps or done[6] == 0:
             issues.append('insufficient-motion')
         minimum, offset = worst_second(times, start, end)
+        peak = half = whole = ''
+        if len(done) == 10 and not issues:
+            peak, half, whole = done[7] / 1000, done[8] / SECOND, done[9] / SECOND
         yield dict(
             scene=scene, seconds=seconds, status='+'.join(issues) or 'ok',
             path=PATHS[packets[0][3]] if len(routes) == 1 else 'unknown',
@@ -124,6 +158,7 @@ def summarize(rows):
             worst_second=minimum, worst_start_ms=offset,
             first_offset_ms=(first - start) / 1000, tail_ms=(end - last) / 1000,
             unreadable=invalid, nonadvancing=repeats, backwards=backwards,
+            lag_peak_ms=peak, lag_over500_s=half, lag_over1000_s=whole,
         )
 
 

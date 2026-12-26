@@ -59,6 +59,43 @@ class TestOffice(unittest.TestCase):
         self.assertEqual((run['path'], run['seconds']), ('Tailnet', 60))
         self.assertEqual(run['source_raf_hz'], 31.9)
 
+    def test_fast_scroll_summary_is_optional_and_not_reused(self):
+        def row(t):
+            return frame(t, scene=2)
+
+        moving = (row(1_000_000) + row(2_000_000) + row(4_000_000)
+                  + row(6_000_000) + row(60_000_000))
+        stopped = frame(61_000_000, phase=3, value=1920, scene=2)
+        stopped[-1] += (2_493_282, 6_472_900, 5_236_300)
+        old = [(t + 65_000_000, *rest) for t, *rest in moving]
+        events = (moving + stopped + frame(62_000_000, phase=3, value=1920, scene=2)
+                  + old + frame(126_000_000, phase=3, value=1920, scene=2))
+        data = ''.join(','.join(map(str, r)) + '\n' for r in events).encode()
+        with patch('pathlib.Path.open', return_value=BytesIO(data)):
+            first, second = summarize(read('test.csv'))
+        names = 'lag_peak_ms', 'lag_over500_s', 'lag_over1000_s'
+        self.assertEqual((2493.282, 6.4729, 5.2363), tuple(first[k] for k in names))
+        self.assertEqual(('', '', ''), tuple(second[k] for k in names))
+        # Make the path change inside the window.
+        events[3] = (*events[3][:-1], 0)
+        changed = next(summarize(events))
+        self.assertEqual('route-change', changed['status'])
+        self.assertEqual('', changed['lag_peak_ms'])
+
+    def test_bad_or_duplicate_lag_summary_is_rejected(self):
+        moving = b''.join(f'{t},2,1920,1080,2,2,1\n'.encode()
+                          for t in (1, 2_000_000, 3_000_000, 4_000_000, 59_000_000))
+        end = b'60000000,2,1920,1080,2,3,1920,'
+        valid = end + b'1000000,23000,0\n'
+        for data in (valid, moving + valid + valid,
+                     moving + end + b'500000,9000,0', moving + end + b'1000000,1000,1',
+                     moving + end + b'1400000,1,2', moving + end + b'1200000,61000000,1',
+                     moving + end + b'0,-1,0', moving + end + b'0,0',
+                     moving + end.replace(b',2,3,', b',1,3,') + b'0,0,0'):
+            with patch('pathlib.Path.open', return_value=BytesIO(data)):
+                with self.assertRaises(ValueError):
+                    read('test.csv')
+
     def test_invalid_or_overflowing_trace_is_rejected(self):
         for data in (b'0,3', b'0,1,42', b'0,2,960,540,1,2,64', b'0,0,100,4', b'other'):
             with patch('pathlib.Path.open', return_value=BytesIO(data)):

@@ -139,12 +139,87 @@ impl Pending {
     }
 }
 
-// CSV schema in tools/office_stats.py. Keep the animation counter in
-// memory. Emit just its direction and the total at the end of each run.
+// Only the writer retains source counters, for one 60 s fast scroll.
+// Estimate excess age using steady source progress and the viewer's
+// prepaint clock. This cannot measure input delay or screen presentation.
+#[derive(Default)]
+struct Scroll {
+    samples: Vec<(u128, u16)>,
+    rejected: bool,
+}
+
+impl Scroll {
+    const MAX: usize = 16_384;
+
+    fn observe(&mut self, t: u128, marker: Option<Marker>) -> Option<(i64, u128, u128)> {
+        let Some(marker) = marker else {
+            self.rejected |= !self.samples.is_empty();
+            return None;
+        };
+        if marker.scene != 2 {
+            *self = Self::default();
+        } else if marker.phase == 3 {
+            return std::mem::take(self).finish(t, marker.frames);
+        } else if self.samples.len() == Self::MAX
+            || self
+                .samples
+                .last()
+                .is_some_and(|&(at, count)| t <= at || marker.frames < count)
+        {
+            self.rejected = true;
+        } else if !self.rejected {
+            self.samples.push((t, marker.frames));
+        }
+        None
+    }
+
+    fn finish(self, end: u128, total: u16) -> Option<(i64, u128, u128)> {
+        let &(start, first) = self.samples.first()?;
+        let &(last, count) = self.samples.last()?;
+        if self.rejected
+            || self.samples.len() < 5
+            || total == 0
+            || first > total / 10
+            || count > total
+            || total - count > total / 10
+            || !(58_000_000..=62_000_000).contains(&end.checked_sub(start)?)
+            || !(1..=2_000_000).contains(&end.checked_sub(last)?)
+        {
+            return None;
+        }
+        // Keep ages scaled by the final callback count so ties at exactly
+        // 0.5 or 1 second are excluded even for fractional source rates.
+        let scale = i64::from(total);
+        let age = |&(at, frame): &(u128, u16)| {
+            (at - start) as i64 * scale - i64::from(frame) * 60_000_000
+        };
+        let mut ages: Vec<_> = self.samples.iter().map(age).collect();
+        let p5 = (ages.len() - 1) / 20;
+        let baseline = *ages.select_nth_unstable(p5).1;
+        let (mut peak, mut half, mut whole) = (0, 0, 0);
+        let mut next = end;
+        for sample in self.samples.iter().rev() {
+            let lag = age(sample) - baseline;
+            peak = peak.max(lag);
+            if lag > 500_000 * scale {
+                half += next - sample.0;
+            }
+            if lag > 1_000_000 * scale {
+                whole += next - sample.0;
+            }
+            next = sample.0;
+        }
+        // Round the peak up to preserve the strict thresholds at microsecond resolution.
+        Some(((peak + scale - 1) / scale, half, whole))
+    }
+}
+
+// Only direction, final totals and aggregate times leave the writer.
 #[derive(Default)]
 struct Progress {
     scene: u8,
     maximum: u16,
+    scroll: Scroll,
 }
 
 impl Progress {
@@ -164,6 +239,7 @@ impl Progress {
                 height,
                 marker,
             }) => {
+                let lag = self.scroll.observe(t, marker);
                 let Some(Marker {
                     scene,
                     phase,
@@ -185,7 +261,11 @@ impl Progress {
                     3 => i32::from(frames),
                     _ => 0,
                 };
-                writeln!(out, "{t},2,{width},{height},{scene},{phase},{value}")
+                write!(out, "{t},2,{width},{height},{scene},{phase},{value}")?;
+                if let Some((peak, half, whole)) = lag {
+                    write!(out, ",{peak},{half},{whole}")?;
+                }
+                writeln!(out)
             }
         }
     }
@@ -277,6 +357,96 @@ mod tests {
             "180,2,1280,720,1,2,1\n",
         );
         assert_eq!(out, expected.as_bytes());
+    }
+
+    fn scroll(progress: &mut Progress, t: u128, phase: u8, frames: u16) -> String {
+        let frame = Frame {
+            width: 1920,
+            height: 1080,
+            marker: Some(Marker {
+                scene: 2,
+                phase,
+                frames,
+            }),
+        };
+        let mut out = Vec::new();
+        progress.row(&mut out, t, Event::Prepaint(frame)).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn only_the_first_stop_reports_excess_age_and_strict_threshold_durations() {
+        let mut p = Progress::default();
+        for (s, count) in [(0, 0), (1, 5), (2, 10), (3, 10), (4, 40), (59, 590)] {
+            let row = scroll(&mut p, 123 + s * 1_000_000, 2, count);
+            assert_eq!(row.split(',').count(), 7);
+        }
+        // Ages of 0.5 s, 1 s and 2 s last one second each. A repeated
+        // source marker still counts as an observed age at prepaint.
+        assert_eq!(
+            scroll(&mut p, 60_000_123, 3, 600),
+            "60000123,2,1920,1080,2,3,600,2000000,2000000,1000000\n"
+        );
+        assert_eq!(
+            scroll(&mut p, 61_000_123, 3, 600),
+            "61000123,2,1920,1080,2,3,600\n"
+        );
+    }
+
+    #[test]
+    fn fifth_percentile_removes_an_early_outlier() {
+        let mut s = Scroll::default();
+        let offset = u128::MAX - 60_000_000;
+        s.samples.push((offset, 10));
+        for i in 1..60u16 {
+            s.samples.push((offset + u128::from(i) * 1_000_000, i * 10));
+        }
+        assert_eq!(s.finish(u128::MAX, 600), Some((0, 0, 0)));
+    }
+
+    #[test]
+    fn broken_or_overlong_scroll_cannot_supply_partial_lag() {
+        for (t, n) in [(3, 40), (4, 20), (4, 601)] {
+            let mut p = Progress::default();
+            for (s, count) in [(0, 0), (1, 10), (2, 20), (3, 30), (t, n), (59, 590)] {
+                scroll(&mut p, s * 1_000_000, 2, count);
+            }
+            assert_eq!(scroll(&mut p, 60_000_000, 3, 600).split(',').count(), 7);
+        }
+        let mut s = Scroll::default();
+        for i in 0..=Scroll::MAX {
+            let marker = Marker {
+                scene: 2,
+                phase: 2,
+                frames: i as u16,
+            };
+            s.observe(i as u128 * 3600, Some(marker));
+        }
+        assert_eq!(s.samples.len(), Scroll::MAX);
+        assert_eq!(s.finish(60_000_000, Scroll::MAX as u16), None);
+    }
+
+    #[test]
+    fn missing_marker_or_bad_boundaries_do_not_report_lag() {
+        let series = || Scroll {
+            samples: vec![
+                (0, 0),
+                (1_000_000, 1),
+                (2_000_000, 2),
+                (3_000_000, 3),
+                (59_000_000, 59),
+            ],
+            ..Scroll::default()
+        };
+        assert_eq!(series().finish(60_000_000, 60), Some((0, 0, 0)));
+        assert_eq!(series().finish(60_000_000, 0), None);
+        assert_eq!(series().finish(60_000_000, 58), None);
+        assert_eq!(series().finish(60_000_000, 90), None);
+        assert_eq!(series().finish(58_000_000, 60), None);
+        assert_eq!(series().finish(62_000_000, 60), None);
+        let mut s = series();
+        s.observe(59_500_000, None);
+        assert_eq!(s.finish(60_000_000, 60), None);
     }
 
     #[test]
