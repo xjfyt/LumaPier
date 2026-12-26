@@ -39,18 +39,30 @@ fn rate_change(old: u32, new: u32, age: Duration) -> bool {
         || (age >= Duration::from_secs(5) && new * 3 > old * 4)
 }
 
+fn idle_window(settings: Profile) -> Duration {
+    if settings.mbps == 0 {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(4)
+    }
+}
+
 struct Worker {
     size: (u32, u32),
     settings: Profile,
     bps: u32,
     since: Instant,
-    defer_until: Option<Instant>,
+    defer: Option<std::ops::Range<Instant>>,
     ready: Arc<AtomicBool>,
     startup: mpsc::Receiver<()>,
     tx: mpsc::SyncSender<Request>,
-    rx: mpsc::Receiver<Vec<u8>>,
+    rx: mpsc::Receiver<Result<Vec<u8>, Duration>>,
     #[cfg(windows)]
     task: Option<std::thread::JoinHandle<()>>,
+    #[cfg(windows)]
+    predictions: u8,
+    #[cfg(windows)]
+    delivery: Option<(Instant, Instant)>,
 }
 impl Worker {
     fn start(
@@ -98,6 +110,7 @@ impl Worker {
                             continue;
                         }
                     };
+                    let started = Instant::now();
                     let mut packet = if refresh && !encoder.request_idr() {
                         None
                     } else {
@@ -114,9 +127,12 @@ impl Worker {
                         packet = encoder.encode(&image, source, &id);
                     }
                     let Some(packet) = packet else {
+                        // Signal failure before native Flush/Shutdown. Slow
+                        // teardown is not time spent encoding this frame.
+                        let _ = packets.send(Err(started.elapsed()));
                         break;
                     };
-                    if packets.send(packet).is_err() {
+                    if packets.send(Ok(packet)).is_err() {
                         break;
                     }
                 }
@@ -127,13 +143,17 @@ impl Worker {
             settings,
             bps,
             since,
-            defer_until: None,
+            defer: None,
             ready,
             startup,
             tx,
             rx,
             #[cfg(windows)]
             task: Some(_task),
+            #[cfg(windows)]
+            predictions: 0,
+            #[cfg(windows)]
+            delivery: None,
         })
     }
 
@@ -155,11 +175,41 @@ impl Worker {
         source: (u32, u32),
         refresh: bool,
         timeout: Duration,
-    ) -> Option<Vec<u8>> {
+    ) -> Result<Vec<u8>, Duration> {
         self.tx
             .try_send(Request::Frame(rgb.clone(), source, refresh))
-            .ok()?;
-        self.rx.recv_timeout(timeout).ok()
+            .map_err(|_| Duration::ZERO)?;
+        self.rx
+            .recv_timeout(timeout)
+            .unwrap_or_else(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => Err(timeout),
+                mpsc::RecvTimeoutError::Disconnected => Err(Duration::ZERO),
+            })
+    }
+
+    #[cfg(windows)]
+    fn expire_delivery(&mut self, now: Instant) {
+        if self.delivery.is_some_and(|(_, last)| {
+            now.saturating_duration_since(last) >= idle_window(self.settings)
+        }) {
+            self.delivery = None;
+            self.predictions = 0;
+        }
+    }
+
+    // A rate change alters 'since', and an idle device can be open for
+    // hours. Rearm retries only after a sustained burst of actual output.
+    #[cfg(windows)]
+    fn delivered(&mut self, now: Instant, prediction: bool) -> bool {
+        self.expire_delivery(now);
+        let (first, last) = self.delivery.get_or_insert((now, now));
+        *last = now;
+        self.predictions = if prediction {
+            self.predictions.saturating_add(1)
+        } else {
+            0
+        };
+        self.predictions >= 30 && now.saturating_duration_since(*first) >= Duration::from_secs(10)
     }
 }
 
@@ -199,11 +249,52 @@ impl Upgrade {
     }
 }
 
+// A running encoder can miss its deadline twice during a short burst of
+// GPU contention. Cold devices and rejected inputs still get just one retry.
+#[cfg(windows)]
+#[derive(Default)]
+struct Recovery {
+    extra: bool,
+    retiring: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl Recovery {
+    fn after_failure(
+        &mut self,
+        first: bool,
+        worker: Option<&mut Worker>,
+        ordinary_frame: Option<Duration>,
+    ) -> bool {
+        let slow = worker.as_ref().is_some_and(|w| w.predictions >= 30)
+            && ordinary_frame.is_some_and(|d| d >= Duration::from_millis(100));
+        // Keep only the join handle. Keeping the request channel alive
+        // here could leave an idle encoder waiting forever.
+        self.retiring = worker.and_then(|w| w.task.take());
+        let retry = !first && self.extra && slow;
+        self.extra = first && slow;
+        retry
+    }
+}
+
+// A recovered device must finish retiring before its replacement opens.
+// Keep the original rate-cut deadline across that non-blocking handoff.
+#[cfg(windows)]
+struct Retune {
+    since: Instant,
+    size: (u32, u32),
+    settings: Profile,
+}
+
 #[derive(Default)]
 pub(in crate::live) struct Motion {
+    #[cfg(windows)]
+    retune: Option<Retune>,
     worker: Option<Worker>,
     #[cfg(windows)]
     upgrade: Upgrade,
+    #[cfg(windows)]
+    recovery: Recovery,
     last: Option<Instant>,
     streak: u8,
     unavailable: bool,
@@ -253,7 +344,7 @@ impl Motion {
             let raising = bps > w.bps;
             // No more control calls while a prior worker is stuck. A rate
             // cut still replaces the active stream through the serial path.
-            if self.upgrade.draining() {
+            if self.upgrade.draining() || !w.ready.load(Ordering::Acquire) {
                 return !raising;
             }
             if raising && (self.refresh || self.upgrade.busy(now)) {
@@ -284,13 +375,24 @@ impl Motion {
         true
     }
 
-    fn failed(&mut self, now: Instant) {
+    fn failed(&mut self, now: Instant, _ordinary_frame: Option<Duration>) {
         #[cfg(windows)]
         self.upgrade.cancel();
+        #[cfg(windows)]
+        let extra = self.recovery.after_failure(
+            self.retry_after.is_none(),
+            self.worker.as_mut(),
+            _ordinary_frame,
+        );
         self.worker = None;
         // Even if the delayed retry succeeds and clears its cooldown, a
         // later size change must not reintroduce a rejected upload method.
         self.avoid_pool = true;
+        #[cfg(windows)]
+        if extra {
+            self.retry_after = Some(now + Duration::from_secs(5));
+            return;
+        }
         // A transient device reset or heavily loaded system gets one
         // new IDR attempt. Never spin on unsupported hardware.
         if self.retry_after.is_some() {
@@ -298,6 +400,39 @@ impl Motion {
         } else {
             self.retry_after = Some(now + Duration::from_secs(2));
         }
+    }
+
+    fn retry_ready(&self, now: Instant) -> bool {
+        if self.retry_after.is_some_and(|at| now < at) {
+            return false;
+        }
+        #[cfg(windows)]
+        if self.worker.is_none() {
+            return (self.retry_after.is_none() || !self.upgrade.draining())
+                && self
+                    .recovery
+                    .retiring
+                    .as_ref()
+                    .is_none_or(|t| t.is_finished());
+        }
+        true
+    }
+
+    fn discard_worker(&mut self) {
+        // Track a ready worker's shutdown without delaying the next frame.
+        // If a previous shutdown is still running, or a device is still
+        // opening, wait for this worker to exit before starting one more.
+        #[cfg(windows)]
+        if let Some(worker) = &mut self.worker
+            && let Some(task) = worker.task.take()
+        {
+            if worker.ready.load(Ordering::Acquire) && !self.upgrade.draining() {
+                self.upgrade.retiring = Some((worker.since, task));
+            } else {
+                self.recovery.retiring = Some(task);
+            }
+        }
+        self.worker = None;
     }
 
     fn inputs(&self, (w, h): (u32, u32), budget: u32, restart: bool) -> Inputs {
@@ -358,12 +493,22 @@ impl Motion {
 
     pub(in crate::live) fn request_idr(&mut self) {
         #[cfg(windows)]
-        self.upgrade.cancel();
+        {
+            self.retune = None;
+            self.upgrade.cancel();
+        }
         self.refresh = true;
     }
     pub(in crate::live) fn rest(&mut self) {
         #[cfg(windows)]
-        self.upgrade.cancel();
+        {
+            self.retune = None;
+            self.upgrade.cancel();
+            if let Some(worker) = &mut self.worker {
+                worker.delivery = None;
+                worker.predictions = 0;
+            }
+        }
         self.last = None;
         self.streak = 0;
     }
@@ -390,11 +535,16 @@ impl Motion {
     // tick. No sleep on the encoder thread and no extra queue of pictures.
     pub(in crate::live) fn coalescing(&self, now: Instant) -> bool {
         #[cfg(windows)]
-        if self.upgrade.failed_at == Some(now) {
+        if self.upgrade.failed_at == Some(now)
+            || self
+                .retune
+                .as_ref()
+                .is_some_and(|r| now < r.since + RETUNE_GRACE)
+        {
             return true;
         }
         self.worker.as_ref().is_some_and(|w| {
-            w.defer_until.is_some_and(|until| now < until)
+            w.defer.as_ref().is_some_and(|window| now < window.end)
                 && (w.since == now || !w.ready.load(Ordering::Acquire))
         })
     }
@@ -413,26 +563,26 @@ impl Motion {
         // tick. Only extend a previously deferred burst when the actual
         // fallback JPEG alone would occupy the link for at least a second.
         // Reuse the startup deadline, never extend it from the next tick.
-        if let Some(until) = worker.defer_until
-            && now >= until
+        if let Some(wait) = &mut worker.defer
+            && now >= wait.end
             && self.streak >= 2
             && worker.settings.mbps == 0
             && let Some(window) = startup_window(bytes, budget)
-            && now < worker.since + window
+            && now < wait.start + window
         {
-            worker.defer_until = Some(worker.since + window);
+            wait.end = wait.start + window;
             return true;
         }
         let delay = coalesce_window(bytes, budget, debt);
         if self.streak < 2
             || delay.is_zero()
-            || worker.defer_until.is_some()
+            || worker.defer.is_some()
             || worker.ready.load(Ordering::Acquire)
             || now >= worker.since + delay
         {
             return false;
         }
-        worker.defer_until = Some(worker.since + delay);
+        worker.defer = Some(worker.since..worker.since + delay);
         true
     }
 
@@ -448,11 +598,29 @@ impl Motion {
             && !self.unavailable
             && self.streak >= 2
             && budget <= 12_000_000
-            && self.retry_after.is_none_or(|at| now >= at)
+            && self.retry_ready(now)
             && valid(size.0, size.1)
         {
             self.worker = Worker::start(sid, size, p, target(size, p, budget), now, Inputs::Fresh);
             self.unavailable = self.worker.is_none();
+        }
+    }
+
+    fn install(&mut self, worker: Option<Worker>, restart: bool) {
+        #[cfg(windows)]
+        let pending = self.retune.take();
+        self.worker = worker;
+        self.unavailable = self.worker.is_none();
+        if restart
+            && !self.refresh
+            && let Some(w) = &mut self.worker
+        {
+            // Keep the actual device age and the tick on which it opened.
+            // Charge retirement to the original startup and JPEG deadlines.
+            let since = w.since;
+            #[cfg(windows)]
+            let since = pending.map_or(since, |r| r.since);
+            w.defer = Some(since..since + RETUNE_GRACE);
         }
     }
 
@@ -466,7 +634,13 @@ impl Motion {
         now: Instant,
     ) -> Option<Vec<u8>> {
         let size = rgb.dimensions();
-        if !self.may_start(size) || self.retry_after.is_some_and(|at| now < at) {
+        #[cfg(windows)]
+        if self.retune.as_ref().is_some_and(|r| {
+            r.size != size || r.settings != p || source.is_none() || now >= r.since + RETUNE_GRACE
+        }) {
+            self.retune = None;
+        }
+        if !self.may_start(size) || !self.retry_ready(now) {
             return None;
         }
         let source = source?;
@@ -478,20 +652,16 @@ impl Motion {
         {
             #[cfg(windows)]
             self.upgrade.cancel();
-            self.worker = None;
+            self.discard_worker();
         }
         // Captures received while warming still count as activity, even
         // when startup exceeds the 500 ms automatic motion idle limit.
         if self.coalescing(now) {
             self.last = Some(now);
-        } else if self.last.is_none_or(|at| {
-            now.saturating_duration_since(at)
-                >= if p.mbps == 0 {
-                    Duration::from_millis(500)
-                } else {
-                    Duration::from_secs(4)
-                }
-        }) {
+        } else if self
+            .last
+            .is_none_or(|at| now.saturating_duration_since(at) >= idle_window(p))
+        {
             self.streak = 0;
         }
         if self.streak < 2 && !self.refresh {
@@ -512,7 +682,9 @@ impl Motion {
                 // Submit this tick to only one encoder. Commit after the
                 // fresh IDR. On failure the old prediction chain is intact.
                 self.last = Some(now);
-                let packet = next.frame(rgb, source, false, Duration::from_millis(120));
+                let packet = next
+                    .frame(rgb, source, false, Duration::from_millis(120))
+                    .ok();
                 if packet
                     .as_ref()
                     .is_some_and(|p| p.get(sid.len() + 8) == Some(&1))
@@ -528,19 +700,37 @@ impl Motion {
         }
         let restart = self.needs_restart(sid, bps, now);
         if restart {
-            self.worker = None;
-        }
-        if self.worker.is_none() {
-            self.worker = Worker::start(sid, size, p, bps, now, self.inputs(size, budget, restart));
-            self.unavailable = self.worker.is_none();
-            if !self.refresh {
-                if restart && let Some(worker) = &mut self.worker {
-                    worker.defer_until = Some(now + RETUNE_GRACE);
-                }
+            #[cfg(windows)]
+            let cut = !self.refresh
+                && p.mbps == 0
+                && self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|w| bps < w.bps && w.ready.load(Ordering::Acquire));
+            self.discard_worker();
+            #[cfg(windows)]
+            if cut && !self.retry_ready(now) {
+                self.retune = Some(Retune {
+                    since: now,
+                    size,
+                    settings: p,
+                });
                 return None;
             }
         }
-        let worker = self.worker.as_ref()?;
+        if self.worker.is_none() {
+            if !self.retry_ready(now) {
+                return None;
+            }
+            #[cfg(windows)]
+            let restart = restart || self.retune.is_some();
+            let inputs = self.inputs(size, budget, restart);
+            self.install(Worker::start(sid, size, p, bps, now, inputs), restart);
+            if !self.refresh {
+                return None;
+            }
+        }
+        let worker = self.worker.as_mut()?;
         if self.refresh && !worker.ready.load(Ordering::Acquire) {
             let _ = worker.startup.recv_timeout(Duration::from_millis(500));
         }
@@ -548,7 +738,7 @@ impl Motion {
             if matches!(worker.rx.try_recv(), Err(mpsc::TryRecvError::Disconnected))
                 || now.saturating_duration_since(worker.since) > Duration::from_secs(4)
             {
-                self.failed(now);
+                self.failed(now, None);
             }
             return None;
         }
@@ -563,20 +753,31 @@ impl Motion {
         };
         // A failed or timed-out native encoder never blocks account or input
         // traffic and never resumes a prediction chain after losing a frame.
+        #[cfg(windows)]
+        worker.expire_delivery(now);
         let result = worker.frame(rgb, source, refresh, timeout);
+        let packet = match result {
+            Ok(packet) => packet,
+            Err(elapsed) => {
+                self.failed(now, (!refresh).then_some(elapsed));
+                return None;
+            }
+        };
         // A requested IDR may rebuild a hardware encoder and take longer
         // than the automatic motion timeout. Keep an existing burst alive
         // from completion. An idle stream still needs two large updates.
-        if refresh && result.is_some() && p.mbps == 0 && self.streak >= 2 {
+        if refresh && p.mbps == 0 && self.streak >= 2 {
             self.last = Some(now.max(Instant::now()));
         }
-        if result.is_none() {
-            self.failed(now);
-        } else if now.saturating_duration_since(worker.since) >= Duration::from_secs(10) {
+        #[cfg(windows)]
+        let stable = worker.delivered(Instant::now(), packet.get(sid.len() + 8) == Some(&0));
+        #[cfg(not(windows))]
+        let stable = now.saturating_duration_since(worker.since) >= Duration::from_secs(10);
+        if stable {
             // One short device reset must not disable recovery forever.
             self.retry_after = None;
         }
-        result
+        Some(packet)
     }
 }
 
@@ -605,7 +806,7 @@ mod tests {
             if let Ok(Request::Frame(_, _, refresh)) = requests.recv() {
                 let mut packet = vec![0; 9];
                 packet[8] = u8::from(refresh || key);
-                let _ = packets.send(packet);
+                let _ = packets.send(Ok(packet));
             }
         });
         Worker {
@@ -614,10 +815,12 @@ mod tests {
             bps,
             since: now,
             ready: Arc::new(AtomicBool::new(true)),
-            defer_until: None,
+            defer: None,
             tx,
             rx,
             task: Some(task),
+            predictions: 0,
+            delivery: None,
             startup: mpsc::sync_channel(1).1,
         }
     }
@@ -775,7 +978,7 @@ mod tests {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let mut worker = simulated_worker(start, 781_650, true);
-        worker.defer_until = Some(start + RETUNE_GRACE);
+        worker.defer = Some(start..start + RETUNE_GRACE);
         let ready = worker.ready.clone();
         ready.store(false, Ordering::Release);
         let mut state = Motion {
@@ -813,11 +1016,15 @@ mod tests {
                 bps: 3_600_000,
                 since: now,
                 ready: ready.clone(),
-                defer_until: None,
+                defer: None,
                 tx,
                 rx,
                 #[cfg(windows)]
                 task: None,
+                #[cfg(windows)]
+                predictions: 0,
+                #[cfg(windows)]
+                delivery: None,
                 startup: mpsc::sync_channel(1).1,
             }),
             ..Default::default()
@@ -853,6 +1060,327 @@ mod tests {
     }
     #[cfg(windows)]
     #[test]
+    fn retry_rearms_on_delivered_motion_not_worker_age_or_a_rate_change() {
+        let now = Instant::now();
+        let mut w = simulated_worker(now, 4_000_000, false);
+        let first = now + Duration::from_secs(20);
+        assert!(!w.delivered(first, false));
+        for i in 1..100 {
+            assert!(!w.delivered(first + Duration::from_millis(i * 100), true));
+        }
+        // A successful rate change restarts the retune timer only.
+        w.since = first + Duration::from_millis(9800);
+        assert!(w.delivered(first + Duration::from_secs(10), true));
+        w.expire_delivery(first + Duration::from_millis(10_499));
+        assert_eq!(w.predictions, 100);
+        w.expire_delivery(first + Duration::from_millis(10_500));
+        assert_eq!(w.predictions, 0);
+        assert!(w.delivery.is_none());
+        assert!(!w.delivered(first + Duration::from_millis(10_500), true));
+        assert_eq!(w.predictions, 1);
+        // Repeated independent keys are not an established prediction chain.
+        for i in 0..=110 {
+            assert!(!w.delivered(first + Duration::from_millis(10_600 + i * 100), i % 30 != 0));
+        }
+        let mut m = Motion {
+            worker: Some(w),
+            ..Default::default()
+        };
+        m.rest();
+        let w = m.worker.as_ref().unwrap();
+        assert!(w.delivery.is_none());
+        assert_eq!(w.predictions, 0);
+    }
+
+    #[cfg(windows)]
+    fn rejected_cut(now: Instant) -> (Motion, mpsc::Sender<()>) {
+        let (release, exit) = mpsc::channel();
+        let (tx, requests) = mpsc::sync_channel(1);
+        let mut w = simulated_worker(now - Duration::from_secs(3), 972_000, false);
+        w.tx = tx;
+        w.task.take().unwrap().join().unwrap();
+        w.task = Some(std::thread::spawn(move || {
+            let Ok(Request::Bitrate(540_000, done)) = requests.recv() else {
+                panic!("expected automatic rate cut")
+            };
+            done.send(false).unwrap();
+            let _ = exit.recv();
+        }));
+        let mut m = Motion {
+            worker: Some(w),
+            streak: 2,
+            last: Some(now),
+            retry_after: Some(now - Duration::from_secs(2)),
+            ..Default::default()
+        };
+        let image = Arc::new(RgbImage::new(640, 480));
+        assert!(
+            m.next(
+                "",
+                &image,
+                Some(image.dimensions()),
+                Profile::default(),
+                600_000,
+                now
+            )
+            .is_none()
+        );
+        assert!(m.worker.is_none() && !m.retry_ready(now) && m.coalescing(now));
+        (m, release)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retiring_rate_cut_expires_or_yields_to_settings_still_and_repair() {
+        let t = Instant::now();
+        for case in 0..6 {
+            let (mut m, _release) = rejected_cut(t);
+            let mut p = Profile::default();
+            let mut size = (640, 480);
+            let mut now = t + RETUNE_GRACE - Duration::from_millis(1);
+            match case {
+                0 => now += Duration::from_millis(1),
+                1 => p.fps = 60,
+                2 => size = (800, 600),
+                3 => m.rest(),
+                4 => m.request_idr(),
+                _ => {}
+            }
+            let image = Arc::new(RgbImage::new(size.0, size.1));
+            let source = (case != 5).then_some(size);
+            assert!(m.next("", &image, source, p, 600_000, now).is_none());
+            assert!(m.worker.is_none() && !m.coalescing(now) && !m.retry_ready(now));
+            assert_eq!(m.refresh, case == 4);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn one_retune_deadline_covers_shutdown_and_open_then_key_or_fallback() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let image = Arc::new(RgbImage::new(640, 480));
+        for success in [false, true] {
+            let (mut m, release) = rejected_cut(t);
+            let frame = |m: &mut Motion, ms| {
+                m.next(
+                    "",
+                    &image,
+                    Some(image.dimensions()),
+                    Profile::default(),
+                    600_000,
+                    at(ms),
+                )
+            };
+            assert!(frame(&mut m, 80).is_none() && m.coalescing(at(80)));
+            release.send(()).unwrap();
+            m.upgrade.retiring.take().unwrap().1.join().unwrap();
+            assert!(m.retry_ready(at(100)));
+            let worker = simulated_worker(at(100), 540_000, true);
+            let ready = worker.ready.clone();
+            m.install(Some(worker), true);
+            assert!(m.coalescing(at(100)) && !m.coalescing(at(101)));
+            ready.store(false, Ordering::Release);
+            assert!(m.coalescing(at(449)) && !m.coalescing(at(450)));
+            if !success {
+                // A disconnected native opener must allow a JPEG this tick.
+                let w = m.worker.as_mut().unwrap();
+                w.tx = mpsc::sync_channel(1).0;
+                w.task.take().unwrap().join().unwrap();
+                assert!(frame(&mut m, 200).is_none());
+                assert!(!m.coalescing(at(200)) && m.worker.is_none());
+                continue;
+            }
+            assert!(m.defer_large(169_549, 600_000, Duration::ZERO, at(450)));
+            assert!(m.coalescing(at(1099)) && !m.coalescing(at(1100)));
+            ready.store(true, Ordering::Release);
+            assert_eq!(frame(&mut m, 470).unwrap()[8], 1);
+            assert!(m.retry_after.is_some());
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn serial_replacements_cannot_stack_slow_shutdowns() {
+        let now = Instant::now();
+        let mut state = Motion::default();
+        let mut release = Vec::new();
+        for first in [true, false] {
+            let (tx, latch) = mpsc::channel::<()>();
+            let shutdown = std::thread::spawn(move || {
+                let _ = latch.recv();
+            });
+            release.push(tx);
+            let mut worker = simulated_worker(now, 4_000_000, false);
+            let old = worker.task.replace(shutdown).unwrap();
+            state.worker = Some(worker);
+            state.discard_worker();
+            old.join().unwrap();
+            assert!(state.upgrade.draining());
+            assert_eq!(state.retry_ready(now), first);
+        }
+        drop(release);
+        state.upgrade.retiring.take().unwrap().1.join().unwrap();
+        state.recovery.retiring.take().unwrap().join().unwrap();
+        assert!(state.retry_ready(now));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn early_rejection_reports_encoding_cost_before_device_teardown() {
+        let now = Instant::now();
+        let rgb = Arc::new(RgbImage::new(640, 480));
+        let mut w = simulated_worker(now, 4_000_000, false);
+        let (tx, requests) = mpsc::sync_channel(1);
+        let (packets, rx) = mpsc::sync_channel(1);
+        let (release, exit) = mpsc::channel::<()>();
+        w.tx = tx;
+        w.rx = rx;
+        w.task.take().unwrap().join().unwrap();
+        let cost = Duration::from_millis(4);
+        let task = std::thread::spawn(move || {
+            assert!(matches!(requests.recv(), Ok(Request::Frame(_, _, false))));
+            packets.send(Err(cost)).unwrap();
+            let _ = exit.recv();
+        });
+        let deadline = Duration::from_secs(2);
+        assert_eq!(w.frame(&rgb, rgb.dimensions(), false, deadline), Err(cost));
+        assert!(!task.is_finished());
+        release.send(()).unwrap();
+        task.join().unwrap();
+        assert_eq!(
+            w.frame(&rgb, rgb.dimensions(), false, deadline),
+            Err(Duration::ZERO)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn size_change_waits_for_an_abandoned_device_open() {
+        let now = Instant::now();
+        let rgb = Arc::new(RgbImage::new(800, 600));
+        let mut w = simulated_worker(now, 4_000_000, false);
+        let (release, wait) = mpsc::channel::<()>();
+        let opener = std::thread::spawn(move || {
+            let _ = wait.recv();
+        });
+        w.ready.store(false, Ordering::Release);
+        let old = w.task.replace(opener).unwrap();
+        let mut m = Motion {
+            worker: Some(w),
+            retry_after: Some(now),
+            last: Some(now),
+            streak: 2,
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            assert!(
+                m.next(
+                    "",
+                    &rgb,
+                    Some(rgb.dimensions()),
+                    Profile::default(),
+                    4_000_000,
+                    now
+                )
+                .is_none()
+            );
+            assert!(m.worker.is_none());
+            assert!(!m.retry_ready(now));
+        }
+        release.send(()).unwrap();
+        m.recovery.retiring.take().unwrap().join().unwrap();
+        old.join().unwrap();
+        assert!(m.retry_ready(now));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_two_established_slow_streams_earn_one_extra_restart() {
+        let now = Instant::now();
+        let slow = Some(Duration::from_millis(100));
+        let fail = |m: &mut Motion, at, predictions, elapsed| {
+            let mut worker = simulated_worker(at, 4_000_000, false);
+            worker.predictions = predictions;
+            m.worker = Some(worker);
+            m.failed(at, elapsed);
+            // Dropping the request sender lets an idle worker exit.
+            m.recovery.retiring.take().unwrap().join().unwrap();
+        };
+        for (count, elapsed, allowed) in [
+            (30, slow, true),
+            (29, slow, false),
+            (30, Some(Duration::from_millis(99)), false),
+            (30, None, false), // cold start or a requested key
+        ] {
+            for first in [true, false] {
+                let mut m = Motion::default();
+                let second = now + Duration::from_secs(3);
+                let (a, b) = ((count, elapsed), (30, slow));
+                let (a, b) = if first { (a, b) } else { (b, a) };
+                fail(&mut m, now, a.0, a.1);
+                assert_eq!(m.retry_after, Some(now + Duration::from_secs(2)));
+                fail(&mut m, second, b.0, b.1);
+                assert_eq!(m.unavailable, !allowed);
+                if allowed {
+                    assert!(!m.retry_ready(second + Duration::from_millis(4999)));
+                    let third = second + Duration::from_secs(5);
+                    assert!(m.retry_ready(third));
+                    assert_eq!(m.inputs((640, 480), 32_000_000, false), Inputs::Fresh);
+                    fail(&mut m, third, 40, slow);
+                    assert!(m.unavailable);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retry_never_starts_a_device_while_an_old_worker_is_exiting() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(30);
+        let image = Arc::new(RgbImage::new(640, 480));
+        let size = image.dimensions();
+        for background in [false, true] {
+            let (release, exit) = mpsc::channel();
+            let task = std::thread::spawn(move || {
+                let _ = exit.recv();
+            });
+            let mut m = Motion::default();
+            m.failed(now, None);
+            if background {
+                m.upgrade.retiring = Some((now, task));
+            } else {
+                m.recovery.retiring = Some(task);
+            }
+            m.observe(b"LPS1", later);
+            m.observe(b"LPS1", later);
+            m.prepare("", size, Profile::default(), 4_000_000, later);
+            assert!(m.worker.is_none());
+            assert!(
+                m.next(
+                    "",
+                    &image,
+                    Some(size),
+                    Profile::default(),
+                    32_000_000,
+                    later
+                )
+                .is_none()
+            );
+            assert!(m.worker.is_none());
+            release.send(()).unwrap();
+            let task = if background {
+                m.upgrade.retiring.take().unwrap().1
+            } else {
+                m.recovery.retiring.take().unwrap()
+            };
+            task.join().unwrap();
+            assert!(m.retry_ready(later));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn only_ordinary_async_starts_can_try_input_reuse() {
         let mut m = Motion::default();
         let hd = (1920, 1080);
@@ -864,7 +1392,7 @@ mod tests {
         m.request_idr();
         assert_eq!(m.inputs(hd, lan, false), Inputs::Fresh);
         m.refresh = false;
-        m.failed(Instant::now());
+        m.failed(Instant::now(), None);
         assert_eq!(m.inputs(hd, lan, false), Inputs::Fresh);
         m.retry_after = None;
         assert_eq!(m.inputs(hd, lan, false), Inputs::Fresh);
@@ -877,10 +1405,10 @@ mod tests {
         let now = Instant::now();
         assert!(state.may_start((1920, 1080)));
         assert!(!state.may_start((1919, 1080)));
-        state.failed(now);
+        state.failed(now, None);
         assert!(state.may_start((1920, 1080)));
         assert!(!state.unavailable && state.retry_after == Some(now + Duration::from_secs(2)));
-        state.failed(now + Duration::from_secs(3));
+        state.failed(now + Duration::from_secs(3), None);
         assert!(state.unavailable);
         assert!(!state.may_start((1920, 1080)));
     }

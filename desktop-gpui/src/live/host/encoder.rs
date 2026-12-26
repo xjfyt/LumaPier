@@ -201,7 +201,15 @@ pub(super) fn run(
                         && video.start_large(sid, size, profile, budget, jpeg.len(), now))
                         || video.observe(&jpeg[sid.len()..], now));
                 let first_video = if prefer_video && !recover && flow.avc.load(Ordering::Acquire) {
-                    video.next(sid, &rgb, source, profile, budget, Instant::now())
+                    // The second large edit can itself start a rate change.
+                    // Check its own tick before preparing or sending the JPEG.
+                    let attempt = Instant::now();
+                    let packet = video.next(sid, &rgb, source, profile, budget, attempt);
+                    if packet.is_none() && video.coalescing(attempt) {
+                        retry.store(true, Ordering::Release);
+                        continue;
+                    }
+                    packet
                 } else {
                     None
                 };

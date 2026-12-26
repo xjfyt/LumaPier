@@ -533,6 +533,51 @@ mod tests {
     }
 
     #[test]
+    fn withheld_fallback_cannot_confirm_a_reference_or_delay_idle_repair() {
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let start = Instant::now();
+        let size = (640, 480);
+        let mut tx = Sender::default();
+        let flow = Flow {
+            regions: true,
+            ..Default::default()
+        };
+        let mut send = |page: &Arc<RgbImage>, ms| {
+            tx.next(
+                sid,
+                page.clone(),
+                72,
+                Some(size),
+                &flow,
+                start + Duration::from_millis(ms),
+            )
+            .unwrap()
+        };
+        let first = Arc::new(RgbImage::new(size.0, size.1));
+        let id = |bytes: &[u8]| crate::live::dimensions::base(&bytes[sid.len()..]);
+        flow.ack
+            .store(id(&send(&first, 0)).unwrap(), Ordering::Release);
+        assert!(!flow.repair_due(Duration::from_secs(4), Some(&first)));
+
+        // Prepared by updates.next, then withheld by the video worker.
+        let second = Arc::new(RgbImage::from_pixel(size.0, size.1, image::Rgb([210; 3])));
+        let withheld = id(&send(&second, 500)).unwrap();
+        assert!(flow.repair_due(Duration::from_secs(4), Some(&second)));
+        let mut last = second.clone();
+        Arc::make_mut(&mut last).put_pixel(5, 5, image::Rgb([1, 2, 3]));
+        let plain = send(&last, 899);
+        assert!(plain[sid.len()..].starts_with(&[0xff, 0xd8]));
+        assert_eq!(id(&plain), None);
+        assert!(flow.repair_due(Duration::from_secs(4), Some(&last)));
+        let sent = id(&send(&last, 900)).unwrap();
+        assert_ne!(sent, withheld);
+        assert!(flow.repair_due(Duration::from_secs(4), Some(&last)));
+        flow.ack.store(sent, Ordering::Release);
+        assert!(!flow.repair_due(Duration::from_secs(4), Some(&last)));
+        assert!(send(&last, 950)[sid.len()..].starts_with(b"LPR1"));
+    }
+
+    #[test]
     fn only_the_acknowledged_unchanged_snapshot_defers_periodic_repair() {
         let mut tx = Sender::default();
         let mut rx = crate::live::transport::regions::Decoder::default();

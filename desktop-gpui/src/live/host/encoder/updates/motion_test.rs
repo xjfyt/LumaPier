@@ -212,7 +212,7 @@ fn rolling_desktop_hybrid_roundtrip() {
 
 // Time the real encode -> decode pipeline at a clocked source rate. A
 // single-slot raw queue drops obsolete work before prediction, just like
-// capture. The transport itself is in memory, with no injected latency.
+// capture. Use in-memory transport or opt in to actual QUIC loopback.
 #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
 #[test]
 #[ignore = "requires a low-latency hardware encoder"]
@@ -289,10 +289,10 @@ fn rolling_desktop_paced() {
                         decode_flow.ack.store(base, Ordering::Release);
                     }
                     assert_eq!(image.as_bytes(0).unwrap().len(), 1920 * 1080 * 4);
-                    let at = begin.elapsed().as_secs();
+                    let at = begin.elapsed();
                     records.push((
                         input_at,
-                        begin.elapsed().as_micros(),
+                        at.as_micros(),
                         data.len(),
                         if predictive {
                             if data[8] == 1 { "I" } else { "P" }
@@ -302,8 +302,8 @@ fn rolling_desktop_paced() {
                             "D"
                         },
                     ));
-                    if at < duration.as_secs() {
-                        let (count, bytes, video) = &mut totals[usize::from(at >= 4)];
+                    if at < duration {
+                        let (count, bytes, video) = &mut totals[usize::from(at.as_secs() >= 4)];
                         *count += 1;
                         *bytes += data.len();
                         *video += usize::from(predictive);
@@ -357,6 +357,38 @@ fn rolling_desktop_paced() {
                 "paced target={mbps} case={name} window={seconds}s: decoded={count}, H264={n}, {:.2} fps, {:.3} Mbps",
                 count as f64 / seconds,
                 bytes as f64 * 8. / 1e6 / seconds
+            );
+        }
+        // A few P pictures at the beginning can mask a permanent JPEG
+        // fallback for the rest of a minute. This fixture never stops
+        // scrolling. Exclude frames drained after the sender stopped.
+        if soak {
+            let end = duration.as_micros();
+            let tail = end - 10_000_000..end;
+            let mut decoded = 0;
+            let mut video = 0;
+            let mut predicted = 0;
+            let mut last = tail.start;
+            let mut longest = 0;
+            let mut bytes = 0;
+            for &(_, at, size, kind) in &records {
+                if tail.contains(&at) {
+                    decoded += 1;
+                    bytes += size;
+                    video += usize::from(matches!(kind, "I" | "P"));
+                    predicted += usize::from(kind == "P");
+                    longest = longest.max(at - last);
+                    last = at;
+                }
+            }
+            let max_us = longest.max(end - last);
+            println!(
+                "case={name} last 10s: decoded={decoded}, H264={video}, P={predicted}, max_us={max_us}, {:.3} Mbps",
+                bytes as f64 * 8. / 10e6
+            );
+            assert!(
+                predicted > 0,
+                "{name}: no H.264 P picture in the final 10 seconds"
             );
         }
         assert!(totals[1].2 > 10);
