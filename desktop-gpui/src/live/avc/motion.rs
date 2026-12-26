@@ -21,6 +21,10 @@ enum Request {
 // Give a replacement encoder time to produce its first IDR. A single
 // desktop JPEG on a 1 Mbps link can otherwise block it for two seconds.
 const RETUNE_GRACE: Duration = Duration::from_millis(450);
+// A speculative rate increase continues sending on the current encoder.
+// Give the new device longer to warm without blocking a single frame.
+#[cfg(windows)]
+const BACKGROUND_GRACE: Duration = Duration::from_millis(900);
 
 fn rate_change(old: u32, new: u32, age: Duration) -> bool {
     // Cut quickly when delivery falls behind. Recover less frequently to
@@ -371,6 +375,20 @@ impl Motion {
         let Some(worker) = self.worker.as_mut() else {
             return false;
         };
+        // A serial bitrate change can miss the grace period by one capture
+        // tick. Only extend a previously deferred burst when the actual
+        // fallback JPEG alone would occupy the link for at least a second.
+        // Reuse the startup deadline, never extend it from the next tick.
+        if let Some(until) = worker.defer_until
+            && now >= until
+            && self.streak >= 2
+            && worker.settings.mbps == 0
+            && let Some(window) = startup_window(bytes, budget)
+            && now < worker.since + window
+        {
+            worker.defer_until = Some(worker.since + window);
+            return true;
+        }
         let delay = coalesce_window(bytes, budget, debt);
         if self.streak < 2
             || delay.is_zero()
@@ -451,7 +469,7 @@ impl Motion {
         if let Some(next) = &self.upgrade.pending {
             if bps < next.bps || self.refresh {
                 self.upgrade.cancel();
-            } else if now.saturating_duration_since(next.since) >= RETUNE_GRACE
+            } else if now.saturating_duration_since(next.since) >= BACKGROUND_GRACE
                 || matches!(next.rx.try_recv(), Err(mpsc::TryRecvError::Disconnected))
             {
                 self.upgrade.cancel();
@@ -512,6 +530,12 @@ impl Motion {
         // A failed or timed-out native encoder never blocks account or input
         // traffic and never resumes a prediction chain after losing a frame.
         let result = worker.frame(rgb, source, refresh, timeout);
+        // A requested IDR may rebuild a hardware encoder and take longer
+        // than the automatic motion timeout. Keep an existing burst alive
+        // from completion. An idle stream still needs two large updates.
+        if refresh && result.is_some() && p.mbps == 0 && self.streak >= 2 {
+            self.last = Some(now.max(Instant::now()));
+        }
         if result.is_none() {
             self.failed(now);
         } else if now.saturating_duration_since(worker.since) >= Duration::from_secs(10) {
@@ -566,6 +590,46 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_slow_background_upgrade_keeps_sending_until_ready_or_timed_out() {
+        let image = Arc::new(RgbImage::new(640, 480));
+        let size = image.dimensions();
+        let p = Profile::default();
+        let t = Instant::now();
+        let low = target(size, p, 400_000);
+        let high = target(size, p, 800_000);
+        for ready in [true, false] {
+            let mut m = Motion {
+                worker: Some(simulated_worker(t, low, false)),
+                streak: 2,
+                last: Some(t + Duration::from_millis(430)),
+                ..Default::default()
+            };
+            let pending = simulated_worker(t, high, true);
+            let available = pending.ready.clone();
+            available.store(false, Ordering::Release);
+            m.upgrade.pending = Some(pending);
+            let at = |ms| t + Duration::from_millis(ms);
+            let picture =
+                |m: &mut Motion, ms| m.next("", &image, Some(size), p, 800_000, at(ms)).unwrap()[8];
+            assert_eq!(picture(&mut m, 470), 0);
+            assert!(m.upgrade.pending.is_some());
+            m.worker = Some(simulated_worker(t, low, false));
+            available.store(ready, Ordering::Release);
+            assert_eq!(
+                picture(&mut m, if ready { 530 } else { 910 }),
+                u8::from(ready)
+            );
+            assert!(m.upgrade.pending.is_none());
+            assert_eq!(m.upgrade.failed_at.is_none(), ready);
+            assert_eq!(
+                m.worker.as_ref().unwrap().bps,
+                if ready { high } else { low }
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_ready_upgrade_needs_a_key_and_must_yield_to_a_lower_budget_or_repair() {
         let image = Arc::new(RgbImage::new(640, 480));
         let p = Profile::default();
@@ -602,6 +666,41 @@ mod tests {
             assert!(m.upgrade.pending.is_none());
         }
     }
+    #[cfg(windows)]
+    #[test]
+    fn a_slow_requested_key_keeps_only_an_active_motion_run_alive() {
+        let image = Arc::new(RgbImage::new(640, 480));
+        let size = image.dimensions();
+        let p = Profile::default();
+        let budget = 1_200_000;
+        let bps = target(size, p, budget);
+        // Model a 491 ms forced key without sleeping or requiring a GPU.
+        let finished = Instant::now();
+        let start = finished - Duration::from_millis(491);
+        for moving in [true, false] {
+            let mut m = Motion {
+                worker: Some(simulated_worker(start, bps, false)),
+                last: Some(start),
+                streak: 2,
+                ..Default::default()
+            };
+            if !moving {
+                m.rest();
+            }
+            m.request_idr();
+            let key = m.next("", &image, Some(size), p, budget, start).unwrap();
+            assert_eq!(key[8], 1);
+            // The simulated device accepts one frame per test worker.
+            m.worker = Some(simulated_worker(finished, bps, false));
+            let next = finished + Duration::from_millis(100);
+            let packet = m.next("", &image, Some(size), p, budget, next);
+            assert_eq!(packet.map(|b| b[8]), moving.then_some(0));
+            m.rest();
+            assert_eq!(m.streak, 0);
+            assert!(m.last.is_none());
+        }
+    }
+
     #[test]
     fn startup_wait_scales_only_for_large_first_pictures() {
         assert_eq!(startup_window(623_214, 0), None);
@@ -634,6 +733,37 @@ mod tests {
             coalesce_window(900_000, 2_000_000, Duration::from_secs(4)),
             Duration::from_secs(1)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retune_uses_the_actual_slow_jpeg_cost_and_never_extends_past_startup() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut worker = simulated_worker(start, 781_650, true);
+        worker.defer_until = Some(start + RETUNE_GRACE);
+        let ready = worker.ready.clone();
+        ready.store(false, Ordering::Release);
+        let mut state = Motion {
+            worker: Some(worker),
+            streak: 2,
+            last: Some(at(430)),
+            ..Default::default()
+        };
+        // Observed fallback after 463 ms on a relay estimated at 868.5 kbps.
+        let retry =
+            |m: &mut Motion, bytes, ms| m.defer_large(bytes, 868_500, Duration::ZERO, at(ms));
+        assert!(!retry(&mut state, 12_000, 463));
+        state.worker.as_mut().unwrap().settings.mbps = 1;
+        assert!(!retry(&mut state, 208_454, 463));
+        state.worker.as_mut().unwrap().settings.mbps = 0;
+        assert!(retry(&mut state, 208_454, 463));
+        assert!(state.coalescing(at(510)));
+        ready.store(true, Ordering::Release);
+        assert!(!state.coalescing(at(510)));
+        ready.store(false, Ordering::Release);
+        assert!(!state.coalescing(at(1100)));
+        assert!(!retry(&mut state, 400_000, 1100));
     }
     #[test]
     fn deferred_captures_keep_motion_active_and_stop_waiting_when_ready() {
