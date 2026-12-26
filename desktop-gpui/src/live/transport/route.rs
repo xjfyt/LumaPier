@@ -723,17 +723,29 @@ impl<'a> Route<'a> {
     // A gap may be detected only after the last packet has left the socket.
     // Wake the pump even on an otherwise idle connection.
     pub(super) async fn next_media(&mut self) -> Reply {
-        let Some(wake) = self
-            .active
-            .as_ref()
-            .and_then(|a| a.decoder.as_ref())
-            .map(|d| d.wake.clone())
-        else {
+        let Some((wake, retry)) = self.active.as_ref().and_then(|a| {
+            let d = a.decoder.as_ref()?;
+            let retry = if a.avc && !d.frames.is_full() {
+                a.recovery.as_ref().and_then(Recovery::retry_at)
+            } else {
+                None
+            };
+            Some((d.wake.clone(), retry))
+        }) else {
             let event = self.next_lan().await;
             return self.on_lan(event);
         };
+        // The screen can stop changing while a second refresh is cooling
+        // down. An absolute deadline survives unrelated socket activity.
+        let decoder_event = async {
+            if let Some(deadline) = retry {
+                let _ = tokio::time::timeout_at(deadline, wake.notified()).await;
+            } else {
+                wake.notified().await;
+            }
+        };
         tokio::select! {
-            _ = wake.notified() => Ok(self.active.as_mut().and_then(Active::decoder_reply)),
+            _ = decoder_event => Ok(self.active.as_mut().and_then(Active::decoder_reply)),
             event = self.next_lan() => self.on_lan(event),
         }
     }
@@ -1491,6 +1503,50 @@ mod tests {
         }
         drop(rx);
         assert_eq!(send(true), Err(LOST));
+    }
+
+    #[tokio::test]
+    async fn a_deferred_refresh_wakes_without_a_following_frame_or_clock_tick() {
+        let (events, _updates) = event_channels(8);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let mut active = Active::new(
+            &sid,
+            true,
+            true,
+            false,
+            Extensions {
+                avc: true,
+                avc_recovery: true,
+                ..Default::default()
+            },
+            &events,
+        );
+        let mut key = dependent(&sid);
+        key[44] = 1;
+        let r = active.recovery.as_mut().unwrap();
+        let now = Instant::now();
+        let first = now - Duration::from_millis(950);
+        r.decoder_overflow(first, false);
+        assert!(matches!(r.poll(first), Some(Action::Request)));
+        assert_eq!(r.admit(&key), Some(true));
+        assert!(r.poll(first + Duration::from_millis(20)).is_none());
+        r.chain.repaired();
+        r.decoder_overflow(now, false);
+        assert!(r.poll(now).is_none());
+        let due = r.retry_at().unwrap();
+        route.active = Some(active);
+        let reply = timeout(Duration::from_secs(2), route.next_media())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(Instant::now() >= due);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(reply.to_text().unwrap()).unwrap(),
+            json!({"type":"avc_refresh","sid":sid})
+        );
+        assert!(route.active.as_mut().unwrap().repair().is_none());
     }
 
     #[tokio::test]

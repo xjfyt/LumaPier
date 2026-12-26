@@ -12,6 +12,8 @@ const DRAINING: u8 = 5;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_RELAY_WAIT: Duration = Duration::from_secs(8);
+const REQUEST_INTERVAL: Duration = Duration::from_secs(1);
+const DEFER_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Default)]
 pub(super) struct Chain(Arc<AtomicU8>);
@@ -44,6 +46,10 @@ pub(super) struct Recovery {
     // counts from the actual refresh request.
     stalled: Option<Instant>,
     relay_grace: Duration,
+    // Use receipt of the replacement as a conservative cooldown anchor.
+    // Keep a single delayed retry for transient local decoder pressure.
+    replacement: Option<Instant>,
+    deferred: Option<Instant>,
 }
 
 pub(super) enum Action {
@@ -54,7 +60,7 @@ pub(super) enum Action {
 impl Recovery {
     fn cooling(&self, now: Instant) -> bool {
         self.last
-            .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_secs(1))
+            .is_some_and(|last| now.saturating_duration_since(last) < REQUEST_INTERVAL)
     }
 
     // Remote viewer requests and local send queue overruns share a limit.
@@ -63,6 +69,7 @@ impl Recovery {
             return false;
         }
         self.last = Some(now);
+        self.replacement = None;
         self.chain.0.store(WAITING, Ordering::Release);
         true
     }
@@ -71,16 +78,29 @@ impl Recovery {
     // time before that decoder even consumes its first queued picture.
     pub(super) fn decoder_overflow(&mut self, now: Instant, jpeg: bool) {
         match self.chain.0.load(Ordering::Acquire) {
-            HEALTHY | MISSING if !self.cooling(now) => {
-                self.stalled = Some(now);
-                self.relay_grace = Duration::ZERO;
-                self.chain.0.store(DRAINING, Ordering::Release);
+            HEALTHY | MISSING if !self.cooling(now) => self.replacement = None,
+            // A successfully decoded key followed by another short stall is
+            // not a codec failure. Never grant this to a lost reference,
+            // a JPEG displacement or a key which is still being decoded.
+            HEALTHY
+                if !jpeg
+                    && self.replacement.is_some()
+                    && self
+                        .deferred
+                        .is_none_or(|at| now.saturating_duration_since(at) >= DEFER_INTERVAL) =>
+            {
+                self.deferred = Some(now);
             }
-            // JPEGs can still displace the already obsolete prefix. Once
-            // the replacement enters the queue, any further loss is fatal.
-            DRAINING | WAITING if jpeg => {}
-            _ => self.chain.0.store(DISABLED, Ordering::Release),
+            // JPEGs can still displace the already obsolete prefix.
+            DRAINING | WAITING if jpeg => return,
+            _ => {
+                self.chain.0.store(DISABLED, Ordering::Release);
+                return;
+            }
         }
+        self.stalled = Some(now);
+        self.relay_grace = Duration::ZERO;
+        self.chain.0.store(DRAINING, Ordering::Release);
     }
 
     pub(super) fn overflow(&self) {
@@ -135,8 +155,18 @@ impl Recovery {
         self.poll_decoder(now, false)
     }
 
+    pub(super) fn retry_at(&self) -> Option<Instant> {
+        let received = self.replacement?;
+        self.chain.draining().then_some(received + REQUEST_INTERVAL)
+    }
+
     pub(super) fn poll_decoder(&mut self, now: Instant, full: bool) -> Option<Action> {
         let state = self.chain.0.load(Ordering::Acquire);
+        // Called after every admission. A fast decoder can finish the key
+        // before this poll. Either state means that it has arrived.
+        if self.last.is_some() && matches!(state, DECODING | HEALTHY) {
+            self.replacement.get_or_insert(now);
+        }
         match state {
             DRAINING | WAITING | DECODING
                 if self.stalled.or(self.last).is_some_and(|at| {
@@ -145,12 +175,16 @@ impl Recovery {
             {
                 Some(Action::Stop)
             }
-            DRAINING if full => None,
+            // The server and host each coalesce refreshes at receipt time.
+            // Count a delayed retry from the key, not from our previous
+            // send. Both waiting for space and this delay consume TIMEOUT.
+            DRAINING if full || self.retry_at().is_some_and(|at| now < at) => None,
             MISSING | DRAINING if !self.cooling(now) => {
                 if state == MISSING {
                     self.stalled = None;
                 }
                 self.relay_grace = Duration::ZERO;
+                self.replacement = None;
                 self.last = Some(now);
                 self.chain.0.store(WAITING, Ordering::Release);
                 Some(Action::Request)
@@ -216,6 +250,81 @@ mod tests {
         r.chain.repaired();
         r.decoder_overflow(at(1100), false); // 700 ms since actual request
         assert!(matches!(r.poll_decoder(at(1100), true), Some(Action::Stop)));
+    }
+
+    #[test]
+    fn a_repaired_decoder_defers_one_more_overflow_until_both_peers_can_refresh() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut key = [0u8; 55];
+        key[36..40].copy_from_slice(b"LPH1");
+        key[44] = 1;
+        for instant in [false, true] {
+            let mut r = Recovery::default();
+            r.decoder_overflow(start, false);
+            assert!(matches!(
+                r.poll_decoder(at(50), false),
+                Some(Action::Request)
+            ));
+            assert_eq!(r.admit(&key), Some(true));
+            if instant {
+                r.chain.repaired();
+            }
+            assert!(r.poll_decoder(at(150), false).is_none());
+            r.chain.repaired();
+            r.decoder_overflow(at(865), false);
+            assert!(r.chain.draining());
+            assert_eq!(r.admit(&key), None);
+            // Even an empty queue cannot ask before both peers' limits.
+            assert!(r.poll_decoder(at(1049), false).is_none());
+            assert!(r.poll_decoder(at(1149), false).is_none());
+            assert!(r.poll_decoder(at(1150), true).is_none());
+            assert!(matches!(
+                r.poll_decoder(at(1151), false),
+                Some(Action::Request)
+            ));
+            assert_eq!(r.admit(&key), Some(true));
+            assert!(r.poll_decoder(at(1250), false).is_none());
+            r.chain.repaired();
+            // Repeated overload still switches to the independent codec.
+            r.decoder_overflow(at(1660), false);
+            assert!(matches!(r.poll_decoder(at(1660), true), Some(Action::Stop)));
+        }
+    }
+
+    #[test]
+    fn local_retry_never_revives_a_lost_key_or_extends_the_two_second_deadline() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut key = [0u8; 55];
+        key[36..40].copy_from_slice(b"LPH1");
+        key[44] = 1;
+        for (repaired, jpeg) in [(false, false), (true, true), (true, false)] {
+            let mut r = Recovery::default();
+            r.chain.gap();
+            assert!(matches!(r.poll(start), Some(Action::Request)));
+            assert_eq!(r.admit(&key), Some(true));
+            assert!(r.poll_decoder(at(100), false).is_none());
+            if repaired {
+                r.chain.repaired();
+            }
+            r.decoder_overflow(at(500), jpeg);
+            if !repaired || jpeg {
+                assert!(matches!(r.poll_decoder(at(500), true), Some(Action::Stop)));
+                continue;
+            }
+            assert!(r.poll_decoder(at(1099), false).is_none());
+            assert!(matches!(
+                r.poll_decoder(at(1100), false),
+                Some(Action::Request)
+            ));
+            r.relay_progress(at(2300), Duration::from_secs(5));
+            assert!(r.poll_decoder(at(2499), false).is_none());
+            assert!(matches!(
+                r.poll_decoder(at(2500), false),
+                Some(Action::Stop)
+            ));
+        }
     }
 
     #[test]
