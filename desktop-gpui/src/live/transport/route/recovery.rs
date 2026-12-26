@@ -9,11 +9,15 @@ const WAITING: u8 = 2;
 const DECODING: u8 = 3;
 const DISABLED: u8 = 4;
 const DRAINING: u8 = 5;
+// Only the viewing decoder can attest to a valid P since its last key.
+// Sender queue loss and a key immediately followed by a gap use MISSING.
+const MISSING_AFTER_P: u8 = 6;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_RELAY_WAIT: Duration = Duration::from_secs(8);
 const REQUEST_INTERVAL: Duration = Duration::from_secs(1);
 const DEFER_INTERVAL: Duration = Duration::from_secs(5);
+const MIN_RECOVERED: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Default)]
 pub(super) struct Chain(Arc<AtomicU8>);
@@ -29,11 +33,12 @@ impl Chain {
     }
 
     #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc"), test))]
-    pub(super) fn gap(&self) {
+    pub(super) fn gap(&self, decoded_p: bool) {
         // Ignore another dependent picture from the same broken prefix.
+        let missing = if decoded_p { MISSING_AFTER_P } else { MISSING };
         let _ = self
             .0
-            .compare_exchange(HEALTHY, MISSING, Ordering::AcqRel, Ordering::Acquire);
+            .compare_exchange(HEALTHY, missing, Ordering::AcqRel, Ordering::Acquire);
     }
 
     pub(super) fn repaired(&self) {
@@ -52,7 +57,7 @@ pub(super) struct Recovery {
     stalled: Option<Instant>,
     relay_grace: Duration,
     // Use receipt of the replacement as a conservative cooldown anchor.
-    // Keep a single delayed retry for transient local decoder pressure.
+    // Local pressure and a subsequent reference gap share one retry.
     replacement: Option<Instant>,
     deferred: Option<Instant>,
 }
@@ -79,33 +84,38 @@ impl Recovery {
         true
     }
 
-    // An IDR sent while the decoder is stuck can fill the queue a second
-    // time before that decoder even consumes its first queued picture.
-    pub(super) fn decoder_overflow(&mut self, now: Instant, jpeg: bool) {
-        match self.chain.0.load(Ordering::Acquire) {
-            HEALTHY | MISSING if !self.cooling(now) => self.replacement = None,
-            // A successfully decoded key followed by another short stall is
-            // not a codec failure. Never grant this to a lost reference,
-            // a JPEG displacement or a key which is still being decoded.
-            HEALTHY
-                if !jpeg
-                    && self.replacement.is_some()
-                    && self
-                        .deferred
-                        .is_none_or(|at| now.saturating_duration_since(at) >= DEFER_INTERVAL) =>
-            {
-                self.deferred = Some(now);
-            }
-            // JPEGs can still displace the already obsolete prefix.
-            DRAINING | WAITING if jpeg => return,
-            _ => {
-                self.chain.0.store(DISABLED, Ordering::Release);
-                return;
-            }
+    fn may_defer(&self, now: Instant, state: u8) -> bool {
+        self.replacement.is_some_and(|at| {
+            state == HEALTHY
+                || (state == MISSING_AFTER_P && now.saturating_duration_since(at) >= MIN_RECOVERED)
+        }) && self
+            .deferred
+            .is_none_or(|at| now.saturating_duration_since(at) >= DEFER_INTERVAL)
+    }
+
+    fn drain(&mut self, now: Instant, defer: bool) {
+        if defer {
+            self.deferred = Some(now);
+        } else {
+            self.replacement = None;
         }
         self.stalled = Some(now);
         self.relay_grace = Duration::ZERO;
         self.chain.0.store(DRAINING, Ordering::Release);
+    }
+
+    // An IDR sent while the decoder is stuck can fill the queue a second
+    // time before that decoder even consumes its first queued picture.
+    pub(super) fn decoder_overflow(&mut self, now: Instant, jpeg: bool) {
+        let state = self.chain.0.load(Ordering::Acquire);
+        match state {
+            HEALTHY | MISSING | MISSING_AFTER_P if !self.cooling(now) => self.drain(now, false),
+            // A worker can signal the gap just before this overflow.
+            _ if !jpeg && self.may_defer(now, state) => self.drain(now, true),
+            // JPEGs can still displace the already obsolete prefix.
+            DRAINING | WAITING if jpeg => {}
+            _ => self.chain.0.store(DISABLED, Ordering::Release),
+        }
     }
 
     pub(super) fn overflow(&self) {
@@ -184,8 +194,8 @@ impl Recovery {
             // Count a delayed retry from the key, not from our previous
             // send. Both waiting for space and this delay consume TIMEOUT.
             DRAINING if full || self.retry_at().is_some_and(|at| now < at) => None,
-            MISSING | DRAINING if !self.cooling(now) => {
-                if state == MISSING {
+            MISSING | MISSING_AFTER_P | DRAINING if !self.cooling(now) => {
+                if state != DRAINING {
                     self.stalled = None;
                 }
                 self.relay_grace = Duration::ZERO;
@@ -194,7 +204,11 @@ impl Recovery {
                 self.chain.0.store(WAITING, Ordering::Release);
                 Some(Action::Request)
             }
-            MISSING | DISABLED => Some(Action::Stop),
+            MISSING_AFTER_P if self.may_defer(now, state) => {
+                self.drain(now, true);
+                None
+            }
+            MISSING | MISSING_AFTER_P | DISABLED => Some(Action::Stop),
             _ => None,
         }
     }
@@ -208,9 +222,9 @@ mod tests {
     fn waits_for_the_requested_idr_and_disables_repeated_failure() {
         let mut r = Recovery::default();
         let start = Instant::now();
-        r.chain.gap();
+        r.chain.gap(false);
         assert!(matches!(r.poll(start), Some(Action::Request)));
-        r.chain.gap(); // Already queued frames from the damaged prefix.
+        r.chain.gap(false); // Already queued frames from the damaged prefix.
         r.chain.repaired(); // An older IDR still in the queue.
         let mut packet = [0u8; 55];
         packet[36..40].copy_from_slice(b"LPH1");
@@ -222,11 +236,115 @@ mod tests {
         r.chain.repaired();
         packet[44] = 0;
         assert_eq!(r.admit(&packet), Some(false));
-        r.chain.gap();
+        r.chain.gap(false);
         assert!(matches!(
             r.poll(start + Duration::from_millis(500)),
             Some(Action::Stop)
         ));
+    }
+
+    #[test]
+    fn a_late_viewer_gap_shares_the_queue_retry_and_rejects_the_old_prefix() {
+        let start = Instant::now();
+        let at = |us| start + Duration::from_micros(us);
+        let mut r = Recovery::default();
+        let mut key = [0u8; 55];
+        key[36..40].copy_from_slice(b"LPH1");
+        key[44] = 1;
+        let mut p = key;
+        p[44] = 0;
+        r.chain.gap(false);
+        assert!(matches!(
+            r.poll_decoder(start, false),
+            Some(Action::Request)
+        ));
+        assert_eq!(r.admit(&key), Some(true));
+        assert!(r.poll_decoder(at(54_478), false).is_none());
+        r.chain.repaired();
+        assert_eq!(r.admit(&p), Some(false));
+        // After 15 decoded P pictures a second ordering gap occurred
+        // 912 ms after the first request. No local enqueue had failed.
+        r.chain.gap(true);
+        assert!(r.poll_decoder(at(912_496), false).is_none());
+        let due = at(1_054_478);
+        for t in [920_000, 980_000, 1_000_000, 1_054_477] {
+            r.chain.gap(true);
+            assert_eq!(r.admit(&p), None);
+            assert_eq!(r.admit(&key), None);
+            assert_eq!(r.admit(b"jpeg"), Some(false));
+            assert!(r.poll_decoder(at(t), false).is_none());
+            assert_eq!(r.retry_at(), Some(due));
+        }
+        assert!(matches!(r.poll_decoder(due, false), Some(Action::Request)));
+        assert!(r.retry_at().is_none());
+        assert!(r.poll_decoder(due, false).is_none());
+        assert_eq!(r.admit(&p), None);
+        assert_eq!(r.admit(&key), Some(true));
+        assert!(r.poll_decoder(at(1_120_000), false).is_none());
+        r.chain.repaired();
+        r.decoder_overflow(at(1_780_000), false);
+        assert!(matches!(
+            r.poll_decoder(at(1_780_000), true),
+            Some(Action::Stop)
+        ));
+        assert!(r.retry_at().is_none());
+    }
+
+    #[test]
+    fn only_proven_viewer_progress_can_defer_a_gap_for_the_remaining_budget() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (viewer, progressed, elapsed, eligible) in [
+            (false, true, 800, false),
+            (true, false, 500, false),
+            (true, true, 499, false),
+            (true, true, 500, true),
+        ] {
+            let mut key = [0u8; 55];
+            key[36..40].copy_from_slice(b"LPH1");
+            key[44] = 1;
+            let mut r = Recovery::default();
+            if viewer {
+                r.chain.gap(false);
+                assert!(matches!(
+                    r.poll_decoder(start, false),
+                    Some(Action::Request)
+                ));
+            } else {
+                assert!(r.request_from_viewer(start));
+            }
+            assert_eq!(r.admit(&key), Some(true));
+            assert!(r.poll_decoder(at(100), false).is_none());
+            r.chain.repaired();
+            if viewer {
+                r.chain.gap(progressed);
+            } else {
+                r.overflow();
+            }
+            let gap = at(100 + elapsed);
+            let action = if viewer {
+                r.poll_decoder(gap, false)
+            } else {
+                r.poll(gap)
+            };
+            if !eligible {
+                assert!(matches!(action, Some(Action::Stop)));
+                assert!(r.retry_at().is_none());
+                continue;
+            }
+            assert!(action.is_none());
+            assert!(r.poll_decoder(at(1100), true).is_none());
+            assert!(matches!(
+                r.poll_decoder(at(1101), false),
+                Some(Action::Request)
+            ));
+            r.relay_progress(at(2400), Duration::from_secs(6));
+            assert!(r.poll_decoder(at(2599), false).is_none());
+            assert!(matches!(
+                r.poll_decoder(at(2600), false),
+                Some(Action::Stop)
+            ));
+        }
     }
 
     #[test]
@@ -306,7 +424,7 @@ mod tests {
         key[44] = 1;
         for (repaired, jpeg) in [(false, false), (true, true), (true, false)] {
             let mut r = Recovery::default();
-            r.chain.gap();
+            r.chain.gap(false);
             assert!(matches!(r.poll(start), Some(Action::Request)));
             assert_eq!(r.admit(&key), Some(true));
             assert!(r.poll_decoder(at(100), false).is_none());
@@ -363,7 +481,7 @@ mod tests {
         let mut r = Recovery::default();
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
-        r.chain.gap();
+        r.chain.gap(false);
         assert!(matches!(r.poll(start), Some(Action::Request)));
         for step in 1..=47 {
             let now = at(step * 100);
@@ -376,7 +494,7 @@ mod tests {
         assert_eq!(r.admit(&key), Some(true));
         assert!(r.poll(at(4800)).is_none());
         r.chain.repaired();
-        r.chain.gap();
+        r.chain.gap(false);
         assert!(matches!(r.poll(at(5000)), Some(Action::Request)));
         r.relay_progress(at(6500), Duration::from_millis(25));
         assert!(matches!(r.poll(at(7000)), Some(Action::Stop)));
@@ -389,7 +507,7 @@ mod tests {
         let delay = Duration::from_secs(10);
         for (progress, stop) in [(0, 2000), (1, 3000), (7, 8000)] {
             let mut r = Recovery::default();
-            r.chain.gap();
+            r.chain.gap(false);
             assert!(matches!(r.poll(start), Some(Action::Request)));
             for i in 1..=progress {
                 r.relay_progress(at(i * 1000), delay);

@@ -8,7 +8,7 @@ use crate::live::avc::{Decoded, Decoder, Standby};
 // against the GPU. Keep this history local to one viewer and one grant.
 #[derive(Default)]
 pub(super) struct Pressure {
-    slow: [Option<Instant>; 2],
+    slow: [Option<(Instant, bool)>; 3],
     tried: bool,
     standby: Option<Standby>,
     retired: Option<Standby>,
@@ -24,17 +24,24 @@ impl Pressure {
     ) {
         if !self.tried
             && queued >= 2
-            && elapsed >= Duration::from_millis(100)
-            && readback_us().is_some_and(|us| us >= 80_000)
+            && elapsed >= Duration::from_millis(65)
+            && let Some(us) = readback_us()
+            && us >= 60_000
         {
-            self.slow = [self.slow[1], Some(now)];
+            let severe = us >= 80_000 && elapsed >= Duration::from_millis(100);
+            self.slow = [self.slow[1], self.slow[2], Some((now, severe))];
         }
     }
 
     fn reserve(&mut self, now: Instant, claim: impl FnOnce() -> bool) -> bool {
+        // Two severe waits or three moderate ones. A moderate wait between
+        // two severe ones already satisfies the three-sample rule.
+        let since = match self.slow {
+            [_, Some((at, true)), Some((_, true))] => Some(at),
+            [oldest, ..] => oldest.map(|(at, _)| at),
+        };
         if self.tried
-            || self.slow[0]
-                .is_none_or(|at| now.saturating_duration_since(at) > Duration::from_secs(2))
+            || since.is_none_or(|at| now.saturating_duration_since(at) > Duration::from_secs(2))
             || !claim()
         {
             return false;
@@ -196,13 +203,31 @@ mod tests {
     }
 
     #[test]
+    fn three_moderate_waits_must_still_be_recent_at_repair() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut p = Pressure::default();
+        for ms in [0, 268] {
+            p.observe(at(ms), 2, Duration::from_millis(99), || Some(80_000));
+        }
+        assert!(!p.reserve(at(300), || true));
+        p.observe(at(400), 2, Duration::from_millis(65), || Some(59_999));
+        assert!(!p.reserve(at(401), || true));
+        p.observe(at(509), 2, Duration::from_millis(65), || Some(60_000));
+        assert!(!p.reserve(at(1762), || false));
+        assert!(!p.reserve(at(2001), || true));
+        p.observe(at(2100), 2, Duration::from_millis(74), || Some(65_000));
+        assert!(p.reserve(at(2268), || true));
+    }
+
+    #[test]
     fn only_repeated_recent_gpu_waits_with_backlog_allow_one_repair_attempt() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let slow = Duration::from_millis(100);
         let mut p = Pressure::default();
         p.observe(at(10), 1, slow, || panic!("queue has room"));
-        p.observe(at(20), 2, Duration::from_millis(99), || {
+        p.observe(at(20), 2, Duration::from_millis(64), || {
             panic!("fast frame")
         });
         p.observe(at(30), 3, slow, || None);

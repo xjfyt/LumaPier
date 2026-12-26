@@ -214,6 +214,8 @@ impl Decoder {
             let mut filter = fit::Filter::default();
             #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
             let mut video = crate::live::avc::Decoder::default();
+            #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
+            let mut decoded_p = false;
             #[cfg(windows)]
             let mut pressure = backlog::Pressure::default();
             let mut carry = None;
@@ -271,7 +273,7 @@ impl Decoder {
                         if let Some(ref state) = chain
                             && video.missing_reference(&packet[36..])
                         {
-                            state.gap();
+                            state.gap(decoded_p);
                             notify.notify_one();
                             continue;
                         }
@@ -316,6 +318,12 @@ impl Decoder {
                         notify.notify_one();
                     } else if replacement && let Some(ref state) = chain {
                         state.repaired();
+                    }
+                    // Every successful key, including a replacement whose
+                    // sequence is not 1, resets proof of dependent progress.
+                    #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
+                    if result.is_some() {
+                        decoded_p = packet.get(44) == Some(&0);
                     }
                     result
                 } else {
@@ -1649,6 +1657,49 @@ mod tests {
             json!({"type":"avc_refresh","sid":sid})
         );
         assert!(route.active.as_mut().unwrap().repair().is_none());
+    }
+
+    #[tokio::test]
+    async fn ending_a_grant_cancels_a_deferred_viewer_gap() {
+        let (events, _updates) = event_channels(8);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        route.ready = true;
+        route.waiting = Some(sid.clone());
+        receive(
+            &mut route,
+            json!({"type":"started","sid":sid,"v":2,"avc":true,"avc_recovery":true}),
+        );
+        let active = route.active.as_mut().unwrap();
+        let frames = active.decoder.as_ref().unwrap().frames.clone();
+        let r = active.recovery.as_mut().unwrap();
+        let mut key = dependent(&sid);
+        key[44] = 1;
+        let now = Instant::now();
+        let first = now - Duration::from_millis(750);
+        r.chain.gap(false);
+        assert!(matches!(
+            r.poll_decoder(first, false),
+            Some(Action::Request)
+        ));
+        assert_eq!(r.admit(&key), Some(true));
+        assert!(
+            r.poll_decoder(first + Duration::from_millis(50), false)
+                .is_none()
+        );
+        r.chain.repaired();
+        r.chain.gap(true);
+        assert!(r.poll_decoder(now, false).is_none());
+        assert!(r.retry_at().is_some());
+        receive(
+            &mut route,
+            json!({"type":"ended","sid":sid,"reason":"closed"}),
+        );
+        assert!(frames.is_closed());
+        assert!(route.active.is_none());
+        let mut replies = Default::default();
+        assert!(route.tick(&mut replies).unwrap().is_none());
+        assert!(replies.is_empty());
     }
 
     #[tokio::test]
