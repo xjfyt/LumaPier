@@ -121,6 +121,13 @@ pub(super) enum Update {
     Path(String, MediaPath),
     InputReset(String, u64),
     Image(String, Arc<RenderImage>, Option<(u32, u32)>),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Fitted(
+        String,
+        Arc<RenderImage>,
+        Arc<RenderImage>,
+        Option<(u32, u32)>,
+    ),
     HostFailure(String, String),
     Failed(String),
 }
@@ -130,6 +137,8 @@ pub(super) enum Update {
 // while the window is busy, so a single final still survives without polling.
 #[derive(Default)]
 struct Latest {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    viewport: Arc<fit::Viewport>,
     frame: std::sync::Mutex<Option<Update>>,
     ready: tokio::sync::Notify,
 }
@@ -218,6 +227,8 @@ fn decode(jpeg: &[u8]) -> Result<Arc<RenderImage>, String> {
 }
 
 pub(super) struct Link {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) viewport: Arc<fit::Viewport>,
     pub(super) tx: async_channel::Sender<Outbound>,
     pub(super) events: async_channel::Sender<Update>,
     cancel: async_channel::Sender<()>,
@@ -262,7 +273,16 @@ impl Link {
                 }
             })
             .map_err(|_| "无法启动实时连接")?;
-        Ok((Self { tx, events, cancel }, updates))
+        Ok((
+            Self {
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                viewport: updates.latest.viewport.clone(),
+                tx,
+                events,
+                cancel,
+            },
+            updates,
+        ))
     }
 }
 
@@ -346,7 +366,16 @@ pub(super) mod tests {
         let (tx, rx) = async_channel::bounded(16);
         let (events, _) = async_channel::bounded(16);
         let (cancel, _) = async_channel::bounded(1);
-        (Link { tx, events, cancel }, rx)
+        (
+            Link {
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                viewport: Default::default(),
+                tx,
+                events,
+                cancel,
+            },
+            rx,
+        )
     }
     // Use a real pair of WebSocket codecs over memory, never a user's desktop.
     #[tokio::test]

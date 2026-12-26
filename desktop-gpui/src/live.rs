@@ -4,6 +4,8 @@
 pub(crate) mod avc;
 mod desktop_tools;
 mod dimensions;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod fit;
 mod host;
 mod lan;
 #[cfg(target_os = "macos")]
@@ -163,6 +165,8 @@ pub(super) struct Live {
     input_epoch: u64,
     controls: screen::Controls,
     image: Option<Arc<RenderImage>>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fitted: Option<Arc<RenderImage>>,
     #[cfg(feature = "office-observer")]
     office: office::Pending,
     source_size: Option<(u32, u32)>,
@@ -249,6 +253,10 @@ impl Live {
         self.preference = None;
         self.profile_notice = None;
         self.source_size = None;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(old) = self.fitted.take() {
+            cx.defer(move |cx| cx.drop_image(old, None));
+        }
         if let Some(old) = self.image.take() {
             // A click or native close temporarily checks the window out of
             // App.windows. Release its last texture once the callback returns.
@@ -576,18 +584,38 @@ impl Desktop {
             Update::Message(Signal::AppResult { sid, app, ok }) if self.live.sid == sid => {
                 self.app_result(app, ok, cx);
             }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Update::Fitted(sid, image, fitted, source)
+                if self.live.viewing() && self.live.sid == sid =>
+            {
+                self.install_frame(image, source, cx);
+                self.live.fitted = Some(fitted);
+            }
             Update::Image(sid, image, source) if self.live.viewing() && self.live.sid == sid => {
-                #[cfg(feature = "office-observer")]
-                self.live.office.update(&image, source);
-                self.live.source_size = source;
-                if let Some(app) = self.live.pending_app.take() {
-                    self.start_pending_app(app, cx);
-                }
-                if let Some(old) = self.live.image.replace(image) {
-                    cx.drop_image(old, None);
-                }
+                self.install_frame(image, source, cx);
             }
             _ => {}
+        }
+    }
+
+    fn install_frame(
+        &mut self,
+        image: Arc<RenderImage>,
+        source: Option<(u32, u32)>,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(feature = "office-observer")]
+        self.live.office.update(&image, source);
+        self.live.source_size = source;
+        if let Some(app) = self.live.pending_app.take() {
+            self.start_pending_app(app, cx);
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(old) = self.live.fitted.take() {
+            cx.drop_image(old, None);
+        }
+        if let Some(old) = self.live.image.replace(image) {
+            cx.drop_image(old, None);
         }
     }
 

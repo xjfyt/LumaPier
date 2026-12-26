@@ -800,3 +800,255 @@ fn fit_clicks_follow_the_rendered_edges_not_the_fractional_letterbox() {
         }
     }
 }
+
+// The WGPU headless atlas doesn't implement SpriteAtlas::contains.
+// Exercise disposal on GPUI's inspectable test atlas instead.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn fit_uses_only_the_current_preview_and_releases_both_textures() {
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+        Arc::new(gpui_kit_assets::Assets),
+    );
+    cx.allow_parking();
+    cx.update(gpui_kit::init);
+    cx.update(crate::ui::apply_theme);
+    let image = |w, h| {
+        Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::new(w, h),
+        )]))
+    };
+    let full = image(1920, 1080);
+    let small = image(920, 518);
+    let view = cx
+        .open_window(size(px(920.), px(680.)), |window, cx| {
+            cx.new(|cx| {
+                let mut v = Desktop::new(window, cx);
+                v.active = true;
+                v.live.phase = Phase::Viewing;
+                v.live.sid = "fit".into();
+                v
+            })
+        })
+        .unwrap();
+    view.update(&mut cx, |v, w, cx| {
+        w.set_scale_factor(1.);
+        for sid in ["stale", "fit"] {
+            v.receive_live(
+                Update::Fitted(sid.into(), full.clone(), small.clone(), None),
+                cx,
+            );
+            assert_eq!(v.live.fitted.is_some(), sid == "fit");
+        }
+        cx.notify();
+    })
+    .unwrap();
+    draw(&mut cx, view.into());
+    view.update(&mut cx, |_, w, cx| {
+        assert!(w.has_image_atlas_entry(&small) && !w.has_image_atlas_entry(&full));
+        w.set_scale_factor(1.25);
+        cx.notify();
+    })
+    .unwrap();
+    draw(&mut cx, view.into());
+    view.update(&mut cx, |v, w, cx| {
+        assert!(w.has_image_atlas_entry(&full));
+        v.live.end(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    view.update(&mut cx, |_, w, _| {
+        assert!(!w.has_image_atlas_entry(&small) && !w.has_image_atlas_entry(&full));
+    })
+    .unwrap();
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn fit_restores_a_static_image_if_hidden_during_resize() {
+    use gpui_kit::{TestAppContext, TestDispatcher, WindowVisibility};
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    let mut cx = TestAppContext::build_with_text_system(
+        TestDispatcher::new(0),
+        None,
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+    );
+    cx.dispatcher.allow_parking();
+    cx.update(gpui_kit::init);
+    cx.update(crate::ui::apply_theme);
+    let (link, _) = test_link();
+    let viewport = link.viewport.clone();
+    let full = Arc::new(RenderImage::new(vec![image::Frame::new(
+        image::RgbaImage::new(1920, 1080),
+    )]));
+    let view = cx.open_window(size(px(920.), px(680.)), |window, cx| {
+        let mut v = Desktop::new(window, cx);
+        v.active = true;
+        v.live.phase = Phase::Viewing;
+        v.live.link = Some(link);
+        v.live.image = Some(full.clone());
+        v
+    });
+    let draw = |cx: &mut TestAppContext| {
+        cx.update_window(view.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    view.update(&mut cx, |_, w, cx| {
+        w.set_scale_factor(1.);
+        cx.notify();
+    })
+    .unwrap();
+    draw(&mut cx);
+    cx.simulate_window_visibility_change(view.into(), WindowVisibility::Hidden);
+    cx.dispatcher
+        .advance_clock(std::time::Duration::from_millis(250));
+    assert!(
+        crate::live::fit::Filter::default()
+            .preview(&full, &viewport)
+            .is_none()
+    );
+    view.update(&mut cx, |v, _, _| assert!(v.live.fitted.is_none()))
+        .unwrap();
+    cx.simulate_window_visibility_change(view.into(), WindowVisibility::Visible);
+    draw(&mut cx);
+    cx.dispatcher
+        .advance_clock(std::time::Duration::from_millis(250));
+    draw(&mut cx);
+    view.update(&mut cx, |v, w, _| {
+        let fitted = v.live.fitted.as_ref().unwrap();
+        assert_eq!(fitted.size(0).width.0, 920);
+        assert!(w.has_image_atlas_entry(fitted));
+        assert!(Arc::ptr_eq(v.live.image.as_ref().unwrap(), &full));
+    })
+    .unwrap();
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+#[ignore = "使用无头 GPU 验证小窗滤波和原图切换"]
+fn fitted_preview_matches_the_uploaded_pixels_and_keeps_the_source() {
+    use crate::live::fit::Filter;
+    use gpui_kit::PlatformHeadlessRenderer;
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+        Arc::new(gpui_kit_assets::Assets),
+        || {
+            gpui_wgpu::WgpuHeadlessRenderer::new()
+                .map(|r| Some(Box::new(r) as Box<dyn PlatformHeadlessRenderer>))
+        },
+    );
+    cx.allow_parking();
+    cx.update(gpui_kit::init);
+    cx.update(crate::ui::apply_theme);
+    let mut filter = Filter::default();
+    let page = image::RgbaImage::from_fn(1920, 1080, |x, y| {
+        let v = if (x ^ y ^ (x / 7) ^ (y / 5)) & 1 == 0 {
+            22
+        } else {
+            245
+        };
+        image::Rgba([v, v, v, 255])
+    });
+    let full = Arc::new(RenderImage::new(vec![image::Frame::new(page)]));
+    for (height, dpi) in [
+        (680., 1.),
+        (681., 1.),
+        (680., 1.25),
+        (738., 1.25),
+        (681., 1.5),
+    ] {
+        let (link, _) = test_link();
+        let viewport = link.viewport.clone();
+        let handle = cx
+            .open_window(size(px(920.), px(height)), |window, cx| {
+                cx.new(|cx| {
+                    let mut v = Desktop::new(window, cx);
+                    v.active = true;
+                    v.live.phase = Phase::Viewing;
+                    v.live.sid = "fit".into();
+                    v.live.link = Some(link);
+                    v.live.image = Some(full.clone());
+                    v
+                })
+            })
+            .unwrap();
+        handle
+            .update(&mut cx, |_, w, cx| {
+                w.set_scale_factor(dpi);
+                cx.notify();
+            })
+            .unwrap();
+        draw(&mut cx, handle.into());
+        let raw = cx.capture_screenshot(handle.into()).unwrap();
+        let before = handle
+            .update(&mut cx, |v, _, _| v.live.controls.bounds.get())
+            .unwrap();
+        let small = filter.preview(&full, &viewport).unwrap();
+        handle
+            .update(&mut cx, |v, _, cx| {
+                v.receive_live(
+                    Update::Fitted(
+                        "fit".into(),
+                        full.clone(),
+                        small.clone(),
+                        Some((1920, 1080)),
+                    ),
+                    cx,
+                );
+                cx.notify();
+            })
+            .unwrap();
+        draw(&mut cx, handle.into());
+        let b = handle
+            .update(&mut cx, |v, _, _| {
+                assert!(Arc::ptr_eq(v.live.fitted.as_ref().unwrap(), &small));
+                assert_eq!(v.frame_size_label(), "1920 × 1080");
+                v.live.controls.bounds.get()
+            })
+            .unwrap();
+        let phys = |p: gpui_kit::Pixels| (f32::from(p) * dpi).round() as u32;
+        assert_eq!(before.map(phys), b.map(phys));
+        let (left, top) = (phys(b.origin.x), phys(b.origin.y));
+        let (width, height) = (phys(b.size.width), phys(b.size.height));
+        assert_eq!(width as i32, small.size(0).width.0);
+        assert_eq!(height as i32, small.size(0).height.0);
+        let rendered = cx.capture_screenshot(handle.into()).unwrap();
+        let pixels = small.as_bytes(0).unwrap();
+        let mut old_error = 0u64;
+        let mut worst = 0;
+        for y in 0..height {
+            for x in 0..width {
+                let expected = pixels[((y * width + x) * 4) as usize];
+                old_error += u64::from(raw.get_pixel(left + x, top + y)[0].abs_diff(expected));
+                worst = worst.max(rendered.get_pixel(left + x, top + y)[0].abs_diff(expected));
+            }
+        }
+        println!(
+            "fit={width}×{height} dpi={dpi} raw_mae={:.2} fitted_max={worst}",
+            old_error as f64 / f64::from(width * height)
+        );
+        assert!(worst <= 1, "second scaling or pixel offset at {dpi}x");
+        handle
+            .update(&mut cx, |v, _, cx| {
+                v.live.controls.scale = Scale::Pixels(100);
+                cx.notify();
+            })
+            .unwrap();
+        draw(&mut cx, handle.into());
+        assert!(filter.preview(&full, &viewport).is_none());
+        handle
+            .update(&mut cx, |v, _, cx| {
+                assert!(Arc::ptr_eq(v.live.image.as_ref().unwrap(), &full));
+                v.live.end(cx);
+                assert!(v.live.fitted.is_none());
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+}

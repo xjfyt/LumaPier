@@ -200,6 +200,8 @@ impl Decoder {
         let pending = ack.clone();
         tokio::task::spawn_blocking(move || {
             let mut decoder = super::regions::Decoder::default();
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let mut filter = fit::Filter::default();
             #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
             let mut video = crate::live::avc::Decoder::default();
             while let Ok(mut packet) = rx.recv_blocking() {
@@ -270,6 +272,12 @@ impl Decoder {
                 );
                 #[cfg(feature = "office-observer")]
                 crate::live::office::decoded();
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                let update = match filter.streaming(&image, &sink.latest.viewport, rx.len()) {
+                    Some(small) => Update::Fitted(sid.clone(), image, small, source),
+                    None => Update::Image(sid.clone(), image, source),
+                };
+                #[cfg(not(all(windows, target_arch = "x86_64")))]
                 let update = Update::Image(sid.clone(), image, source);
                 let old = {
                     let mut frame = sink.latest.frame.lock().unwrap_or_else(|e| e.into_inner());

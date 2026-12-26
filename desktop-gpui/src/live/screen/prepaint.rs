@@ -107,7 +107,9 @@ impl Sample {
     fn report(&mut self, now: Instant) -> (usize, String) {
         self.expire(now);
         let zoom = match self.zoom {
-            Some((x, y)) if x != y => format!("{x}%×{y}%"),
+            // Per-edge pixel snapping can put an aspect-preserving fit
+            // one tenth apart. Keep separate percentages for real stretch.
+            Some((x, y)) if (x - y).abs() > 0.15 => format!("{x}%×{y}%"),
             Some((x, _)) => format!("{x}%"),
             None => "—".to_owned(),
         };
@@ -147,5 +149,7 @@ mod tests {
         assert_eq!(sample.report(idle), (0, "100%".into()));
         sample.record(3, native, source, 1.25, idle);
         assert_eq!(sample.report(idle), (1, "100%".into()));
+        sample.record(3, size(px(920.), px(518.)), source, 1., idle);
+        assert_eq!(sample.report(idle), (1, "47.9%".into()));
     }
 }

@@ -30,6 +30,8 @@ pub(crate) struct Controls {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     device_pixel: Cell<Option<Pixels>>,
     prepaint: prepaint::Prepaint,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    refresh: super::fit::Refresh,
     menu: bool,
     section: Option<panel::Section>,
     hover: Option<(panel::Section, Task<()>)>,
@@ -359,6 +361,10 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let controls = &self.live.controls;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        controls
+            .refresh
+            .update(&self.live, w, BAR, controls.scale == Scale::Fit, cx);
         let mut stage = div()
             .relative()
             .flex_1()
@@ -378,6 +384,21 @@ impl Desktop {
             let observe = controls.prepaint.observer(w, image.id.0, dimensions);
             let scale = controls.scale;
             let mut picture = img(image.clone()).size_full();
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let fitted = if scale == Scale::Fit
+                && let Some(small) = &self.live.fitted
+                && let Some(rect) = super::fit::placement(w, BAR, dimensions, small)
+            {
+                picture = img(small.clone())
+                    .absolute()
+                    .left(rect.origin.x)
+                    .top(rect.origin.y)
+                    .w(rect.size.width)
+                    .h(rect.size.height);
+                true
+            } else {
+                false
+            };
             if let Scale::Pixels(percent) = scale {
                 let factor = f32::from(percent) / (100. * w.scale_factor());
                 let view = size(
@@ -438,6 +459,8 @@ impl Desktop {
                 }
             }
             let fit = move || match scale {
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                Scale::Fit if fitted => ObjectFit::Fill,
                 Scale::Fit => ObjectFit::Contain,
                 Scale::Stretch | Scale::Pixels(_) => ObjectFit::Fill,
             };
@@ -458,7 +481,7 @@ impl Desktop {
                         } else {
                             picture
                         });
-                        observe(picture.size, window, cx);
+                        observe(bounds.get().size, window, cx);
                         #[cfg(feature = "office-observer")]
                         if window.is_visible()
                             && picture.size.width > px(0.)
