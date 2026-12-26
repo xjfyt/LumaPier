@@ -9,7 +9,7 @@ use std::{ffi::c_void, ptr::NonNull, sync::Arc};
 
 const LIMIT: usize = 1 << 20;
 const HEADER: usize = 17;
-type Decoded = (Arc<RenderImage>, Option<(u32, u32)>, Option<u32>);
+pub(super) type Decoded = (Arc<RenderImage>, Option<(u32, u32)>, Option<u32>);
 
 #[cfg(windows)]
 pub(crate) fn available() -> bool {
@@ -39,6 +39,10 @@ unsafe extern "C" {
     fn lp_enc_free(ctx: *mut c_void);
     fn lp_dec_new(w: u32, h: u32) -> *mut c_void;
     fn lp_dec_frame(ctx: *mut c_void, data: *const u8, size: u32, out: *mut u8, cap: u32) -> i32;
+    #[cfg(windows)]
+    fn lp_dec_stage(ctx: *mut c_void, data: *const u8, size: u32) -> i32;
+    #[cfg(windows)]
+    fn lp_dec_present(ctx: *mut c_void, out: *mut u8, cap: u32) -> i32;
     fn lp_dec_free(ctx: *mut c_void);
 }
 
@@ -328,6 +332,58 @@ impl Decoder {
             return None;
         }
         reader.seq = seq;
+        self.picture((sw, sh))
+    }
+
+    // Ok(None) leaves the packet untouched for the ordinary path. A new
+    // output replaces the previous one only after native validation.
+    #[cfg(windows)]
+    pub(super) fn stage(&mut self, packet: &[u8]) -> Result<Option<(u32, u32)>, ()> {
+        let Some(reader) = &mut self.0 else {
+            return Ok(None);
+        };
+        if packet.get(8) != Some(&0) {
+            return Ok(None);
+        }
+        let Some(header) = Header::parse(packet) else {
+            return Ok(None);
+        };
+        if header.key || header.size != reader.size || reader.seq.checked_add(1) != Some(header.seq)
+        {
+            return Ok(None);
+        }
+        let unit = &packet[HEADER..];
+        // SAFETY: same synchronous reader, bounded complete AU as in read().
+        match unsafe { lp_dec_stage(reader.handle.as_ptr(), unit.as_ptr(), unit.len() as u32) } {
+            0 => Ok(None),
+            1 => {
+                reader.seq = header.seq;
+                Ok(Some(header.source))
+            }
+            _ => Err(()),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn present(&mut self, source: (u32, u32)) -> Option<Decoded> {
+        let reader = self.0.as_mut()?;
+        // SAFETY: same thread and decoder as stage(), exact destination size.
+        let n = unsafe {
+            lp_dec_present(
+                reader.handle.as_ptr(),
+                reader.pixels.as_mut_ptr(),
+                reader.pixels.len() as u32,
+            )
+        };
+        if n != reader.pixels.len() as i32 {
+            return None;
+        }
+        self.picture(source)
+    }
+
+    fn picture(&self, (sw, sh): (u32, u32)) -> Option<Decoded> {
+        let reader = self.0.as_ref()?;
+        let (w, h) = reader.size;
         let mut bgra = image::RgbaImage::new(w, h);
         color::to_bgra(&reader.pixels, w as usize, h as usize, bgra.as_mut());
         Some((
@@ -401,6 +457,47 @@ mod tests {
         decoder.decode(&first).unwrap();
         decoder.decode(&second).unwrap();
         assert_eq!(decoder.0.as_ref().unwrap().seq, 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a hardware encoder and DXVA decoder with consecutive P outputs"]
+    fn staged_pictures_preserve_the_last_pixels_and_the_next_reference() {
+        let (w, h) = (640, 480);
+        let mut encoder = Encoder::new((w, h), 30, 2_000_000).unwrap();
+        let mut raw = RgbImage::new(w, h);
+        let mut full = Decoder::default();
+        let mut queued = Decoder::default();
+        for i in 0..=4 {
+            for y in 20..40 {
+                for x in 10..25 {
+                    raw.put_pixel(i * 40 + x, y, image::Rgb([235, 85, 71]));
+                }
+            }
+            let unit = encoder.encode(&raw, (w, h), "").unwrap();
+            full.decode(&unit).unwrap();
+            if i == 0 {
+                queued.decode(&unit).unwrap();
+                assert_eq!(queued.stage(&unit), Ok(None));
+                continue;
+            }
+            assert_eq!(unit[8], 0);
+            if i < 4 {
+                let source = queued.stage(&unit).unwrap().unwrap();
+                assert_eq!(queued.stage(&unit), Ok(None));
+                if i < 3 {
+                    continue;
+                }
+                queued.present(source).unwrap();
+                assert!(queued.present(source).is_none());
+            } else {
+                queued.decode(&unit).unwrap();
+            }
+            let reference = full.0.as_ref().unwrap();
+            let result = queued.0.as_ref().unwrap();
+            assert_eq!(reference.seq, result.seq);
+            assert!(reference.pixels == result.pixels);
+        }
     }
 
     #[test]

@@ -24,12 +24,16 @@ struct Decoder {
     UINT32 stride = 0, rows = 0;
     LONGLONG timestamp = 0;
     bool com = false, mf = false;
+    bool can_stage = false;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IMFDXGIDeviceManager> manager;
     ComPtr<ID3D11Texture2D> staging;
     ComPtr<IMFTransform> mft;
     ComPtr<IMFSample> sample;
+    // Keep at most one validated output alive while checking whether a
+    // newer P picture can replace it. A failed submit must leave it intact.
+    ComPtr<IMFSample> pending;
     ComPtr<IMFMediaBuffer> pixels;
 
     Decoder(UINT32 w, UINT32 h) : width(w), height(h) {}
@@ -41,6 +45,8 @@ struct Decoder {
     }
 
     void close_transform() {
+        can_stage = false;
+        pending.Reset();
         if (mft) {
             mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             mft->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
@@ -67,6 +73,14 @@ struct Decoder {
                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
                 &device, nullptr, &context)) || FAILED(device.As(&mt))) return false;
         mt->SetMultithreadProtected(TRUE);
+        // The latest sample stays alive until its replacement is validated.
+        // Reserve two outstanding samples before negotiating media types.
+        // Keep a transform advertising a smaller limit on single-frame reads.
+        UINT32 count = 0;
+        const auto limit = attrs->GetUINT32(MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT, &count);
+        can_stage = SUCCEEDED(limit) ? count >= 2 :
+            limit == MF_E_ATTRIBUTENOTFOUND &&
+            SUCCEEDED(attrs->SetUINT32(MF_SA_MINIMUM_OUTPUT_SAMPLE_COUNT, 2));
         return SUCCEEDED(MFCreateDXGIDeviceManager(&token, &manager)) &&
             SUCCEEDED(manager->ResetDevice(device.Get(), token)) &&
             SUCCEEDED(mft->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER,
@@ -202,6 +216,10 @@ struct Decoder {
         if (d.Format != DXGI_FORMAT_NV12 || d.MipLevels != 1 || index >= d.ArraySize ||
             d.SampleDesc.Count != 1 || d.Width < width || d.Height < rows ||
             ((d.Width | d.Height) & 1) || d.Width > 4096 || d.Height > 2304) return false;
+        if (!dest) {
+            pending = output;
+            return true;
+        }
         if (staging) {
             D3D11_TEXTURE2D_DESC prior{};
             staging->GetDesc(&prior);
@@ -243,6 +261,7 @@ struct Decoder {
             if (FAILED(hr) || result.dwStatus || !result.pSample ||
                 FAILED(result.pSample->GetSampleTime(&pts)) || pts != timestamp) return false;
             if (device) return read_texture(provided.Get(), dest);
+            if (!dest) return false;
             BYTE* src = nullptr;
             DWORD size = 0;
             if (FAILED(pixels->Lock(&src, nullptr, &size))) return false;
@@ -278,6 +297,24 @@ extern "C" int32_t lp_dec_frame(void* ctx, const uint8_t* data, uint32_t size,
         if (!dec->open_transform(false) || !dec->submit(data, size) || !dec->read(out)) return 0;
     }
     return static_cast<int32_t>(n);
+}
+
+// No input is consumed on the software path (0). Only non-initial
+// GPU pictures may defer readback, never the independent retry above.
+extern "C" int32_t lp_dec_stage(void* ctx, const uint8_t* data, uint32_t size) noexcept {
+    auto* dec = static_cast<Decoder*>(ctx);
+    if (!dec || !data || !size || size > 4 * 1024 * 1024) return -1;
+    if (!dec->device || !dec->timestamp || !dec->can_stage) return 0;
+    return dec->submit(data, size) && dec->read(nullptr) ? 1 : -1;
+}
+
+extern "C" int32_t lp_dec_present(void* ctx, uint8_t* out, uint32_t cap) noexcept {
+    auto* dec = static_cast<Decoder*>(ctx);
+    if (!dec || !dec->pending || !out || !dec->device) return 0;
+    const auto n = dec->width * dec->height * 3 / 2;
+    const bool ok = cap >= n && dec->read_texture(dec->pending.Get(), out);
+    dec->pending.Reset();
+    return ok ? static_cast<int32_t>(n) : 0;
 }
 
 extern "C" void lp_dec_free(void* ctx) noexcept {

@@ -19,6 +19,11 @@ const DEFER_INTERVAL: Duration = Duration::from_secs(5);
 pub(super) struct Chain(Arc<AtomicU8>);
 
 impl Chain {
+    #[cfg(windows)]
+    pub(super) fn healthy(&self) -> bool {
+        self.0.load(Ordering::Acquire) == HEALTHY
+    }
+
     pub(super) fn draining(&self) -> bool {
         self.0.load(Ordering::Acquire) == DRAINING
     }

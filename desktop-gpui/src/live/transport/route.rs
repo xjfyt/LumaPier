@@ -1,5 +1,7 @@
 //! WSS always owns the grant. Only an active, accepted same-account pair
 //! may switch its media and input to the ephemeral, authenticated LAN path.
+#[cfg(windows)]
+mod backlog;
 mod recovery;
 mod transit;
 use super::*;
@@ -204,7 +206,8 @@ impl Decoder {
             let mut filter = fit::Filter::default();
             #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
             let mut video = crate::live::avc::Decoder::default();
-            while let Ok(mut packet) = rx.recv_blocking() {
+            let mut carry = None;
+            while let Some(mut packet) = carry.take().or_else(|| rx.recv_blocking().ok()) {
                 // JPEGs can be coalesced. Never skip a predictive frame, even
                 // when switching from one encoding to the other mid-burst.
                 while !is_avc(&packet.bytes) {
@@ -220,6 +223,20 @@ impl Decoder {
                     notify.notify_one();
                 }
                 let start = Instant::now();
+                let mut decoded_in_batch = 0u32;
+                let mut record_decode = || {
+                    decoded_in_batch += 1;
+                    // Feedback describes one picture. GPU batches share
+                    // their final readback and color conversion.
+                    let per_picture = start.elapsed() / decoded_in_batch;
+                    cost.store(
+                        per_picture.as_micros().min(u32::MAX as u128) as u32,
+                        Ordering::Relaxed,
+                    );
+                    #[cfg(feature = "office-observer")]
+                    crate::live::office::decoded();
+                    count.fetch_add(1, Ordering::Release);
+                };
                 let Picture {
                     bytes: packet,
                     replacement,
@@ -238,7 +255,40 @@ impl Decoder {
                             notify.notify_one();
                             continue;
                         }
-                        video.decode(&packet[36..])
+                        #[cfg(windows)]
+                        {
+                            if !replacement
+                                && !rx.is_empty()
+                                && chain.as_ref().is_some_and(Chain::healthy)
+                            {
+                                let batch = backlog::read(
+                                    &mut video,
+                                    &packet[36..],
+                                    &rx,
+                                    &mut carry,
+                                    || {
+                                        !stop.load(Ordering::Acquire)
+                                            && !rx.is_closed()
+                                            && !sink.control.is_closed()
+                                            && chain.as_ref().is_some_and(Chain::healthy)
+                                    },
+                                    &mut record_decode,
+                                );
+                                // A failure after a valid sample still
+                                // publishes that picture before fallback.
+                                if batch.failed && batch.picture.is_some() {
+                                    stop.store(true, Ordering::Release);
+                                    notify.notify_one();
+                                }
+                                batch.picture
+                            } else {
+                                video.decode(&packet[36..])
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            video.decode(&packet[36..])
+                        }
                     };
                     #[cfg(not(any(windows, all(target_os = "macos", feature = "macos-avc"))))]
                     let result = None;
@@ -266,12 +316,7 @@ impl Decoder {
                 let Some((image, source, ack)) = frame else {
                     continue;
                 };
-                cost.store(
-                    start.elapsed().as_micros().min(u32::MAX as u128) as u32,
-                    Ordering::Relaxed,
-                );
-                #[cfg(feature = "office-observer")]
-                crate::live::office::decoded();
+                record_decode();
                 #[cfg(all(windows, target_arch = "x86_64"))]
                 let update = match filter.streaming(&image, &sink.latest.viewport, rx.len()) {
                     Some(small) => Update::Fitted(sid.clone(), image, small, source),
@@ -288,7 +333,6 @@ impl Decoder {
                     }
                     frame.replace(update)
                 };
-                count.fetch_add(1, Ordering::Release);
                 if let Some(id) = ack {
                     // The decoder now owns this numbered reference even if the
                     // UI immediately skips it. ACK only the newest valid base.
