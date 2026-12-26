@@ -346,6 +346,32 @@ extern "C" void* lp_enc_new(uint32_t w, uint32_t h, uint32_t fps, uint32_t bps) 
     catch (...) { return nullptr; }
 }
 
+// Between complete access units only. Keep the existing MFT, reference
+// chain and timestamps. A false result lets the caller rebuild at this rate.
+extern "C" int32_t lp_enc_set_bitrate(void* ctx, uint32_t bps) noexcept {
+    auto* encoder = static_cast<Encoder*>(ctx);
+    if (!encoder || encoder->failed || bps < 100000 || bps > 100000000) return 0;
+    ComPtr<ICodecAPI> api;
+    if (FAILED(encoder->hw->mft.As(&api))) return 0;
+    const auto matches = [&](const GUID& key, UINT32 expected) {
+        VARIANT v{};
+        const bool ok = api->GetValue(&key, &v) == S_OK &&
+            v.vt == VT_UI4 && v.ulVal == expected;
+        VariantClear(&v);
+        return ok;
+    };
+    const auto& rate = CODECAPI_AVEncCommonMeanBitRate;
+    if (!matches(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR))
+        return 0;
+    // IsModifiable itself can be unimplemented even on writable encoders.
+    if (api->IsModifiable(&rate) == S_FALSE) return 0;
+    VARIANT value{};
+    value.vt = VT_UI4;
+    value.ulVal = bps;
+    // S_FALSE means read-only. Some MFTs also accept but ignore writes.
+    return api->SetValue(&rate, &value) == S_OK && matches(rate, bps) ? 1 : 0;
+}
+
 // The MFT clears the property after its next ProcessInput. Coalesce
 // duplicate requests and verify that the actual output is an IDR in publish.
 extern "C" int32_t lp_enc_request_idr(void* ctx) noexcept {

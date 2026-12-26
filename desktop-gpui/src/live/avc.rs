@@ -33,6 +33,8 @@ pub(crate) fn available() -> bool {
 unsafe extern "C" {
     fn lp_enc_new(w: u32, h: u32, fps: u32, bps: u32) -> *mut c_void;
     fn lp_enc_frame(ctx: *mut c_void, nv12: *const u8, size: u32, out: *mut u8, cap: u32) -> i32;
+    #[cfg(windows)]
+    fn lp_enc_set_bitrate(ctx: *mut c_void, bps: u32) -> i32;
     fn lp_enc_request_idr(ctx: *mut c_void) -> i32;
     fn lp_enc_free(ctx: *mut c_void);
     fn lp_dec_new(w: u32, h: u32) -> *mut c_void;
@@ -163,6 +165,11 @@ impl Encoder {
             size: (w, h),
             seq: 0,
         })
+    }
+    #[cfg(windows)]
+    fn set_bitrate(&mut self, bps: u32) -> bool {
+        // SAFETY: same worker and live encoder handle as encode().
+        unsafe { lp_enc_set_bitrate(self.handle.as_ptr(), bps) == 1 }
     }
     fn request_idr(&mut self) -> bool {
         // SAFETY: same worker and live encoder handle as encode().
