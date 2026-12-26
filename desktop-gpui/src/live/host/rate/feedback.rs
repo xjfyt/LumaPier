@@ -479,9 +479,15 @@ mod tests {
             rate.video_sent(23_000, start + Duration::from_millis(n * 33));
         }
         let end = start + Duration::from_secs(1);
+        let encoding = end - Duration::from_millis(7);
+        assert!(!rate.early(p, encoding));
         rate.feedback(3544, 19, 19, 7, end);
         assert!(rate.early(p, end + Duration::from_millis(10)));
+        // This P-frame was admitted before the report, but finishes
+        // afterwards and is charged from its admission time.
+        rate.video_sent(23_000, encoding);
         rate.pressure(982, 5200, end + Duration::from_millis(84));
+        assert!(rate.early(p, end + Duration::from_millis(199)));
         let next = end + Duration::from_millis(200);
         assert_eq!(rate.plan(p, next, false).0, Duration::ZERO);
         assert_eq!(rate.delivery.budget(p, next), 110_475.);

@@ -248,7 +248,9 @@ impl Rate {
             );
         }
         self.paid_at = Some(now + total);
-        self.next = Some(now + wait);
+        // A relay report may reserve time after early() lets this frame
+        // start encoding. Charging it must not undo the pending wait.
+        self.next = self.next.max(Some(now + wait));
         self.last_small = false;
         self.softened = false;
     }
