@@ -107,9 +107,21 @@ enum RelayPressure {
     Backlog,
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum VideoDecoder {
+    #[default]
+    Unknown,
+    #[cfg(windows)]
+    D3d11,
+    #[cfg(windows)]
+    SystemMemory,
+    Stopped,
+}
+
 #[derive(Default, Clone, Copy)]
 struct Stats {
     avc: bool,
+    video_decoder: VideoDecoder,
     path: MediaPath,
     received_fps: f32,
     negotiating: bool,
@@ -121,6 +133,37 @@ struct Stats {
     loss: Option<f32>,
     decode_ms: f32,
     elapsed: u64,
+}
+
+impl Stats {
+    fn waiting_for_still(&self) -> bool {
+        // avc describes the last packet. Stopping video does not imply
+        // that the replacement JPEG has reached the viewer yet.
+        self.avc && self.video_decoder == VideoDecoder::Stopped
+    }
+
+    fn frame_format(&self) -> &'static str {
+        if self.waiting_for_still() {
+            "等待 JPEG"
+        } else if self.avc {
+            "H.264"
+        } else {
+            "JPEG"
+        }
+    }
+
+    fn video_status(&self) -> Option<&'static str> {
+        match self.video_decoder {
+            // Still desktop JPEGs are normal. Show a persistent stop only
+            // after the viewer has actually ended video for this grant.
+            VideoDecoder::Stopped => Some("本次连接已停用 H.264"),
+            #[cfg(windows)]
+            VideoDecoder::D3d11 if self.avc => Some("D3D11 纹理解码"),
+            #[cfg(windows)]
+            VideoDecoder::SystemMemory if self.avc => Some("系统内存解码"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default, PartialEq, Eq)]

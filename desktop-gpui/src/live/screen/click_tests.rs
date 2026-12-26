@@ -266,6 +266,7 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
         let text = app.read(cx).diagnostics_summary(cx);
         assert!(!text.contains("test-session") && !text.contains("Test"));
         assert!(text.contains("多区域与滚动") && text.contains("接收"));
+        assert!(!text.contains("视频状态"));
         assert!(text.contains("中转原因　原因未知"));
         app.update(cx, |v, cx| {
             v.live.stats.relay_reason = Some(crate::live::lan::TIMEOUT);
@@ -285,6 +286,31 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
             v.live.stats.fps = 10.;
             v.live.stats.decode_ms = 8.5;
             assert!(v.diagnostics_summary(cx).contains("最近解码 8.5 ms"));
+            #[cfg(windows)]
+            {
+                v.live.stats.video_decoder = crate::live::VideoDecoder::D3d11;
+                assert!(!v.diagnostics_summary(cx).contains("视频状态"));
+                v.live.stats.avc = true;
+                assert!(
+                    v.diagnostics_summary(cx)
+                        .contains("视频状态　D3D11 纹理解码")
+                );
+                v.live.stats.video_decoder = crate::live::VideoDecoder::SystemMemory;
+                assert!(v.diagnostics_summary(cx).contains("视频状态　系统内存解码"));
+                v.live.stats.avc = false;
+                assert!(!v.diagnostics_summary(cx).contains("视频状态"));
+            }
+            v.live.stats.video_decoder = crate::live::VideoDecoder::Stopped;
+            assert!(v.diagnostics_summary(cx).contains("本次连接已停用 H.264"));
+            v.live.stats.avc = true;
+            v.live.stats.fps = 0.;
+            v.live.stats.received_fps = 0.;
+            let waiting = v.diagnostics_summary(cx);
+            assert!(waiting.contains("传输格式　等待 JPEG"));
+            assert!(!waiting.contains("静止时可能没有新帧"));
+            v.live.stats.avc = false;
+            assert!(v.diagnostics_summary(cx).contains("JPEG · 多区域与滚动"));
+            assert!(v.quiet_note().is_some());
             v.live.stats = Default::default();
             v.live.stats.relay_reason = Some("error user@example.invalid 192.0.2.1:12345");
         });

@@ -245,6 +245,7 @@ impl Desktop {
         let stats = &self.live.stats;
         (self.live.image.is_some()
             && !stats.negotiating
+            && !stats.waiting_for_still()
             && stats.elapsed > 0
             && stats.received_fps == 0.
             && stats.fps == 0.)

@@ -339,7 +339,7 @@ impl Desktop {
             format!(
                 "传输格式　{}",
                 if s.avc {
-                    "H.264"
+                    s.frame_format()
                 } else if l.atlas {
                     "JPEG · 多区域与滚动"
                 } else if l.regions {
@@ -362,6 +362,9 @@ impl Desktop {
                 loss(s)
             ),
         ];
+        if let Some(status) = s.video_status() {
+            lines.push(format!("视频状态　{status}"));
+        }
         if let Some(reason) = s.safe_relay_reason() {
             lines.push(format!("中转原因　{reason}"));
         }
@@ -626,7 +629,7 @@ impl Desktop {
                                         format!(
                                             "{} · {}",
                                             self.frame_size_label(),
-                                            if stats.avc { "H.264" } else { "JPEG" }
+                                            stats.frame_format()
                                         ),
                                     ),
                                     ("接收帧率", format!("{:.0} fps", stats.received_fps)),
@@ -647,6 +650,9 @@ impl Desktop {
                                 ]
                                 .into_iter()
                                 .map(|(k, v)| row(k).child(v))
+                            })
+                            .when_some(stats.video_status(), |b, status| {
+                                b.child(row("视频状态").child(status))
                             })
                             .when_some(stats.region_pct, |b, n| {
                                 b.child(row("局部帧占比").child(format!("{n}%")))

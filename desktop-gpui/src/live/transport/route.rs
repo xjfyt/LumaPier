@@ -7,6 +7,8 @@ mod transit;
 use super::*;
 use crate::live::lan::{self, Notice};
 use recovery::{Action, Chain, Recovery};
+#[cfg(windows)]
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio::sync::{mpsc, oneshot};
 
@@ -172,6 +174,8 @@ struct Decoder {
     frames: async_channel::Sender<Picture>,
     pending: async_channel::WeakReceiver<Picture>,
     micros: Arc<AtomicU32>,
+    #[cfg(windows)]
+    output: Arc<AtomicU8>,
     decoded: Arc<AtomicU32>,
     failed: Arc<AtomicBool>,
     wake: Arc<tokio::sync::Notify>,
@@ -193,6 +197,10 @@ impl Decoder {
         let decoded = Arc::new(AtomicU32::new(0));
         let failed = Arc::new(AtomicBool::new(false));
         let cost = micros.clone();
+        #[cfg(windows)]
+        let output = Arc::new(AtomicU8::new(VideoDecoder::Unknown as u8));
+        #[cfg(windows)]
+        let path = output.clone();
         let count = decoded.clone();
         let stop = failed.clone();
         let wake = Arc::new(tokio::sync::Notify::new());
@@ -327,6 +335,17 @@ impl Decoder {
                 let Some((image, source, ack)) = frame else {
                     continue;
                 };
+                // Only a successfully decoded IDR establishes the output
+                // path. Negotiating AVC alone says nothing about DXVA.
+                #[cfg(windows)]
+                if predictive && packet.get(44) == Some(&1) {
+                    let mode = if video.readback_us().is_some() {
+                        VideoDecoder::D3d11
+                    } else {
+                        VideoDecoder::SystemMemory
+                    };
+                    path.store(mode as u8, Ordering::Release);
+                }
                 record_decode();
                 #[cfg(windows)]
                 if predictive && decoded_in_batch == 1 && packet.get(44) == Some(&0) {
@@ -370,6 +389,8 @@ impl Decoder {
             frames,
             pending: queued,
             micros,
+            #[cfg(windows)]
+            output,
             decoded,
             failed,
             wake,
@@ -569,6 +590,7 @@ impl Active {
                 // delayed by up to four more native decoder calls.
                 decoder.failed.store(true, Ordering::Release);
                 self.avc = false;
+                self.stats.video_decoder = VideoDecoder::Stopped;
                 "avc_stop"
             }
         };
@@ -695,6 +717,14 @@ impl Active {
         self.stats.elapsed = self.start.elapsed().as_secs();
         self.stats.kbps = self.bytes as f32 * 0.008 / dt;
         let decoded = d.decoded.swap(0, Ordering::Relaxed);
+        #[cfg(windows)]
+        if self.avc {
+            self.stats.video_decoder = match d.output.load(Ordering::Acquire) {
+                n if n == VideoDecoder::D3d11 as u8 => VideoDecoder::D3d11,
+                n if n == VideoDecoder::SystemMemory as u8 => VideoDecoder::SystemMemory,
+                _ => VideoDecoder::Unknown,
+            };
+        }
         self.stats.received_fps = self.frames as f32 / dt;
         self.stats.fps = decoded as f32 / dt;
         self.stats.decode_ms = if decoded == 0 {
@@ -1757,6 +1787,7 @@ mod tests {
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let video = || Message::binary(format!("{sid}LPH1").into_bytes());
+        let mut replies = std::collections::VecDeque::new();
         for (version, enabled) in [(1, true), (2, false), (2, true)] {
             route.active = None;
             route.ready = true;
@@ -1769,7 +1800,12 @@ mod tests {
                 updates.control.try_recv(),
                 Ok(Update::Message(Signal::Started { .. }))
             ));
-            assert!(route.incoming(video()).unwrap().is_none());
+            // The blocking decoder may already reject this packet before
+            // incoming returns. Both paths must produce just one stop.
+            if let Some(reply) = route.incoming(video()).unwrap() {
+                assert!(version == 2 && enabled);
+                replies.push_back(reply);
+            }
             let a = route.active.as_ref().unwrap();
             assert_eq!(a.stats.avc, version == 2 && enabled);
             assert_eq!(a.frames, u32::from(a.stats.avc));
@@ -1782,7 +1818,6 @@ mod tests {
         })
         .await
         .unwrap();
-        let mut replies = std::collections::VecDeque::new();
         route.tick(&mut replies).unwrap();
         let msg = replies.pop_front().unwrap();
         assert_eq!(
@@ -1792,13 +1827,19 @@ mod tests {
         assert!(route.incoming(video()).unwrap().is_none());
         route.tick(&mut replies).unwrap();
         assert!(replies.is_empty());
+        let waiting = route.active.as_ref().unwrap().stats;
+        assert_eq!(waiting.video_status(), Some("本次连接已停用 H.264"));
+        assert_eq!(waiting.frame_format(), "等待 JPEG");
         while updates.control.try_recv().is_ok() {}
         let mut still = sid.as_bytes().to_vec();
         image::codecs::jpeg::JpegEncoder::new(&mut still)
             .encode_image(&image::RgbImage::new(64, 64))
             .unwrap();
         route.incoming(Message::binary(still)).unwrap();
-        assert!(!route.active.as_ref().unwrap().stats.avc);
+        let still = route.active.as_ref().unwrap().stats;
+        assert!(!still.avc);
+        assert_eq!(still.frame_format(), "JPEG");
+        assert_eq!(still.video_status(), waiting.video_status());
         assert!(
             matches!(timeout(Duration::from_secs(2),updates.recv()).await.unwrap(),
             Ok(Update::Image(id,_,_)) if id==sid)
@@ -2172,6 +2213,46 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn decoder_info_requires_output_and_stays_local_to_this_viewer() {
+        let (events, _updates) = event_channels(16);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let build = || {
+            Active::new(
+                &sid,
+                true,
+                true,
+                false,
+                Extensions {
+                    avc: true,
+                    feedback: true,
+                    ..Default::default()
+                },
+                &events,
+            )
+        };
+        let mut a = build();
+        a.stats.avc = true;
+        assert_eq!(a.stats.video_status(), None);
+        for mode in [VideoDecoder::D3d11, VideoDecoder::SystemMemory] {
+            a.sample = Instant::now() - Duration::from_secs(1);
+            let d = a.decoder.as_ref().unwrap();
+            d.output.store(mode as u8, Ordering::Release);
+            let mut replies = std::collections::VecDeque::new();
+            a.tick(&events, &mut replies).unwrap();
+            assert_eq!(a.stats.video_decoder, mode);
+            let feedback = replies.pop_front().unwrap();
+            let data: serde_json::Value =
+                serde_json::from_str(feedback.to_text().unwrap()).unwrap();
+            assert_eq!(data["type"], "feedback");
+            assert_eq!(data.as_object().unwrap().len(), 6);
+        }
+        a.stats.avc = false;
+        assert_eq!(a.stats.video_status(), None);
+        assert_eq!(build().stats.video_decoder, VideoDecoder::Unknown);
     }
 
     #[tokio::test]
