@@ -8,11 +8,16 @@ const MISSING: u8 = 1;
 const WAITING: u8 = 2;
 const DECODING: u8 = 3;
 const DISABLED: u8 = 4;
+const DRAINING: u8 = 5;
 
 #[derive(Clone, Default)]
 pub(super) struct Chain(Arc<AtomicU8>);
 
 impl Chain {
+    pub(super) fn draining(&self) -> bool {
+        self.0.load(Ordering::Acquire) == DRAINING
+    }
+
     #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc"), test))]
     pub(super) fn gap(&self) {
         // Ignore another dependent picture from the same broken prefix.
@@ -32,6 +37,9 @@ impl Chain {
 pub(super) struct Recovery {
     pub(super) chain: Chain,
     last: Option<Instant>,
+    // Queue drain and IDR decode share a deadline. Rate limiting still
+    // counts from the actual refresh request.
+    stalled: Option<Instant>,
 }
 
 pub(super) enum Action {
@@ -55,6 +63,21 @@ impl Recovery {
         true
     }
 
+    // An IDR sent while the decoder is stuck can fill the queue a second
+    // time before that decoder even consumes its first queued picture.
+    pub(super) fn decoder_overflow(&mut self, now: Instant, jpeg: bool) {
+        match self.chain.0.load(Ordering::Acquire) {
+            HEALTHY | MISSING if !self.cooling(now) => {
+                self.stalled = Some(now);
+                self.chain.0.store(DRAINING, Ordering::Release);
+            }
+            // JPEGs can still displace the already obsolete prefix. Once
+            // the replacement enters the queue, any further loss is fatal.
+            DRAINING | WAITING if jpeg => {}
+            _ => self.chain.0.store(DISABLED, Ordering::Release),
+        }
+    }
+
     pub(super) fn overflow(&self) {
         // If a replacement itself overflows, recovery did not catch up.
         if self
@@ -70,34 +93,44 @@ impl Recovery {
     // None skips a dependent packet. A marked IDR must pass the normal
     // decoder checks before the viewer considers the stream recovered.
     pub(super) fn admit(&self, packet: &[u8]) -> Option<bool> {
-        if packet.get(36..40) != Some(b"LPH1") || self.chain.0.load(Ordering::Acquire) != WAITING {
+        let state = self.chain.0.load(Ordering::Acquire);
+        if packet.get(36..40) != Some(b"LPH1") || !matches!(state, DRAINING | WAITING) {
             return Some(false);
         }
         match packet.get(44) {
-            Some(1) => {
+            Some(1) if state == WAITING => {
                 self.chain.0.store(DECODING, Ordering::Release);
                 Some(true)
             }
-            Some(0) if packet.len() > 53 => None,
+            Some(0 | 1) if packet.len() > 53 => None,
             _ => Some(false), // Invalid data must still fail decoding.
         }
     }
 
     pub(super) fn poll(&mut self, now: Instant) -> Option<Action> {
-        match self.chain.0.load(Ordering::Acquire) {
-            MISSING if !self.cooling(now) => {
-                self.last = Some(now);
-                self.chain.0.store(WAITING, Ordering::Release);
-                Some(Action::Request)
-            }
-            MISSING | DISABLED => Some(Action::Stop),
-            WAITING | DECODING
-                if self.last.is_some_and(|at| {
+        self.poll_decoder(now, false)
+    }
+
+    pub(super) fn poll_decoder(&mut self, now: Instant, full: bool) -> Option<Action> {
+        let state = self.chain.0.load(Ordering::Acquire);
+        match state {
+            DRAINING | WAITING | DECODING
+                if self.stalled.or(self.last).is_some_and(|at| {
                     now.saturating_duration_since(at) >= Duration::from_secs(2)
                 }) =>
             {
                 Some(Action::Stop)
             }
+            DRAINING if full => None,
+            MISSING | DRAINING if !self.cooling(now) => {
+                if state == MISSING {
+                    self.stalled = None;
+                }
+                self.last = Some(now);
+                self.chain.0.store(WAITING, Ordering::Release);
+                Some(Action::Request)
+            }
+            MISSING | DISABLED => Some(Action::Stop),
             _ => None,
         }
     }
@@ -130,6 +163,60 @@ mod tests {
             r.poll(start + Duration::from_millis(500)),
             Some(Action::Stop)
         ));
+    }
+
+    #[test]
+    fn a_blocked_decoder_gets_one_refresh_after_making_progress() {
+        let mut r = Recovery::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut picture = [0u8; 55];
+        picture[36..40].copy_from_slice(b"LPH1");
+        r.decoder_overflow(start, false);
+        assert!(r.chain.draining());
+        assert_eq!(r.admit(&picture), None);
+        picture[44] = 1;
+        assert_eq!(r.admit(&picture), None);
+        assert_eq!(r.admit(b"jpeg"), Some(false));
+        r.decoder_overflow(at(120), true);
+        assert!(r.poll_decoder(at(350), true).is_none());
+        assert!(matches!(
+            r.poll_decoder(at(400), false),
+            Some(Action::Request)
+        ));
+        assert!(!r.chain.draining());
+        r.decoder_overflow(at(410), true);
+        assert!(r.poll_decoder(at(450), true).is_none());
+        assert_eq!(r.admit(&picture), Some(true));
+        r.chain.repaired();
+        r.decoder_overflow(at(1100), false); // 700 ms since actual request
+        assert!(matches!(r.poll_decoder(at(1100), true), Some(Action::Stop)));
+    }
+
+    #[test]
+    fn recovery_timeout_covers_queue_drain_and_replacement_decode() {
+        for stuck in [false, true] {
+            let mut r = Recovery::default();
+            let start = Instant::now();
+            let at = |ms| start + Duration::from_millis(ms);
+            r.decoder_overflow(start, false);
+            r.decoder_overflow(at(200), true);
+            if !stuck {
+                assert!(matches!(
+                    r.poll_decoder(at(450), false),
+                    Some(Action::Request)
+                ));
+                let mut key = [0u8; 55];
+                key[36..40].copy_from_slice(b"LPH1");
+                key[44] = 1;
+                assert_eq!(r.admit(&key), Some(true));
+            }
+            assert!(r.poll_decoder(at(1999), stuck).is_none());
+            assert!(matches!(
+                r.poll_decoder(at(2000), stuck),
+                Some(Action::Stop)
+            ));
+        }
     }
 
     #[test]

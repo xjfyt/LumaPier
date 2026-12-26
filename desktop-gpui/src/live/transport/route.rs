@@ -113,10 +113,27 @@ impl AsRef<[u8]> for Picture {
     }
 }
 
+// A replacement IDR starts an independent chain. Leaving stale pictures
+// ahead of it can fill the queue again before the decoder finishes that IDR.
+// Only the route sends pictures. Its temporary receiver must not keep a
+// failed worker's channel open, or interfere with a frame already decoding.
+fn queue_decode(
+    frames: &async_channel::Sender<Picture>,
+    pending: &async_channel::WeakReceiver<Picture>,
+    picture: Picture,
+) -> Result<bool, &'static str> {
+    if picture.replacement {
+        let queue = pending.upgrade().ok_or(LOST)?;
+        while queue.try_recv().is_ok() {}
+    }
+    queue_picture(frames, picture)
+}
+
 // Keep native codecs on a single worker for their entire lifetime. Neither
 // decoding nor the UI backlog may suspend the socket or delay revocation.
 struct Decoder {
     frames: async_channel::Sender<Picture>,
+    pending: async_channel::WeakReceiver<Picture>,
     micros: Arc<AtomicU32>,
     decoded: Arc<AtomicU32>,
     failed: Arc<AtomicBool>,
@@ -134,6 +151,7 @@ impl Decoder {
         chain: Option<Chain>,
     ) -> Self {
         let (frames, rx) = async_channel::bounded::<Picture>(if avc { VIDEO_QUEUE } else { 1 });
+        let queued = rx.downgrade();
         let micros = Arc::new(AtomicU32::new(0));
         let decoded = Arc::new(AtomicU32::new(0));
         let failed = Arc::new(AtomicBool::new(false));
@@ -158,6 +176,11 @@ impl Decoder {
                 }
                 if rx.is_closed() || sink.control.is_closed() {
                     break;
+                }
+                // A decoder stalled on an earlier picture has resumed. Even
+                // the last packet of an idle desktop must wake the route.
+                if chain.as_ref().is_some_and(Chain::draining) {
+                    notify.notify_one();
                 }
                 let start = Instant::now();
                 let Picture {
@@ -233,6 +256,7 @@ impl Decoder {
         });
         Self {
             frames,
+            pending: queued,
             micros,
             decoded,
             failed,
@@ -348,16 +372,17 @@ impl Active {
                     .as_ref()
                     .map_or(Some(false), |r| r.admit(&data));
                 if let Some(replacement) = admit
-                    && !queue_picture(
+                    && !queue_decode(
                         &d.frames,
+                        &d.pending,
                         Picture {
                             bytes: data,
                             replacement,
                         },
                     )?
                 {
-                    if let Some(r) = &self.recovery {
-                        r.overflow();
+                    if let Some(r) = &mut self.recovery {
+                        r.decoder_overflow(Instant::now(), !predictive);
                     } else {
                         d.failed.store(true, Ordering::Release);
                     }
@@ -372,14 +397,20 @@ impl Active {
         if !self.avc {
             return None;
         }
-        let action = if self.decoder.as_ref()?.failed.load(Ordering::Acquire) {
+        let decoder = self.decoder.as_ref()?;
+        let action = if decoder.failed.load(Ordering::Acquire) {
             Action::Stop
         } else {
-            self.recovery.as_mut()?.poll(Instant::now())?
+            self.recovery
+                .as_mut()?
+                .poll_decoder(Instant::now(), decoder.frames.is_full())?
         };
         let kind = match action {
             Action::Request => "avc_refresh",
             Action::Stop => {
+                // Skip the obsolete video prefix so the repair JPEG isn't
+                // delayed by up to four more native decoder calls.
+                decoder.failed.store(true, Ordering::Release);
                 self.avc = false;
                 "avc_stop"
             }
@@ -1135,6 +1166,90 @@ mod tests {
         let mut p = sid.as_bytes().to_vec();
         p.extend_from_slice(b"LPH1\0\0\0\x02\0\x07\x80\x04\x38\x07\x80\x04\x38\0\0\x01\x41\xff");
         p
+    }
+
+    #[tokio::test]
+    async fn final_jpeg_dequeues_and_wakes_the_waiting_route() {
+        let (events, updates) = event_channels(8);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        route.active = Some(Active::new(
+            &sid,
+            true,
+            true,
+            false,
+            Extensions {
+                avc: true,
+                avc_recovery: true,
+                ..Default::default()
+            },
+            &events,
+        ));
+        let mut bytes = sid.as_bytes().to_vec();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&image::RgbImage::new(64, 64))
+            .unwrap();
+        // Model a full queue immediately before the worker takes a JPEG.
+        // This plain JPEG has no base acknowledgement to wake the route.
+        let active = route.active.as_mut().unwrap();
+        active
+            .recovery
+            .as_mut()
+            .unwrap()
+            .decoder_overflow(Instant::now(), false);
+        let decoder = active.decoder.as_ref().unwrap();
+        assert!(
+            decoder
+                .frames
+                .try_send(Picture {
+                    bytes,
+                    replacement: false
+                })
+                .is_ok()
+        );
+        let request = timeout(Duration::from_secs(2), route.next_media())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(request.to_text().unwrap()).unwrap(),
+            json!({"type":"avc_refresh","sid":sid})
+        );
+        assert!(matches!(
+            timeout(Duration::from_secs(2), updates.recv()).await.unwrap(),
+            Ok(Update::Image(id, _, _)) if id == sid
+        ));
+        assert!(route.active.as_mut().unwrap().repair().is_none());
+    }
+
+    #[test]
+    fn replacement_idr_reclaims_the_old_prefix_before_the_next_burst() {
+        let (tx, rx) = async_channel::bounded(VIDEO_QUEUE);
+        let queue = rx.downgrade();
+        let sid = uuid::Uuid::new_v4().to_string();
+        let send = |replacement| {
+            let mut bytes = dependent(&sid);
+            if replacement {
+                bytes[44] = 1;
+                bytes[56] = 0x65;
+            }
+            queue_decode(&tx, &queue, Picture { bytes, replacement })
+        };
+        for _ in 0..VIDEO_QUEUE {
+            assert_eq!(send(false), Ok(true));
+        }
+        assert_eq!(send(false), Ok(false));
+        assert_eq!(send(true), Ok(true));
+        for _ in 1..VIDEO_QUEUE {
+            assert_eq!(send(false), Ok(true));
+        }
+        assert!(rx.try_recv().unwrap().replacement);
+        for _ in 1..VIDEO_QUEUE {
+            assert!(!rx.try_recv().unwrap().replacement);
+        }
+        drop(rx);
+        assert_eq!(send(true), Err(LOST));
     }
 
     #[tokio::test]
