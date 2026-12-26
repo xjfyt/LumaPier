@@ -10,6 +10,9 @@ const DECODING: u8 = 3;
 const DISABLED: u8 = 4;
 const DRAINING: u8 = 5;
 
+const TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_RELAY_WAIT: Duration = Duration::from_secs(8);
+
 #[derive(Clone, Default)]
 pub(super) struct Chain(Arc<AtomicU8>);
 
@@ -40,6 +43,7 @@ pub(super) struct Recovery {
     // Queue drain and IDR decode share a deadline. Rate limiting still
     // counts from the actual refresh request.
     stalled: Option<Instant>,
+    relay_grace: Duration,
 }
 
 pub(super) enum Action {
@@ -69,6 +73,7 @@ impl Recovery {
         match self.chain.0.load(Ordering::Acquire) {
             HEALTHY | MISSING if !self.cooling(now) => {
                 self.stalled = Some(now);
+                self.relay_grace = Duration::ZERO;
                 self.chain.0.store(DRAINING, Ordering::Release);
             }
             // JPEGs can still displace the already obsolete prefix. Once
@@ -107,6 +112,25 @@ impl Recovery {
         }
     }
 
+    // A delayed relay may still be delivering pictures sent before the
+    // refresh. Allow up to two estimated round trips, bounded both by the
+    // last progress + TIMEOUT and a hard limit from the single request.
+    // Neither a silent stream nor a local decoder stall earns extra time.
+    pub(super) fn relay_progress(&mut self, now: Instant, delay: Duration) {
+        if self.stalled.is_some() || self.chain.0.load(Ordering::Acquire) != WAITING {
+            return;
+        }
+        let Some(sent) = self.last else { return };
+        let age = now.saturating_duration_since(sent);
+        if age < TIMEOUT + self.relay_grace {
+            let extra = delay
+                .saturating_mul(2)
+                .min(MAX_RELAY_WAIT)
+                .saturating_sub(TIMEOUT);
+            self.relay_grace = self.relay_grace.max(age.min(extra));
+        }
+    }
+
     pub(super) fn poll(&mut self, now: Instant) -> Option<Action> {
         self.poll_decoder(now, false)
     }
@@ -116,7 +140,7 @@ impl Recovery {
         match state {
             DRAINING | WAITING | DECODING
                 if self.stalled.or(self.last).is_some_and(|at| {
-                    now.saturating_duration_since(at) >= Duration::from_secs(2)
+                    now.saturating_duration_since(at) >= TIMEOUT + self.relay_grace
                 }) =>
             {
                 Some(Action::Stop)
@@ -126,6 +150,7 @@ impl Recovery {
                 if state == MISSING {
                     self.stalled = None;
                 }
+                self.relay_grace = Duration::ZERO;
                 self.last = Some(now);
                 self.chain.0.store(WAITING, Ordering::Release);
                 Some(Action::Request)
@@ -217,6 +242,56 @@ mod tests {
                 Some(Action::Stop)
             ));
         }
+    }
+
+    #[test]
+    fn a_slow_relay_can_drain_its_prefix_without_carrying_grace_to_the_next_gap() {
+        let mut r = Recovery::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        r.chain.gap();
+        assert!(matches!(r.poll(start), Some(Action::Request)));
+        for step in 1..=47 {
+            let now = at(step * 100);
+            r.relay_progress(now, Duration::from_millis(3529));
+            assert!(r.poll(now).is_none());
+        }
+        let mut key = [0u8; 55];
+        key[36..40].copy_from_slice(b"LPH1");
+        key[44] = 1;
+        assert_eq!(r.admit(&key), Some(true));
+        assert!(r.poll(at(4800)).is_none());
+        r.chain.repaired();
+        r.chain.gap();
+        assert!(matches!(r.poll(at(5000)), Some(Action::Request)));
+        r.relay_progress(at(6500), Duration::from_millis(25));
+        assert!(matches!(r.poll(at(7000)), Some(Action::Stop)));
+    }
+
+    #[test]
+    fn relay_grace_is_bounded_and_never_revives_a_silent_stream() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let delay = Duration::from_secs(10);
+        for (progress, stop) in [(0, 2000), (1, 3000), (7, 8000)] {
+            let mut r = Recovery::default();
+            r.chain.gap();
+            assert!(matches!(r.poll(start), Some(Action::Request)));
+            for i in 1..=progress {
+                r.relay_progress(at(i * 1000), delay);
+            }
+            assert!(r.poll(at(stop - 1)).is_none());
+            r.relay_progress(at(stop), delay);
+            assert!(matches!(r.poll(at(stop)), Some(Action::Stop)));
+        }
+        let mut r = Recovery::default();
+        r.decoder_overflow(start, false);
+        assert!(matches!(
+            r.poll_decoder(at(500), false),
+            Some(Action::Request)
+        ));
+        r.relay_progress(at(1800), delay);
+        assert!(matches!(r.poll(at(2000)), Some(Action::Stop)));
     }
 
     #[test]

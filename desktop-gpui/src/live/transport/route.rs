@@ -410,6 +410,25 @@ impl Active {
                     .recovery
                     .as_ref()
                     .map_or(Some(false), |r| r.admit(&data));
+                // Only discarded dependent pictures on a congested relay
+                // provide evidence that the in-flight prefix is draining.
+                if admit.is_none()
+                    && self.stats.path == MediaPath::Relay
+                    && let Some(r) = &mut self.recovery
+                {
+                    let now = Instant::now();
+                    let measured = self
+                        .last_rtt
+                        .filter(|at| now.saturating_duration_since(*at) < RTT_TTL)
+                        .and(self.stats.rtt_ms)
+                        .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
+                    // An echo can fall out of the four-probe history before
+                    // delivery. Its successors are still waiting in the FIFO.
+                    let pending = self.probes.front().map_or(Duration::ZERO, |(_, sent)| {
+                        now.saturating_duration_since(*sent)
+                    });
+                    r.relay_progress(now, measured.max(pending));
+                }
                 if let Some(replacement) = admit
                     && !queue_decode(
                         &d.frames,
