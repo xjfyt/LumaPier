@@ -63,6 +63,10 @@ pub(super) fn to_bgra(nv12: &[u8], w: usize, h: usize, dst: &mut [u8]) {
     let n = dst.len() / 4;
     assert_eq!(nv12.len(), n + n / 2);
     let (y, uv) = nv12.split_at(n);
+    #[cfg(target_arch = "x86_64")]
+    // Full blocks up to 1080p improved frame times in the desktop replay.
+    // Keep the SSE2 path for larger frames and partial blocks.
+    let use_avx2 = w.is_multiple_of(16) && n <= 1920 * 1080 && is_x86_feature_detected!("avx2");
     for ((src, chroma), row) in y
         .chunks_exact(w * 2)
         .zip(uv.chunks_exact(w))
@@ -71,8 +75,13 @@ pub(super) fn to_bgra(nv12: &[u8], w: usize, h: usize, dst: &mut [u8]) {
         let (a, b) = src.split_at(w);
         let (da, db) = row.split_at_mut(w * 4);
         #[cfg(target_arch = "x86_64")]
-        // SAFETY: SSE2 is baseline on x86-64. All five rows hold exactly w pixels.
-        let x = unsafe { simd::decode(a, b, chroma, da, db) };
+        let x = if use_avx2 {
+            // SAFETY: AVX2 is present. Both output rows hold w BGRA pixels.
+            unsafe { simd::decode_avx2(a, b, chroma, da, db) }
+        } else {
+            // SAFETY: SSE2 is baseline on x86-64. Rows have matching widths.
+            unsafe { simd::decode(a, b, chroma, da, db) }
+        };
         #[cfg(not(target_arch = "x86_64"))]
         let x = 0;
         for (luma, d) in [(a, da), (b, db)] {
@@ -147,6 +156,63 @@ mod simd {
                 let v = avg(v, v2);
                 let pairs = _mm_packs_epi32(_mm_unpacklo_epi32(u, v), _mm_unpackhi_epi32(u, v));
                 _mm_storel_epi64(uv.as_mut_ptr().add(x).cast(), _mm_packus_epi16(pairs, zero));
+            }
+        }
+        end
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn decode_avx2(
+        a: &[u8],
+        b: &[u8],
+        uv: &[u8],
+        da: &mut [u8],
+        db: &mut [u8],
+    ) -> usize {
+        let end = uv.len() & !15;
+        let coeff = |u: i16, v: i16| _mm256_set1_epi32(i32::from(u as u16) | (i32::from(v) << 16));
+        // SAFETY: each load reads 16 complete Y or UV bytes and each
+        // output row gets two adjacent 32-byte stores per 16 pixels.
+        unsafe {
+            for x in (0..end).step_by(16) {
+                let read =
+                    |p: &[u8]| _mm256_cvtepu8_epi16(_mm_loadu_si128(p.as_ptr().add(x).cast()));
+                let pairs = _mm256_sub_epi16(read(uv), _mm256_set1_epi16(128));
+                let blue = _mm256_madd_epi16(pairs, coeff(541, 0));
+                let green = _mm256_madd_epi16(pairs, coeff(-55, -136));
+                let red = _mm256_madd_epi16(pairs, coeff(0, 459));
+                let row = |src: &[u8], dst: &mut [u8]| {
+                    let y = read(src);
+                    let c = coeff(298, 128 - 16 * 298);
+                    let one = _mm256_set1_epi16(1);
+                    let l = _mm256_madd_epi16(_mm256_unpacklo_epi16(y, one), c);
+                    let h = _mm256_madd_epi16(_mm256_unpackhi_epi16(y, one), c);
+                    // Saturating the Q8 result to u16 before taking the
+                    // high byte exactly matches clamping the shifted result.
+                    let channel = |v| {
+                        _mm256_packus_epi32(
+                            _mm256_add_epi32(l, _mm256_unpacklo_epi32(v, v)),
+                            _mm256_add_epi32(h, _mm256_unpackhi_epi32(v, v)),
+                        )
+                    };
+                    let high = _mm256_set1_epi16(-256);
+                    let bg = _mm256_or_si256(
+                        _mm256_srli_epi16::<8>(channel(blue)),
+                        _mm256_and_si256(channel(green), high),
+                    );
+                    let ra = _mm256_or_si256(_mm256_srli_epi16::<8>(channel(red)), high);
+                    let lo = _mm256_unpacklo_epi16(bg, ra);
+                    let hi = _mm256_unpackhi_epi16(bg, ra);
+                    // Each low (high) half has pixels 0..4 (4..8) of its lane.
+                    let p = dst.as_mut_ptr().add(x * 4);
+                    _mm256_storeu_si256(p.cast(), _mm256_permute2x128_si256::<0x20>(lo, hi));
+                    _mm256_storeu_si256(
+                        p.add(32).cast(),
+                        _mm256_permute2x128_si256::<0x31>(lo, hi),
+                    );
+                };
+                row(a, da);
+                row(b, db);
             }
         }
         end
@@ -247,7 +313,9 @@ mod tests {
                 })
                 .collect()
         };
-        for w in [2, 4, 6, 8, 10, 12, 14, 16, 30, 66, 256, 1918, 1920] {
+        for w in [
+            2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 66, 256, 1918, 1920,
+        ] {
             let h = 6;
             let n = w * h;
             let rgb = bytes(n * 3 + 1);
@@ -276,6 +344,21 @@ mod tests {
                 );
             }
             assert_eq!(got, expected);
+            // Exercise the fallback even on AVX2 machines, including rows
+            // where production dispatch would only use full AVX2 blocks.
+            #[cfg(target_arch = "x86_64")]
+            for row in 0..h / 2 {
+                let (a, b) = y[row * w * 2..(row + 1) * w * 2].split_at(w);
+                let uv = &uv[row * w..(row + 1) * w];
+                let mut pair = vec![0x5a; w * 8 + 2];
+                let (da, db) = pair[1..=w * 8].split_at_mut(w * 4);
+                // SAFETY: two complete, equally sized rows on x86-64.
+                let x = unsafe { simd::decode(a, b, uv, da, db) };
+                decode_tail(&a[x..], &uv[x..], &mut da[x * 4..]);
+                decode_tail(&b[x..], &uv[x..], &mut db[x * 4..]);
+                assert_eq!(pair[1..=w * 8], expected[row * w * 8..(row + 1) * w * 8]);
+                assert_eq!([pair[0], pair[w * 8 + 1]], [0x5a; 2]);
+            }
         }
     }
 }
