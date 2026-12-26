@@ -262,6 +262,40 @@ impl Drop for Link {
     }
 }
 
+// Runs only on the dedicated link thread. Runtime::drop joins blocking
+// tasks, including a decoder that may still be inside a driver call.
+// Publish a link failure before that wait so the window can end the grant
+// and start a fresh registration with its own update channels.
+fn run_link<F>(sink: &Events, registration: Result<String, String>, serve: impl FnOnce(String) -> F)
+where
+    F: Future<Output = Result<(), String>>,
+{
+    let failed = |error| {
+        let _ = sink.control.send_blocking(Update::Failed(error));
+    };
+    let id = match registration {
+        Ok(id) => id,
+        Err(error) => return failed(error),
+    };
+    if sink
+        .control
+        .send_blocking(Update::Registered(id.clone()))
+        .is_err()
+    {
+        return;
+    }
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(_) => return failed(LOST.into()),
+    };
+    if let Err(error) = runtime.block_on(serve(id)) {
+        failed(error);
+    }
+}
+
 impl Link {
     pub(super) fn start(session: Session) -> Result<(Self, Updates), String> {
         let (tx, rx) = async_channel::bounded(96);
@@ -271,27 +305,15 @@ impl Link {
         std::thread::Builder::new()
             .name("desktop-live".into())
             .spawn(move || {
-                let run = || -> Result<(), String> {
-                    // Blocking account requests must finish outside the Tokio runtime.
-                    let id = session.register()?;
-                    sink.control
-                        .send_blocking(Update::Registered(id.clone()))
-                        .map_err(|_| LOST)?;
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|_| LOST)?;
-                    runtime.block_on(async {
-                        tokio::select! {
-                            biased;
-                            _=stop.recv()=>Ok(()),
-                            result=serve(&session,&id,rx,&sink)=>result
-                        }
-                    })
-                };
-                if let Err(e) = run() {
-                    let _ = sink.control.send_blocking(Update::Failed(e));
-                }
+                // Blocking account requests must finish outside the Tokio runtime.
+                let sink = &sink;
+                run_link(sink, session.register(), |id| async move {
+                    tokio::select! {
+                        biased;
+                        _=stop.recv()=>Ok(()),
+                        result=serve(&session,&id,rx,sink)=>result
+                    }
+                });
             })
             .map_err(|_| "无法启动实时连接")?;
         Ok((
@@ -398,6 +420,49 @@ pub(super) mod tests {
             rx,
         )
     }
+    #[test]
+    fn registration_failure_reports_once_and_cancellation_stays_quiet() {
+        let (events, updates) = event_channels(4);
+        run_link(&events, Err(INVALID.into()), |_| std::future::ready(Ok(())));
+        assert!(matches!(updates.control.try_recv(), Ok(Update::Failed(e)) if e == INVALID));
+        assert!(updates.control.is_empty());
+
+        let (events, updates) = event_channels(4);
+        run_link(&events, Ok("next".into()), |_| std::future::ready(Ok(())));
+        assert!(matches!(updates.control.try_recv(), Ok(Update::Registered(id)) if id == "next"));
+        assert!(updates.control.is_empty());
+    }
+
+    #[tokio::test]
+    async fn link_failure_precedes_blocking_decoder_shutdown() {
+        let (events, updates) = event_channels(4);
+        let (release, latch) = std::sync::mpsc::channel::<()>();
+        let link = std::thread::spawn(move || {
+            run_link(&events, Ok("old".into()), |_| async move {
+                let (started, ready) = tokio::sync::oneshot::channel();
+                let _decoder = tokio::task::spawn_blocking(move || {
+                    let _ = started.send(());
+                    let _ = latch.recv();
+                });
+                ready.await.unwrap();
+                Err(LOST.into())
+            });
+        });
+
+        let registered = timeout(LIMIT, updates.recv()).await;
+        let failure = timeout(LIMIT, updates.recv()).await;
+        let waiting = !link.is_finished();
+        // Always release before assertions, including on a failed timeout.
+        let _ = release.send(());
+        tokio::task::spawn_blocking(move || link.join().unwrap())
+            .await
+            .unwrap();
+        assert!(matches!(registered, Ok(Ok(Update::Registered(id))) if id == "old"));
+        assert!(matches!(failure, Ok(Ok(Update::Failed(e))) if e == LOST));
+        assert!(waiting);
+        assert!(updates.recv().await.is_err());
+    }
+
     // Use a real pair of WebSocket codecs over memory, never a user's desktop.
     #[tokio::test]
     async fn native_viewer_receives_only_the_accepted_frame_and_sends_control() {
