@@ -4,6 +4,9 @@
 use super::*;
 use std::{collections::HashSet, net::UdpSocket};
 
+const ROUTED_PORT_MIN: u16 = 49_152;
+const MAX_PORT_SAMPLES: usize = 8;
+
 // Tailscale device space, excluding network endpoints, internal services
 // (including Quad100) and tshello. Keep in sync with the signalling server.
 // https://tailscale.com/docs/reference/reserved-ip-addresses
@@ -117,7 +120,29 @@ impl Interface {
             && host != 0
             && host != !self.mask
             && !matches!(ip.octets()[3], 0 | 255)
-            && peer.port() >= 49_152
+            && peer.port() >= ROUTED_PORT_MIN
+    }
+
+    // Some systems allocate ephemeral ports below the routed-peer threshold.
+    // Keep the first socket for on-link use while sampling only OS-assigned
+    // ports. The viewer has to advertise before it knows the host's addresses.
+    fn choose_socket<S>(
+        self,
+        peers: &[SocketAddrV4],
+        sockets: impl Iterator<Item = (S, SocketAddrV4)>,
+    ) -> Option<(S, SocketAddrV4)> {
+        let mut sockets = sockets
+            .take(MAX_PORT_SAMPLES)
+            .filter(|(_, addr)| addr.port() > 1023);
+        let first = sockets.next()?;
+        if first.1.port() < ROUTED_PORT_MIN
+            && self.ip.is_private()
+            && (peers.is_empty() || peers.iter().any(|peer| self.routed(peer)))
+            && let Some(high) = sockets.find(|(_, addr)| addr.port() >= ROUTED_PORT_MIN)
+        {
+            return Some(high);
+        }
+        Some(first)
     }
 
     fn reaches(
@@ -267,6 +292,7 @@ impl Interfaces {
 
     pub(super) fn bind(&self, peers: &[SocketAddrV4]) -> Result<Vec<Candidate>> {
         let preferred: Vec<_> = peers.iter().filter_map(route_to).collect();
+        let runtime = quinn::default_runtime().ok_or(NO_ADAPTER)?;
         let mut local = Vec::new();
         for iface in self.ranked(peers, &preferred) {
             if local.iter().any(|c: &Candidate| c.iface.ip == iface.ip) {
@@ -277,19 +303,25 @@ impl Interfaces {
             if !peers.is_empty() && !peers.iter().any(|addr| iface.reaches(addr, route_to)) {
                 continue;
             }
-            let Ok(endpoint) = Endpoint::client(SocketAddrV4::new(iface.ip, 0).into()) else {
+            let sockets = std::iter::from_fn(|| {
+                let socket = UdpSocket::bind((iface.ip, 0)).ok()?;
+                let std::net::SocketAddr::V4(addr) = socket.local_addr().ok()? else {
+                    return None;
+                };
+                Some((socket, addr))
+            });
+            let Some((socket, addr)) = iface.choose_socket(peers, sockets) else {
                 continue;
             };
-            let Ok(std::net::SocketAddr::V4(addr)) = endpoint.local_addr() else {
+            let Ok(endpoint) = Endpoint::new(Default::default(), None, socket, runtime.clone())
+            else {
                 continue;
             };
-            if addr.port() > 1023 {
-                local.push(Candidate {
-                    endpoint,
-                    iface,
-                    addr,
-                });
-            }
+            local.push(Candidate {
+                endpoint,
+                iface,
+                addr,
+            });
             if local.len() == MAX_ADDRS {
                 break;
             }
@@ -326,6 +358,7 @@ pub(super) struct Candidate {
 pub(super) struct Path {
     pub(super) endpoint: Endpoint,
     pub(super) peers: Vec<SocketAddrV4>,
+    pub(super) on_link_count: usize,
 }
 
 pub(super) struct Matched {
@@ -348,10 +381,12 @@ pub(super) fn matched(local: Vec<Candidate>, peers: &[SocketAddrV4]) -> Result<M
             .collect();
         if !peers.is_empty() {
             peers.sort_by_key(|peer| !candidate.iface.on_link(*peer.ip()));
-            routed_only &= !candidate.iface.on_link(*peers[0].ip());
+            let on_link_count = peers.partition_point(|peer| candidate.iface.on_link(*peer.ip()));
+            routed_only &= on_link_count == 0;
             paths.push(Path {
                 endpoint: candidate.endpoint,
                 peers,
+                on_link_count,
             });
         }
     }
@@ -524,6 +559,26 @@ mod tests {
         assert!(interfaces.parse(&vec![peer.clone(); 5]).is_err());
         assert_eq!(interfaces.parse(&[peer.clone(), peer]).unwrap().len(), 1);
         assert_eq!(interfaces.parse(&["10.0.4.3:12345".into()]), Err(NO_MATCH));
+    }
+
+    #[test]
+    fn routed_offers_prefer_high_ports_but_retain_the_first_usable_socket() {
+        let lan = iface("172.22.7.18", "en0");
+        let local = "172.22.7.22:40001".parse().unwrap();
+        let routed = "172.22.32.9:55331".parse().unwrap();
+        let low = ((), SocketAddrV4::new(lan.ip, 40000));
+        let high = ((), SocketAddrV4::new(lan.ip, 49152));
+        let pool = || [low, high].into_iter();
+        assert_eq!(lan.choose_socket(&[], pool()), Some(high));
+        assert_eq!(lan.choose_socket(&[routed], pool()), Some(high));
+        let mut same_subnet = pool();
+        assert_eq!(lan.choose_socket(&[local], &mut same_subnet), Some(low));
+        assert_eq!(same_subnet.next(), Some(high));
+
+        let mut ports = [((), SocketAddrV4::new(lan.ip, 40002)); MAX_PORT_SAMPLES + 1];
+        ports[0] = low;
+        ports[MAX_PORT_SAMPLES] = high;
+        assert_eq!(lan.choose_socket(&[], ports.into_iter()), Some(low));
     }
 
     #[test]

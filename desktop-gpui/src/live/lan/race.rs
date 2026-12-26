@@ -41,19 +41,31 @@ async fn authenticate(
     Ok(Channel { conn, tx, rx })
 }
 
-// Try each adapter in turn, but do not let a fast overlay handshake
-// pre-empt a second on-link peer that has not even been attempted yet.
+// Round-robin adapters within each group. A routed peer on the first
+// adapter must not get a head start over a neighbor on another adapter.
 pub(super) fn schedule(paths: &[Path]) -> Vec<(&Path, SocketAddrV4, Duration)> {
+    #[derive(PartialEq)]
+    enum Group {
+        OnLink,
+        Routed,
+        Tailnet,
+    }
     let mut plan = Vec::new();
     let mut delay = Duration::ZERO;
-    for overlay in [false, true] {
-        if !plan.is_empty() {
+    for group in [Group::OnLink, Group::Routed, Group::Tailnet] {
+        if group == Group::Tailnet && !plan.is_empty() {
             delay += Duration::from_millis(40);
         }
         for index in 0..MAX_ADDRS {
             for path in paths {
-                if let Some(&addr) = path.peers.get(index)
-                    && candidates::is_tailnet(*addr.ip()) == overlay
+                let (on_link, routed) = path.peers.split_at(path.on_link_count);
+                let peers = if group == Group::Routed {
+                    routed
+                } else {
+                    on_link
+                };
+                if let Some(&addr) = peers.get(index)
+                    && candidates::is_tailnet(*addr.ip()) == (group == Group::Tailnet)
                 {
                     plan.push((path, addr, delay));
                     delay += Duration::from_millis(20);

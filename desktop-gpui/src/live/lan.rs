@@ -390,21 +390,32 @@ pub(super) mod tests {
         let tailnet = "100.66.0.1:51001".parse().unwrap();
         let wired = "192.168.1.1:51002".parse().unwrap();
         let wifi = "192.168.1.2:51003".parse().unwrap();
+        let routed = "172.22.32.9:51004".parse().unwrap();
         let paths = [
             Path {
                 endpoint: bound().0,
                 peers: vec![tailnet],
+                on_link_count: 1,
+            },
+            Path {
+                endpoint: bound().0,
+                peers: vec![routed],
+                on_link_count: 0,
             },
             Path {
                 endpoint: bound().0,
                 peers: vec![wired, wifi],
+                on_link_count: 2,
             },
         ];
         let starts: Vec<_> = race::schedule(&paths)
             .into_iter()
             .map(|(_, peer, delay)| (peer, delay.as_millis()))
             .collect();
-        assert_eq!(starts, [(wired, 0), (wifi, 20), (tailnet, 80)]);
+        assert_eq!(
+            starts,
+            [(wired, 0), (wifi, 20), (routed, 40), (tailnet, 100)]
+        );
         assert_eq!(race::schedule(&paths[..1])[0].2, Duration::ZERO);
     }
 
@@ -451,10 +462,12 @@ pub(super) mod tests {
             vec![Path {
                 endpoint: host,
                 peers: vec![viewer_addr],
+                on_link_count: 1,
             }],
             vec![Path {
                 endpoint: viewer,
                 peers: vec![host_addr],
+                on_link_count: 1,
             }],
             mismatch,
         )
@@ -471,10 +484,12 @@ pub(super) mod tests {
             vec![Path {
                 endpoint: host,
                 peers: vec![silent_viewer_addr, viewer_addr],
+                on_link_count: 2,
             }],
             vec![Path {
                 endpoint: viewer,
                 peers: vec![silent_host_addr, host_addr],
+                on_link_count: 2,
             }],
             false,
         )
@@ -495,20 +510,24 @@ pub(super) mod tests {
                 Path {
                     endpoint: a,
                     peers: vec![vc],
+                    on_link_count: 1,
                 },
                 Path {
                     endpoint: b,
                     peers: vec![vd],
+                    on_link_count: 1,
                 },
             ],
             vec![
                 Path {
                     endpoint: d,
                     peers: vec![hb],
+                    on_link_count: 1,
                 },
                 Path {
                     endpoint: c,
                     peers: vec![ha],
+                    on_link_count: 1,
                 },
             ],
             false,
@@ -534,10 +553,12 @@ pub(super) mod tests {
         let host_paths = vec![Path {
             endpoint: host.clone(),
             peers: vec![viewer_addr],
+            on_link_count: 1,
         }];
         let viewer_paths = vec![Path {
             endpoint: viewer,
             peers: vec![host_addr],
+            on_link_count: 1,
         }];
         timeout(Duration::from_secs(2), async {
             let (a, b) = tokio::join!(
