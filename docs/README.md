@@ -19,6 +19,7 @@
 | 编译 Windows 启动器、测试和核验原版分发包 | [Windows 构建和验证](06-build/01-windows.md) |
 | 下载原生客户端、核对源码提交和查看离线启动结果 | [多平台源码构建](06-build/02-source.md) |
 | 核对当前源码、Windows 启动器和候选版本的检查范围 | [本轮变更与回归范围](08-progress/04-current.md) |
+| 排查同网中转、1080p 滚动卡顿、缩放模糊或断线后无法关闭 | [Windows 双机实测与复验步骤](08-progress/07-desktop-lab.md) |
 | 查阅已发布版本的历史验证与影响范围 | [客户端变更记录](08-progress/01-changelog.md) · [历史回归范围](08-progress/02-regression.md) |
 | 历史预发行版与校验 | [beta.11 版本说明](08-progress/06-beta11.md) · [历史 beta.10](08-progress/05-beta10.md) · [历史 beta.9](08-progress/03-beta9.md) |
 | 维护代码与文档 | [开发约定](../AGENTS.md) · [文档规则](00-doc-rules.md) |
@@ -33,7 +34,10 @@
 - [Windows 硬件编码离线验证](../desktop-gpui/tools/mf-probe/README.md)记录合成画面、硬件编解码边界和码率实测。
 - [TailRemote 会话码率](07-inspired/projects/tailremote.md)与 [KuKu Remote 网络配置](07-inspired/projects/kuku-remote.md)分别记录传输反馈和按路径设置带宽的源码参考。
 - [ICE 候选配对](07-inspired/projects/ice.md)与 [Tailscale 路径判断](07-inspired/projects/tailscale.md)说明跨子网握手与中转位置的区别。
-- [Sunshine 采集节奏](07-inspired/projects/sunshine.md)与 [WebRTC 采集回退](07-inspired/projects/webrtc.md)说明 Windows 桌面读回、光标和停更复查。
+- [Sunshine 采集节奏](07-inspired/projects/sunshine.md)与 [WebRTC 采集回退和带宽反馈](07-inspired/projects/webrtc.md)说明 Windows 桌面读回、光标、停更复查和中转积压。
+- [AnyDesk 显示设置](07-inspired/projects/anydesk.md)与 [ToDesk 文字色度和运动帧率](07-inspired/projects/todesk.md)说明怎样分别核对显示比例、压缩和网络路径。
+- [UU 远程的画质控制与连接读数](07-inspired/projects/uu-remote.md)对照设置值和实际传输指标，区分正常静态补画与会话内视频停用。
+- [Moonlight 的帧节奏与窗口缩放](07-inspired/projects/moonlight.md)和 [Parsec 的文字清晰度与延迟读数](07-inspired/projects/parsec.md)对照小字发虚和滚动不顺时的诊断方法。
 - [RDP 图形更新](07-inspired/projects/rdp.md)说明底图确认、垂直位移复用和补画边界。
 - [CrossDesk 体验参考](07-inspired/projects/crossdesk.md)说明请求耗时的含义和适用范围。
 - RustDesk 上游的[中文贡献指南](CONTRIBUTING-ZH.md)和[中文行为准则](CODE_OF_CONDUCT-ZH.md)保留原项目的流程与联系方式。LumaPier 的一般问题请在[本仓提交](https://github.com/xjfyt/LumaPier/issues)，请先移除个人资料、设备标识和完整配置。安全问题请按[报告指南](SECURITY.md)私下沟通。

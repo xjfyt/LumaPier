@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行客户端试用和选包指南<br>
 > **对应代码** — [桌面客户端](../../desktop-gpui/README.md) · [移动构建](../../.github/workflows/lumapier-source.yml) · [制品验收](../../.github/workflows/lumapier-verify.yml)<br>
 > **维护提示** — 下载入口、包名、签名、安装行为或平台验证范围变化时更新本页。<br>
-> **最后验证** — 2026-12-22（v0.1.2 发行附件、v0.1.3 首轮源码与本地改动核对）
+> **最后验证** — 2026-12-26（区分公开版、源码基线和双机测试版本）
 
 ## 一、选择适合设备的包
 
@@ -19,7 +19,9 @@
 
 请在主控和被控电脑上都安装 v0.1.2，并确认站点支持桌面协议 v2。
 
-**源码与发行版的区别**　[v0.1.3 首轮源码](https://github.com/xjfyt/LumaPier/commit/2330074afd9375ab614f1b64e0df3632f702e289)已推送，尚未公开发行。「1080p 清晰」、按设备保存画质、原屏与实收对照、发送文件队列均属于这次源码改动。后续多网卡直连、区域编码、手动带宽和新版控制中心仍在本地开发，未包含在该提交或公开安装包中。
+**源码与发行版的区别**　[v0.1.3 首轮源码](https://github.com/xjfyt/LumaPier/commit/2330074afd9375ab614f1b64e0df3632f702e289)已推送，尚未公开发行。「1080p 清晰」、按设备保存画质、原屏与实收对照、发送文件队列均属于这次源码改动。[源码基线 f6cbd8179](https://github.com/xjfyt/LumaPier/commit/f6cbd8179702f413207f91f06b7d7d4e30058035)已经包含多网卡候选、区域编码、手动带宽、新版控制中心和 Windows H.264。双向私网直连与新的采集、读回和断线恢复另见[开发版双机实测](../08-progress/07-desktop-lab.md)。
+
+**核对同版本开发包**　源码基线和后续开发包都显示 0.1.3。Windows 上先按随包的 `SHA256SUMS` 核对两台电脑的 ZIP。选择不在使用的时段，从两端托盘退出原客户端，再从各自的新目录启动同一份解压包。可通过任务管理器的「打开文件所在的位置」核对当前路径，在两个目录分别用 `Get-FileHash .\LumaPier.exe -Algorithm SHA256` 比较主程序。ZIP 不注册协议，与安装版共用当前 Windows 用户的设置和身份。需要隔离时使用单独的 Windows 测试用户。无站点预设时先在「网络设置」填写自己的 HTTPS 站点。
 
 如需测试构建，从 [LumaPier 桌面构建](https://github.com/xjfyt/LumaPier/actions/workflows/lumapier-gpui.yml)选择可信的 `master` 提交，确认对应平台作业通过。在「制品」中下载对应条目，解开外层 ZIP，先对照 `SHA256SUMS` 核对准备使用的文件。
 

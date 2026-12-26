@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行预发行版核对表<br>
 > **对应代码** — 对照客户端基线 [41fb7b97](https://github.com/xjfyt/LumaPier/commit/41fb7b97178c0d233849f3e8679b048f061f1ced)<br>
 > **维护提示** — 更换构建来源、平台、工具版本、预设或打包流程时逐项复核。<br>
-> **最后验证** — 2026-12-22（桌面开发版，原有交付路径保留历史记录）
+> **最后验证** — 2026-12-26（Windows 桌面开发版，原有交付路径保留历史记录）
 
 ## 一、已有运行路径
 
@@ -75,5 +75,26 @@
 - Windows 运行 `cargo test --release --locked rolling_desktop_paced -- --ignored --nocapture`。设置环境变量 `LUMAPIER_FRAME_TRACE=1` 可得到逐帧微秒计时、载荷和帧类型。再设置 `LUMAPIER_FRAME_SOAK=1` 可将测试切换为两组 68 秒长测，设置 `LUMAPIER_FRAME_QUIC=1` 则使用本机双向 QUIC 通道测试两档 60 帧配置，可和长测组合。测试结束后移除变量。对比首帧、全程和去掉前四秒的帧率、码率、P99、最大间隔及超过 100 毫秒的次数。
 - `rolling_desktop_hybrid_roundtrip` 比较固定序列画质，`lost_picture_recovers` 验证缺帧后的主动恢复。测试需使用支持 Media Foundation 硬编的 Windows 机器。额外检查无硬解时的回退、竖屏缩放、光标变化、停止滚动补清晰图和物理屏幕变更。
 - 测量两端实际版本、协商编码和传输路径。用同一份桌面内容对比静置、滚动、拖窗、短暂停顿，分别记录线路吞吐、按键到可见反馈的延迟以及断开耗时。macOS 默认与 `macos-avc` 构建分开验证，不能用本地编解码数据替代这些结果。
+
+## 十、Windows 双机反馈到的三类问题
+
+本节以 `f6cbd8179` 为起点，路径相对 `desktop-gpui`，Rust 源文件相对 `desktop-gpui/src`。区别代码测试和[两台电脑实际运行的轮次](07-desktop-lab.md)。保留原站点授权、旧客户端协商与单帧上限。
+
+| 变更路径 | 原因与回归范围 |
+| --- | --- |
+| `live/lan.rs`、`live/lan/{candidates,race}.rs` | 可路由的不同私网子网、虚拟网卡和单向握手会导致长期中转。验证同网段优先、双方发起、同时成功选同一路、超时回退与地址范围 |
+| `live/transport.rs`、`live/transport/route.rs`、`live/transport/route/{burst,recovery,transit}.rs` | 缺帧后过早停用视频或重放旧输入会加剧卡顿。覆盖中转和直连切换、迟到帧、底图确认、旧端协商、按键释放、匹配样本的有效期、JPEG 与关键帧分段后不跨段估速、连续突发上限和出队字节归还 |
+| `live/transport/route/backlog.rs`、`live/avc.rs`、`live/avc/decode.cpp` | 连续等待显卡读回会阻塞预绘。检查每张预测帧都送入解码器、最多合并三张、读回图及其后续参考逐字节一致、软件路径和失败回退。单次抖动与没有排队的慢帧不触发切换 |
+| `live/avc/color.rs` | 对照 AVX2、SSE2 与标量版的 BGRA 输出。检查全范围色度、行尾、未对齐地址、边界哨兵以及超过 1080p 像素总量的回退 |
+| `live/windows.rs`、`live/windows/{duplication,rows,scale}.rs` | 主屏 GDI 采集和缩图影响滚动。检查 DXGI、GDI 回退、鼠标与静止复查、尺寸及行跨度、旋转与不支持的输出。多屏切换和受保护桌面仍待实机验证 |
+| `live/host.rs`、`live/host/pacer.rs`、`live/host/rate.rs`、`live/host/rate/feedback.rs` | 避免将本轮刚提交的画面算作积压，限制慢链路的在途帧。覆盖手动带宽、自动调节、补画、静置、提前采样、在途字节辅助判断、降档后第二次提速的最大视频帧、回声时间和截止时间、重新降档与纯 JPEG 低速确认 |
+| `live/host/encoder.rs`、`live/host/encoder/updates.rs`、`live/avc.rs`、`live/avc/{motion.rs,encode.cpp}` | 小字彩边、负载突增和频繁重建编码器。检查静止补画色度、超限缓冲、增量兼容、可解码的首帧、升降码率、复用失败时重建和无硬件回退 |
+| `live/avc/encode.cpp`、`live/avc/motion.rs` | 创建输入纹理偶发超时。检查普通异步启动、弱网首屏、调速重建、分配器不可用或已满、归还后继续出图、独立关键帧前后的图像顺序和故障后不再复用 |
+| `live/avc/{encode.cpp,motion.rs}`、`live/host/encoder/updates/motion_test.rs` | 硬编线程晚醒后可能整段改发 JPEG。检查普通帧到期时已有输出、空队列、强制关键帧、时间戳、驱动退出顺序、降档重建期间的新请求、二次退避上限、稳定出帧和末十秒的视频数量 |
+| `live/transport.rs`、`live/transport/route.rs`、`live/transport/route/recovery_loopback.rs` | 主控窗口繁忙或旧设备仍在释放。验证统计单独唤醒、控制优先、换会话、阻塞解码器退出前交付断线，以及首图解码慢于静止期限后的丢帧恢复 |
+| `chrome.rs`、`ui.rs`、`resident.rs`、`detail.rs`、`live.rs` | 断线或全屏后标题栏点击失效。检查设备页、进入桌面按钮、会话页 ×、系统关闭、托盘与全屏还原。确认结束后不保留画面和待发送输入 |
+| `live/screen.rs`、`live/screen/{panel,toolbar,prepaint,click_tests,pointer_tests}.rs`、`live/fit.rs`、`live/fit/area.rs` | 明确接收、解码、预绘、缩放与中转原因。覆盖静止无新图、等待 JPEG、H.264 停用与重新连接、复制信息脱敏、高 DPI 边缘、黑边、显示切换、静态重算和纹理回收 |
+| `Cargo.toml`、`live/office.rs`、`tools/.gitattributes`、`tools/office*`、`tools/test_office_stats.py` | 在相同离线页面复验基线和新版。独立验证标记解析、计时边界、重复帧和不完整样本，确保默认构建无观测入口 |
+| `packaging/{windows.ps1,unix.sh,check_client.py,test_check_client.py}` | 防止带观测入口或实验原生对象的构建进入安装包。覆盖正常程序、带开关的反例及字节编码。Windows 核对实物，Unix 只检查脚本和公共检查器 |
 
 [复验方法与样本边界](04-current.md) · [返回文档中心](../README.md)
