@@ -327,6 +327,7 @@ struct Active {
     modern: bool,
     decoder: Option<Decoder>,
     direct: Option<Direct>,
+    input_epoch: u64,
     start: Instant,
     sample: Instant,
     bytes: u64,
@@ -367,6 +368,7 @@ impl Active {
             feedback: modern && ext.feedback,
             modern,
             direct,
+            input_epoch: 0,
             stats,
             decoder: viewer.then(|| {
                 Decoder::start(
@@ -533,6 +535,16 @@ impl Active {
             d.micros.store(0, Ordering::Relaxed);
         }
     }
+    fn announce_path(&mut self, sink: &Events) -> Result<(), &'static str> {
+        if self.decoder.is_some() {
+            // While the direct writer was blocked, gestures may have queued
+            // upstream of the route. Invalidate them before switching writers.
+            self.input_epoch = self.input_epoch.wrapping_add(1);
+            sink.try_send(Update::InputReset(self.sid.clone(), self.input_epoch))
+        } else {
+            sink.try_send(Update::Path(self.sid.clone(), self.stats.path))
+        }
+    }
     fn fallback(&mut self, sink: &Events, notify: bool) -> Reply {
         let Some(conn) = self.direct.take() else {
             return Ok(None);
@@ -550,8 +562,8 @@ impl Active {
                 },
             )?;
         }
-        if self.decoder.is_none() {
-            sink.try_send(Update::Path(self.sid.clone(), MediaPath::Relay))?;
+        if self.decoder.is_none() || conn.active {
+            self.announce_path(sink)?;
         }
         // A peer's relay message has no error detail. The one-shot sender
         // is consumed only when we receive its candidates for this grant.
@@ -724,11 +736,12 @@ impl<'a> Route<'a> {
                 a.reset_sample();
                 a.stats.path = path;
                 a.stats.negotiating = false;
+                // Input state changes on both ends. This event must survive
+                // even if the best-effort stats update below is dropped.
+                a.announce_path(self.sink)?;
                 if a.decoder.is_some() {
                     let _ = self.sink.try_send(Update::Stats(a.sid.clone(), a.stats));
-                }
-                if a.decoder.is_none() {
-                    self.sink.try_send(Update::Path(a.sid.clone(), path))?;
+                } else {
                     // Clear possible modifiers left on the slower relay before cutover.
                     return forward(
                         self.sink,
@@ -782,6 +795,31 @@ impl<'a> Route<'a> {
     }
     pub(super) fn outgoing(&mut self, msg: Outbound) -> Reply {
         match msg {
+            Outbound::Input { sid, epoch, event } => {
+                let Some(a) = &mut self.active else {
+                    return Ok(None);
+                };
+                if a.sid != sid || a.decoder.is_none() || a.input_epoch != epoch {
+                    return Ok(None);
+                }
+                let value = json!({"type":"input","sid":sid,"event":event}).to_string();
+                if let Some(d) = &mut a.direct
+                    && d.active
+                {
+                    match d.send.try_send(value.into_bytes()) {
+                        Ok(()) => {}
+                        Err(async_channel::TrySendError::Full(packet)) => {
+                            d.pending_input =
+                                Some((Instant::now() + Duration::from_millis(250), packet));
+                        }
+                        Err(async_channel::TrySendError::Closed(_)) => {
+                            return a.fallback(self.sink, true);
+                        }
+                    }
+                    return Ok(None);
+                }
+                Ok(Some(Message::text(value)))
+            }
             Outbound::Signal(value) => {
                 let sid = value["sid"].as_str();
                 match value["type"].as_str() {
@@ -801,29 +839,8 @@ impl<'a> Route<'a> {
                         }
                         self.accepted = false;
                     }
-                    Some("input") => {
-                        let Some(a) = &mut self.active else {
-                            return Ok(None);
-                        };
-                        if Some(a.sid.as_str()) != sid || a.decoder.is_none() {
-                            return Ok(None);
-                        }
-                        if let Some(d) = &mut a.direct
-                            && d.active
-                        {
-                            match d.send.try_send(value.to_string().into_bytes()) {
-                                Ok(()) => {}
-                                Err(async_channel::TrySendError::Full(packet)) => {
-                                    d.pending_input =
-                                        Some((Instant::now() + Duration::from_millis(250), packet));
-                                }
-                                Err(async_channel::TrySendError::Closed(_)) => {
-                                    return a.fallback(self.sink, true);
-                                }
-                            }
-                            return Ok(None);
-                        }
-                    }
+                    // Inputs must carry the local route epoch above.
+                    Some("input") => return Ok(None),
                     _ => {}
                 }
                 Ok(Some(Message::text(value.to_string())))
@@ -1114,6 +1131,14 @@ mod tests {
 
     fn receive(route: &mut Route<'_>, signal: serde_json::Value) -> Option<Message> {
         route.incoming(Message::text(signal.to_string())).unwrap()
+    }
+
+    fn command(sid: &str, epoch: u64, event: Input) -> Outbound {
+        Outbound::Input {
+            sid: sid.into(),
+            epoch,
+            event,
+        }
     }
 
     fn connected(
@@ -1554,14 +1579,14 @@ mod tests {
             for x in 0..64 {
                 assert!(
                     route
-                        .outgoing(Outbound::Signal(input(x)))
+                        .outgoing(command(&sid, 0, Input::Move { x, y: 20 }))
                         .unwrap()
                         .is_none()
                 );
             }
             assert!(
                 route
-                    .outgoing(Outbound::Signal(release.clone()))
+                    .outgoing(command(&sid, 0, Input::Release))
                     .unwrap()
                     .is_none()
             );
@@ -1595,21 +1620,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn viewer_cutovers_survive_dropped_stats() {
+        let (events, updates) = event_channels(1);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let packets = connected(&mut route, &sid, true);
+        let active = route.active.as_mut().unwrap();
+        active.direct.as_mut().unwrap().active = false;
+        active.stats.path = MediaPath::Relay;
+        active.stats.negotiating = true;
+        // Only one slot per transition: the input reset must win over stats.
+        route
+            .on_lan(Some(Notice::Connected(MediaPath::Lan)))
+            .unwrap();
+        assert!(matches!(
+            updates.control.try_recv(),
+            Ok(Update::InputReset(id, 1)) if id == sid
+        ));
+        let send = |route: &mut Route<'_>, epoch| {
+            route
+                .outgoing(command(&sid, epoch, Input::Release))
+                .unwrap()
+        };
+        assert!(send(&mut route, 0).is_none() && packets.is_empty());
+        assert!(send(&mut route, 1).is_none());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&packets.try_recv().unwrap()).unwrap(),
+            json!({"type":"input","sid":sid,"event":Input::Release})
+        );
+        route.on_lan(None).unwrap();
+        assert!(matches!(
+            updates.control.try_recv(),
+            Ok(Update::InputReset(id, 2)) if id == sid
+        ));
+        assert!(send(&mut route, 0).is_none());
+        assert!(send(&mut route, 1).is_none());
+        assert!(send(&mut route, 2).is_some());
+    }
+
+    #[tokio::test]
+    async fn legacy_relay_and_failed_negotiation_keep_initial_input() {
+        for pending in [false, true] {
+            let (events, _updates) = event_channels(8);
+            let mut route = Route::new("1234567890", &events);
+            let sid = uuid::Uuid::new_v4().to_string();
+            if pending {
+                let _packets = connected(&mut route, &sid, true);
+                let active = route.active.as_mut().unwrap();
+                active.direct.as_mut().unwrap().active = false;
+                active.stats.path = MediaPath::Relay;
+                active.stats.negotiating = true;
+                route.on_lan(None).unwrap();
+            } else {
+                route.ready = true;
+                route.waiting = Some(sid.clone());
+                receive(&mut route, json!({"type":"started","sid":sid}));
+            }
+            let msg = route
+                .outgoing(command(&sid, 0, Input::Release))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(msg.to_text().unwrap()).unwrap(),
+                json!({"type":"input","sid":sid,"event":Input::Release})
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn stalled_input_times_out_to_relay_without_replaying_old_commands() {
         let (events, _updates) = event_channels(8);
         let mut route = Route::new("1234567890", &events);
         let sid = uuid::Uuid::new_v4().to_string();
         let packets = connected(&mut route, &sid, true);
-        let input = json!({"type":"input","sid":sid,"event":Input::Release});
         for _ in 0..=64 {
             assert!(
                 route
-                    .outgoing(Outbound::Signal(input.clone()))
+                    .outgoing(command(&sid, 0, Input::Release))
                     .unwrap()
                     .is_none()
             );
         }
         assert!(!route.can_send());
+        // These may be behind the pending packet in the UI's upstream FIFO.
+        let queued = command(
+            &sid,
+            0,
+            Input::Key {
+                key: "c".into(),
+                down: true,
+            },
+        );
+        let end = Outbound::Signal(json!({"type":"end","sid":sid}));
         let next = timeout(Duration::from_secs(2), route.next_lan())
             .await
             .unwrap();
@@ -1620,6 +1722,9 @@ mod tests {
             json!({"type":"relay","sid":sid})
         );
         assert!(route.can_send() && packets.is_closed());
+        assert!(route.outgoing(queued).unwrap().is_none());
+        assert!(route.outgoing(end).unwrap().is_some());
+        assert!(route.active.is_none());
     }
 
     fn still(sid: &str, width: u32, base: Option<u32>) -> Vec<u8> {
@@ -1952,9 +2057,7 @@ mod tests {
         assert!(route.active.is_none());
         assert!(
             route
-                .outgoing(Outbound::Signal(
-                    json!({"type":"input","sid":sid,"event":Input::Release})
-                ))
+                .outgoing(command(&sid, 0, Input::Release))
                 .unwrap()
                 .is_none()
         );

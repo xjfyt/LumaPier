@@ -151,6 +151,7 @@ pub(super) struct Live {
     regions: bool,
     atlas: bool,
     stats: Stats,
+    input_epoch: u64,
     controls: screen::Controls,
     image: Option<Arc<RenderImage>>,
     #[cfg(feature = "office-observer")]
@@ -167,8 +168,11 @@ impl Live {
         self.phase == Phase::Viewing
     }
     fn signal(&self, v: serde_json::Value) -> bool {
+        self.enqueue(Outbound::Signal(v))
+    }
+    fn enqueue(&self, message: Outbound) -> bool {
         if let Some(link) = &self.link {
-            if link.tx.try_send(Outbound::Signal(v)).is_ok() {
+            if link.tx.try_send(message).is_ok() {
                 return true;
             }
             // Never drop the last key or button release on a congested link.
@@ -188,7 +192,11 @@ impl Live {
     }
     fn send_input(&self, event: Input) {
         if self.viewing() && !self.watch {
-            self.signal(json!({"type":"input","sid":self.sid,"event":event}));
+            self.enqueue(Outbound::Input {
+                sid: self.sid.clone(),
+                epoch: self.input_epoch,
+                event,
+            });
         }
     }
     fn auto_accept(&self) -> bool {
@@ -223,6 +231,7 @@ impl Live {
         self.same = false;
         self.watch = false;
         self.controls = Default::default();
+        self.input_epoch = 0;
         self.stats = Stats::default();
         self.modern = false;
         self.regions = false;
@@ -488,6 +497,14 @@ impl Desktop {
             Update::Path(sid, path) if sid == self.live.sid => {
                 if let Some(host) = &self.live.sharing {
                     host.path(path);
+                }
+            }
+            Update::InputReset(sid, epoch) if self.live.viewing() && self.live.sid == sid => {
+                self.live.input_epoch = epoch;
+                if !self.live.watch {
+                    // The host released its keys at cutover. Forget the old
+                    // drag and let the next physical event sync modifiers.
+                    self.clear_live_input();
                 }
             }
             Update::Message(Signal::AvcRefresh { sid }) if self.live.sid == sid => {

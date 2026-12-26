@@ -118,6 +118,7 @@ pub(super) enum Update {
     Stats(String, Stats),
     Message(Signal),
     Path(String, MediaPath),
+    InputReset(String, u64),
     Image(String, Arc<RenderImage>, Option<(u32, u32)>),
     HostFailure(String, String),
     Failed(String),
@@ -189,6 +190,13 @@ fn event_channels(capacity: usize) -> (Events, Updates) {
 
 pub(super) enum Outbound {
     Signal(serde_json::Value),
+    // Local epochs invalidate queued gestures on a path change. Never
+    // include the epoch in either the QUIC or relay wire format.
+    Input {
+        sid: String,
+        epoch: u64,
+        event: Input,
+    },
     Frame(Vec<u8>),
     Chunk(Vec<u8>),
 }

@@ -309,17 +309,15 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
     assert!(actions.is_empty());
     click(&mut cx, h, 460., 360.);
     let mut buttons = Vec::new();
-    while let Ok(Outbound::Signal(msg)) = actions.try_recv() {
-        if msg["event"]["kind"] == "button" {
-            buttons.push(msg["event"].clone());
+    while let Ok(Outbound::Input { event, .. }) = actions.try_recv() {
+        if let crate::live::Input::Button { x, y, down, .. } = event {
+            buttons.push((x, y, down));
         }
     }
     assert_eq!(buttons.len(), 2);
-    assert_eq!(buttons[0]["down"], true);
-    assert_eq!(buttons[1]["down"], false);
-    for a in ["x", "y"] {
-        assert!(buttons[0][a].as_u64().unwrap().abs_diff(32768) < 80);
-    }
+    assert!(buttons[0].2 && !buttons[1].2);
+    assert!(buttons[0].0.abs_diff(32768) < 80);
+    assert!(buttons[0].1.abs_diff(32768) < 80);
     cx.update(|cx| {
         app.update(cx, |v, cx| {
             v.live.controls.diagnostics = true;

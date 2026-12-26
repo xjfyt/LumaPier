@@ -1,13 +1,17 @@
 use super::Desktop;
-use crate::live::{Outbound, Phase, transport::tests::test_link};
+use crate::live::{MediaPath, Outbound, Phase, Stats, Update, transport::tests::test_link};
 use gpui_kit::{
-    AppContext, Bounds, Context, HeadlessAppContext, Modifiers, MouseButton, MouseMoveEvent,
-    RenderImage, point, px, size,
+    AppContext, Bounds, Context, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
+    MouseMoveEvent, RenderImage, point, px, size,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 fn inputs(run: impl FnOnce(&mut Desktop, &mut Context<Desktop>)) -> Vec<Value> {
+    packets(run).into_iter().map(|(_, event)| event).collect()
+}
+
+fn packets(run: impl FnOnce(&mut Desktop, &mut Context<Desktop>)) -> Vec<(u64, Value)> {
     let mut cx = HeadlessAppContext::with_asset_source(
         Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
         Arc::new(gpui_kit_assets::Assets),
@@ -37,8 +41,8 @@ fn inputs(run: impl FnOnce(&mut Desktop, &mut Context<Desktop>)) -> Vec<Value> {
         })
         .unwrap();
     let mut events = Vec::new();
-    while let Ok(Outbound::Signal(msg)) = actions.try_recv() {
-        events.push(msg["event"].clone());
+    while let Ok(Outbound::Input { event, epoch, .. }) = actions.try_recv() {
+        events.push((epoch, json!(event)));
     }
     events
 }
@@ -53,6 +57,52 @@ fn motion(x: f32, pressed_button: Option<MouseButton>) -> MouseMoveEvent {
 
 fn button(x: u16, button: u8, down: bool) -> Value {
     json!({"kind":"button","x":x,"y":u16::MAX - x,"button":button,"down":down})
+}
+
+#[test]
+fn cutover_cancels_a_drag_and_resyncs_ctrl_on_the_next_shortcut() {
+    let events = packets(|v, cx| {
+        v.live.sid = "current".into();
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        v.live_button(point(px(0.), px(100.)), 0, true, ctrl);
+        v.live.controls.pending = Some((123, 456));
+        v.receive_live(Update::InputReset("stale".into(), 1), cx);
+        let stats = Stats {
+            path: MediaPath::Lan,
+            ..Default::default()
+        };
+        v.receive_live(Update::Stats("current".into(), stats), cx);
+        assert_eq!(v.live.input_epoch, 0);
+        assert!(v.live.controls.buttons[0]);
+        v.receive_live(Update::InputReset("current".into(), 1), cx);
+        assert!(v.live.controls.pending.is_none());
+        assert!(!v.live.controls.buttons[0]);
+        // This up belongs to the abandoned drag, not a new click.
+        v.live_button(point(px(100.), px(0.)), 0, false, ctrl);
+        v.receive_live(Update::InputReset("current".into(), 2), cx);
+        assert_eq!(v.live.input_epoch, 2);
+        let stroke = Keystroke {
+            key: "c".into(),
+            modifiers: ctrl,
+            ..Default::default()
+        };
+        v.live_key(&stroke, true, cx);
+        v.live_key(&stroke, false, cx);
+    });
+    let ctrl = json!({"kind":"key","key":"control","down":true});
+    assert_eq!(
+        events,
+        [
+            (0, ctrl.clone()),
+            (0, button(0, 0, true)),
+            (2, ctrl),
+            (2, json!({"kind":"key","key":"c","down":true})),
+            (2, json!({"kind":"key","key":"c","down":false})),
+        ]
+    );
 }
 
 #[test]

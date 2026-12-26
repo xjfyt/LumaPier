@@ -130,7 +130,7 @@ impl Desktop {
             && self.live.image.is_some()
     }
 
-    pub(crate) fn release_live_input(&mut self) {
+    pub(super) fn clear_live_input(&mut self) -> bool {
         let controls = &mut self.live.controls;
         let held = !controls.keys.is_empty() || controls.buttons.contains(&true);
         controls.grab = None;
@@ -139,7 +139,11 @@ impl Desktop {
         controls.buttons.fill(false);
         controls.wheel = 0.;
         controls.reset_motion();
-        if held && !self.live.watch && self.live.image.is_some() {
+        held
+    }
+
+    pub(crate) fn release_live_input(&mut self) {
+        if self.clear_live_input() && !self.live.watch && self.live.image.is_some() {
             self.live.send_input(Input::Release);
         }
     }
