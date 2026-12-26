@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 binary="$PWD/target/release/LumaPier"
 [[ -x "$binary" ]] || { echo 'Run cargo build --release --locked first.' >&2; exit 1; }
+python3 packaging/check_client.py "$binary"
 version=$(cargo metadata --locked --no-deps --format-version 1 |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
 [[ "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo 'Expected a numeric package version' >&2; exit 1; }

@@ -198,6 +198,8 @@ Windows 和 macOS 登录页默认开启「在此电脑保持登录」，也可�
 
 运行 `cargo build --locked --release`。输出为 `target/release/LumaPier.exe` 或 `target/release/LumaPier`。按目标系统选择打包命令，制品及 `SHA256SUMS` 在 `target/packages/release/`。使用默认 Cargo 目标目录。
 
+测试副本和计时构建要使用独立的 `--target-dir`，避免复用其他源码目录生成的原生对象。打包前会[检查主程序](packaging/check_client.py)是否含已知计时或实验开关。若因复用测试缓存被拦截，先在本目录运行 `cargo clean --release -p lumapier-desktop`，再按上面的命令从默认功能重新构建。
+
 | 系统 | 打包命令 | 制品与安装方式 |
 | --- | --- | --- |
 | Windows x64 | `pwsh -NoProfile -File packaging/windows.ps1` | 双击 `LumaPierSetup.exe` 进入中文安装向导。也可使用同包的 `LumaPier.msi` 或解压便携版 ZIP |

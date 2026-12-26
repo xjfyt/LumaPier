@@ -4,6 +4,8 @@ param([ValidateSet('debug', 'release')][string]$Profile = 'release')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $client = Get-Item -LiteralPath "$root/target/$Profile/LumaPier.exe"
+& python -X utf8 "$PSScriptRoot/check_client.py" $client.FullName
+if ($LASTEXITCODE) { throw 'Desktop client preflight failed' }
 $icon = Get-Item -LiteralPath "$root/../res/icon.ico"
 $license = Get-Item -LiteralPath "$root/../LICENCE"
 $version = (cargo metadata --manifest-path "$root/Cargo.toml" --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
