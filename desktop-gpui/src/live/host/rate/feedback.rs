@@ -2,9 +2,12 @@
 //! completed messages, so this cannot infer packet loss or one-way delay.
 //! Compare each report with bytes admitted locally over the same interval
 //! and require a trend before changing the budget.
-use super::{Duration, Instant, Profile, bytes_per_second};
+use super::{AUTO_WAIT, Duration, Instant, Profile, bytes_per_second};
 
 const EXPIRE: Duration = Duration::from_secs(3);
+const REPEATED_CUT: Duration = Duration::from_secs(15);
+const RAISE_GUARD: Duration = Duration::from_secs(20);
+const COLLAPSE_RATIO: f64 = 0.35;
 const FLOOR: f64 = 600_000. / 8.;
 const CEILING: f64 = 25_000_000. / 8.;
 
@@ -73,6 +76,8 @@ pub(super) struct Delivery {
     slow: u8,
     healthy: u8,
     last_cut: Option<Instant>,
+    video_raises: Option<u8>,
+    peak_video: usize,
     retry: Option<Instant>,
     skip_report: bool,
     drain_until: Option<Instant>,
@@ -89,12 +94,37 @@ impl Delivery {
         self.target = Some(target.max(FLOOR));
         self.slow = 0;
         self.healthy = 0;
+        self.video_raises = video.then_some(0);
+        self.peak_video = 0;
         if video {
             let repeated = self
                 .last_cut
-                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(15));
+                .is_some_and(|at| now.saturating_duration_since(at) < REPEATED_CUT);
             self.last_cut = Some(now);
             self.retry = Some(now + Duration::from_secs(if repeated { 10 } else { 5 }));
+        }
+    }
+
+    // Two 20% increases exceed the encoder's 4/3 restart threshold.
+    // A restart can stall delivery even on a moderate link if a single
+    // frame has already cost more than a full pacing interval. Count the
+    // next healthy report as the first of two again while transit remains
+    // slow. Measure the deadline from the cut, independent of backlog.
+    pub(super) fn defer_video_raise(&mut self, p: Profile, now: Instant) {
+        if self.video_raises == Some(1)
+            && self.sent.video > 0
+            && self.sent.video * 4 >= self.sent.frames * 3
+            && self.target.is_some_and(|rate| {
+                let baseline = bytes_per_second(p);
+                rate < baseline
+                    && (rate <= baseline * COLLAPSE_RATIO
+                        || self.peak_video as f64 > rate * AUTO_WAIT.as_secs_f64())
+            })
+            && self
+                .last_cut
+                .is_some_and(|cut| now.saturating_duration_since(cut) < RAISE_GUARD)
+        {
+            self.healthy = 0;
         }
     }
 
@@ -206,6 +236,9 @@ impl Delivery {
             self.sent.frames += 1;
             self.sent.limited += u32::from(limited);
             self.sent.video += u32::from(video);
+            if video {
+                self.peak_video = self.peak_video.max(bytes);
+            }
             self.sent.largest = self.sent.largest.max(bytes as u64);
         }
     }
@@ -291,7 +324,7 @@ impl Delivery {
                 } else {
                     1.
                 };
-                let lower = if collapse { 0.35 } else { 0.5 };
+                let lower = if collapse { COLLAPSE_RATIO } else { 0.5 };
                 self.reduce(
                     now,
                     (delivered * fraction * 0.9).clamp(budget * lower, budget * 0.85),
@@ -331,6 +364,9 @@ impl Delivery {
                         0.
                     };
                     self.target = Some((budget * 1.2).max(proven).min(max));
+                    if recovering {
+                        self.video_raises = self.video_raises.map(|n| n.saturating_add(1));
+                    }
                     self.healthy = 0;
                 }
             } else {
@@ -564,6 +600,116 @@ mod tests {
             let expected = if cut { baseline * 0.35 } else { baseline };
             assert_eq!(d.budget(p, end), expected);
         }
+    }
+
+    #[test]
+    fn a_slow_path_only_delays_the_second_video_raise_after_a_cut() {
+        let p = Profile::default();
+        let t = Instant::now();
+        for (slow_through, second_raise) in [(0, 8), (8, 9), (30, 20)] {
+            let mut rate = Rate::default();
+            rate.plan(p, t, false);
+            rate.delivery.resume(t);
+            rate.delivery.reduce(t, 120_000., true);
+            for second in 1..=second_raise {
+                // 30 packets of 4 kB, paced at 960 kbps, plus full reports.
+                for _ in 0..30 {
+                    rate.delivery.sent(4000, false, true);
+                }
+                let now = t + Duration::from_secs(second);
+                if second <= slow_through {
+                    rate.defer_video_raise(now);
+                }
+                rate.feedback(960, 30, 30, 5, now);
+                let expected = if second < 6 {
+                    120_000.
+                } else if second < second_raise {
+                    144_000.
+                } else {
+                    172_800.
+                };
+                assert_eq!(rate.delivery.budget(p, now), expected, "second {second}");
+            }
+        }
+    }
+
+    #[test]
+    fn transit_delay_does_not_block_a_further_cut_or_a_jpeg_report() {
+        let p = Profile::default();
+        let t = Instant::now();
+        let mut d = Delivery::default();
+        d.resume(t);
+        d.reduce(t, 150_000., true);
+        d.video_raises = Some(1);
+        d.healthy = 1;
+        d.sent(120_000, true, false);
+        d.defer_video_raise(p, t);
+        assert_eq!(d.healthy, 1);
+        d.sent = Window::default();
+        for _ in 0..30 {
+            d.sent(5000, false, true);
+        }
+        let now = t + Duration::from_secs(1);
+        d.defer_video_raise(p, now);
+        assert!(d.observe(p, 500, 12, 12, 5, now));
+        assert_eq!(d.video_raises, Some(0));
+        assert_eq!(d.budget(p, now), FLOOR);
+    }
+
+    #[test]
+    fn advisory_delay_cannot_move_its_deadline_or_delay_a_moderate_cut_with_small_frames() {
+        let p = Profile::default();
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut d = Delivery::default();
+        d.resume(t);
+        d.reduce(t, 120_000., true);
+        d.start = Some(at(11));
+        d.backlog(at(11));
+        assert_eq!(d.retry, Some(at(13)));
+        d.video_raises = Some(1);
+        d.sent(6000, false, true);
+        d.healthy = 1;
+        d.defer_video_raise(p, at(19));
+        assert_eq!(d.healthy, 0);
+        d.healthy = 1;
+        d.defer_video_raise(p, at(20));
+        assert_eq!(d.healthy, 1);
+        d.reduce(at(21), bytes_per_second(p) * 0.4, true);
+        d.video_raises = Some(1);
+        d.healthy = 1;
+        d.defer_video_raise(p, at(28));
+        assert_eq!(d.healthy, 1);
+        d.reduce(at(29), 120_000., false);
+        assert!(d.video_raises.is_none());
+    }
+
+    #[test]
+    fn only_video_since_the_last_cut_counts_toward_the_single_frame_cost() {
+        let p = Profile::default();
+        let t = Instant::now();
+        let mut d = Delivery::default();
+        d.resume(t);
+        d.sent(280_000, true, true);
+        d.reduce(t, 400_000., true);
+        d.video_raises = Some(1);
+        d.healthy = 1;
+        d.sent(300_000, true, false);
+        for _ in 0..12 {
+            d.sent(8000, false, true);
+        }
+        d.sent(132_000, true, true);
+        d.defer_video_raise(p, t);
+        assert_eq!(d.healthy, 1, "exactly 330 ms is allowed");
+        d.sent(132_001, true, true);
+        d.defer_video_raise(p, t);
+        assert_eq!(d.healthy, 0);
+        d.healthy = 1;
+        d.video_raises = Some(2);
+        d.defer_video_raise(p, t);
+        assert_eq!(d.healthy, 1);
+        d.reduce(t, 390_000., true);
+        assert_eq!(d.peak_video, 0);
     }
 
     #[test]

@@ -76,6 +76,13 @@ impl Rate {
             self.delivery.backlog(now);
         }
     }
+    pub(super) fn defer_video_raise(&mut self, now: Instant) {
+        if let Some(p) = self.profile
+            && p.mbps == 0
+        {
+            self.delivery.defer_video_raise(p, now);
+        }
+    }
     // Leave the initial picture and the normal AVC start window alone.
     // Manual quality with automatic bandwidth has no quality penalty.
     pub(super) fn key_sent(&mut self, key: u32, now: Instant) {

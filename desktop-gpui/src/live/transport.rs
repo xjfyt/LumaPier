@@ -63,6 +63,9 @@ pub(super) enum Signal {
         received: u16,
         decoded: u16,
         decode_ms: u16,
+        // Locally matched probes only. Never accept this hint from the peer.
+        #[serde(skip)]
+        delayed_at: Option<Instant>,
     },
     FrameAck {
         sid: String,

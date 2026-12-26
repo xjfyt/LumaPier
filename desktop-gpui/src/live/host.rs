@@ -160,23 +160,25 @@ impl Grant {
         #[cfg(not(any(windows, target_os = "macos", test)))]
         let _ = pressure;
     }
-    pub(super) fn feedback(&self, kbps: u32, received: u16, decoded: u16, decode_ms: u16) {
+    pub(super) fn feedback(
+        &self,
+        kbps: u32,
+        received: u16,
+        decoded: u16,
+        decode_ms: u16,
+        delayed: bool,
+    ) {
         #[cfg(any(windows, target_os = "macos", test))]
         if self.flow.path.load(Order::Acquire) != DIRECT {
-            self.flow
-                .rate
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .feedback(
-                    kbps,
-                    received,
-                    decoded,
-                    decode_ms,
-                    std::time::Instant::now(),
-                );
+            let mut rate = self.flow.rate.lock().unwrap_or_else(|e| e.into_inner());
+            let now = std::time::Instant::now();
+            if delayed && self.flow.avc.load(Order::Acquire) {
+                rate.defer_video_raise(now);
+            }
+            rate.feedback(kbps, received, decoded, decode_ms, now);
         }
         #[cfg(not(any(windows, target_os = "macos", test)))]
-        let _ = (kbps, received, decoded, decode_ms);
+        let _ = (kbps, received, decoded, decode_ms, delayed);
     }
     pub(super) fn refresh_avc(&self) {
         if self.flow.avc.load(Order::Acquire) {

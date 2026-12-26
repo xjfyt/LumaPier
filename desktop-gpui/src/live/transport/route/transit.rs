@@ -33,9 +33,22 @@ pub(super) struct Probes {
 }
 
 impl Probes {
+    // A JPEG or key picture breaks the sequence used by the early probe.
+    // Pending echoes and the rate limit still belong to this connection.
+    pub(super) fn prepare(&mut self, packet: &[u8]) -> Option<u32> {
+        let id = token(packet);
+        if id.is_none() || packet[44] == 1 {
+            self.frame = None;
+            self.active = false;
+            self.after_gap = false;
+        }
+        id
+    }
+
     #[cfg(test)]
     fn sample(&mut self, packet: &[u8], now: Instant) -> Option<u32> {
-        self.send(token(packet)?, now)
+        let id = self.prepare(packet)?;
+        self.send(id, now)
     }
 
     pub(super) fn send(&mut self, id: u32, now: Instant) -> Option<u32> {
@@ -93,24 +106,53 @@ struct Packet {
 }
 
 #[derive(Default)]
+struct Delay {
+    history: u8,
+    confirmed: Option<Instant>,
+}
+
+impl Delay {
+    fn sample(&mut self, now: Instant, dt: Duration, elevated: bool) {
+        if !(SAMPLE / 2..=FRESH / 2).contains(&dt) {
+            *self = Self::default();
+        }
+        // A small frame can clear a busy path quickly. A fast echo must
+        // neither erase a recent majority nor refresh its timestamp.
+        self.history = ((self.history << 1) & 0b1_1111) | u8::from(elevated);
+        if elevated && self.history.count_ones() >= 3 {
+            self.confirmed = Some(now);
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Transit {
     pending: VecDeque<Packet>,
     previous: Option<(Instant, Duration)>,
     // Bytes, send interval and delivery rate of one short, growing sample.
     short_rise: Option<(u64, Duration, u32)>,
     steep_rise: bool,
+    delay: Delay,
     floor: Option<Duration>,
     estimated: Option<Instant>,
     notified: Option<Instant>,
 }
 
 impl Transit {
+    // A whole frame may take most of a refresh period just to serialize.
+    // This is a reason to wait before raising again, not a rate estimate.
+    pub(super) fn delayed_at(&self) -> Option<Instant> {
+        self.previous.and(self.delay.confirmed)
+    }
+
     pub(super) fn sent(&mut self, packet: &[u8], now: Instant) {
-        let Some(id) = token(packet) else { return };
-        if packet[44] == 1 {
+        let id = token(packet);
+        if id.is_none() || packet[44] == 1 {
             self.pending.clear();
             self.previous = None;
+            self.delay = Delay::default();
         }
+        let Some(id) = id else { return };
         if self.pending.len() >= 64 {
             self.pending.pop_front();
             self.previous = None;
@@ -152,6 +194,7 @@ impl Transit {
         }
         if elapsed > FRESH {
             self.previous = None;
+            self.delay = Delay::default();
             return backlog;
         }
         let prev_rise = self.short_rise.take();
@@ -160,10 +203,13 @@ impl Transit {
         let Some((at, before)) = prior.filter(|(at, _)| now.saturating_duration_since(*at) < FRESH)
         else {
             self.floor = Some(if recovering { floor } else { elapsed });
+            self.delay = Delay::default();
             return backlog;
         };
         let dt = now.saturating_duration_since(at);
         self.floor = Some(floor);
+        self.delay
+            .sample(now, dt, elapsed >= floor + Duration::from_millis(20));
         if dt < SAMPLE / 2 || elapsed < before + Duration::from_millis(55) {
             return backlog;
         }
@@ -241,6 +287,93 @@ mod tests {
         p[40..44].copy_from_slice(&seq.to_be_bytes());
         p[44] = u8::from(seq == 1);
         p
+    }
+
+    #[test]
+    fn only_sustained_recent_delay_marks_a_report() {
+        let t = Instant::now();
+        let mut tr = Transit::default();
+        for (seq, ms, age, confirmed_ms) in [
+            (1, 10, 10, None),
+            (2, 175, 30, None),
+            (3, 335, 32, None),
+            (4, 510, 31, Some(510)),
+            (5, 675, 29, Some(510)), // fast echo
+            (6, 840, 45, Some(840)),
+            (7, 1020, 41, Some(1020)),
+            (8, 1600, 44, None), // large gap
+            (9, 1780, 42, None),
+            (10, 1940, 43, Some(1940)),
+            (11, 3050, 940, None), // stale echo
+            (12, 3210, 31, None),
+            (13, 3370, 34, None),
+            (14, 3530, 33, None), // new minimum after expiry
+        ] {
+            let p = picture(seq);
+            let now = t + Duration::from_millis(ms);
+            tr.sent(&p, now - Duration::from_millis(age));
+            assert_eq!(tr.received(token(&p).unwrap(), now), None);
+            assert_eq!(
+                tr.delayed_at(),
+                confirmed_ms.map(|at| t + Duration::from_millis(at)),
+                "sample {seq}"
+            );
+        }
+    }
+
+    #[test]
+    fn fast_echoes_do_not_refresh_the_last_confirmed_delay() {
+        let t = Instant::now();
+        let mut delay = Delay::default();
+        for (i, slow) in [
+            true, false, true, false, true, false, false, false, false, false,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let now = t + SAMPLE * i as u32;
+            delay.sample(now, SAMPLE, slow);
+            assert_eq!(delay.confirmed, (i >= 4).then_some(t + SAMPLE * 4));
+        }
+        delay.sample(t + SAMPLE * 13, SAMPLE * 4, true);
+        assert!(delay.confirmed.is_none());
+    }
+
+    #[test]
+    fn jpeg_and_key_boundaries_break_trends_without_refreshing_the_probe_quota() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let mut key = picture(14);
+        key[44] = 1;
+        for boundary in [b"jpeg".to_vec(), key] {
+            let mut probes = Probes::default();
+            assert!(probes.sample(&picture(11), t).is_some());
+            assert!(probes.sample(&picture(12), at(30)).is_none());
+            assert!(probes.sample(&picture(13), at(210)).is_some());
+            assert!(probes.after_gap);
+            assert!(probes.sample(&boundary, at(315)).is_none());
+            assert!(probes.sample(&picture(14), at(330)).is_none());
+            assert_eq!(probes.sent.len(), 2);
+            assert!(probes.sample(&picture(15), at(355)).is_some());
+
+            let mut tr = Transit::default();
+            for (seq, ms, age) in [(9, 5, 5), (10, 160, 31), (11, 325, 33), (12, 485, 38)] {
+                let p = picture(seq);
+                tr.sent(&p, at(ms - age));
+                assert_eq!(tr.received(token(&p).unwrap(), at(ms)), None);
+            }
+            assert!(tr.delayed_at().is_some());
+            let pending = picture(13);
+            tr.sent(&pending, at(500));
+            tr.sent(&boundary, at(530));
+            assert!(tr.delayed_at().is_none());
+            assert_eq!(tr.received(token(&pending).unwrap(), at(650)), None);
+            assert!(tr.previous.is_none());
+            let p = picture(15);
+            tr.sent(&p, at(680));
+            assert_eq!(tr.received(token(&p).unwrap(), at(915)), None);
+            assert!(tr.delayed_at().is_none());
+        }
     }
 
     #[test]

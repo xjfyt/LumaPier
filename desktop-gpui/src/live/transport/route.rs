@@ -555,8 +555,9 @@ impl Active {
             if predictive && !self.avc {
                 return Ok(None);
             }
-            let sample = (predictive && self.sample_relay())
-                .then(|| transit::token(&data))
+            let sample = self
+                .sample_relay()
+                .then(|| self.samples.prepare(&data))
                 .flatten();
             #[cfg(feature = "office-observer")]
             crate::live::office::received(data.len(), self.stats.path);
@@ -1153,8 +1154,8 @@ impl<'a> Route<'a> {
                     self.sink.try_send(message)?;
                     return Ok(None);
                 }
-                let msg: Signal = serde_json::from_str(&data).map_err(|_| INVALID)?;
-                match &msg {
+                let mut msg: Signal = serde_json::from_str(&data).map_err(|_| INVALID)?;
+                match &mut msg {
                     Signal::Ready { id, .. } if !self.ready && id == self.local => {
                         self.ready = true
                     }
@@ -1276,8 +1277,9 @@ impl<'a> Route<'a> {
                         received,
                         decoded,
                         decode_ms,
+                        delayed_at,
                     } => {
-                        if self.active.as_ref().is_some_and(|a| {
+                        if let Some(a) = self.active.as_ref().filter(|a| {
                             a.feedback
                                 && a.decoder.is_none()
                                 && &a.sid == sid
@@ -1288,6 +1290,9 @@ impl<'a> Route<'a> {
                             && *decoded <= 240
                             && *decode_ms <= 5000
                         {
+                            if a.sample_relay() {
+                                *delayed_at = a.transit.delayed_at();
+                            }
                             let _ = self.sink.try_send(Update::Message(msg));
                         }
                         return Ok(None);
@@ -1531,6 +1536,39 @@ mod tests {
         let mut p = sid.as_bytes().to_vec();
         p.extend_from_slice(b"LPH1\0\0\0\x02\0\x07\x80\x04\x38\x07\x80\x04\x38\0\0\x01\x41\xff");
         p
+    }
+
+    #[tokio::test]
+    async fn feedback_only_carries_local_transit_timing_on_the_current_relay() {
+        let (events, updates) = event_channels(16);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let mut route = Route::new("1234567890", &events);
+        route.ready = true;
+        let ext = Extensions {
+            feedback: true,
+            avc: true,
+            ..Default::default()
+        };
+        route.active = Some(Active::new(&sid, false, true, false, ext, &events));
+        let report = json!({"type":"feedback","sid":sid,"kbps":1050,"received":30,
+            "decoded":30,"decode_ms":5,"delayed_at":"untrusted"});
+        let start = Instant::now() - Duration::from_secs(2);
+        for (seq, age) in [5, 34, 36, 37, 10, 9, 11].into_iter().enumerate() {
+            let now = start + Duration::from_millis(seq as u64 * 170);
+            let mut frame = dependent(&sid);
+            frame[40..44].copy_from_slice(&(seq as u32 + 2).to_be_bytes());
+            let tr = &mut route.active.as_mut().unwrap().transit;
+            tr.sent(&frame, now - Duration::from_millis(age));
+            assert!(tr.received(transit::token(&frame).unwrap(), now).is_none());
+            receive(&mut route, report.clone());
+            let Ok(Update::Message(Signal::Feedback { delayed_at, .. })) =
+                updates.control.try_recv()
+            else {
+                panic!("missing feedback")
+            };
+            let confirmed = start + Duration::from_millis(3 * 170);
+            assert_eq!(delayed_at, (seq >= 3).then_some(confirmed));
+        }
     }
 
     #[tokio::test]

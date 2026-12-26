@@ -594,9 +594,12 @@ impl Desktop {
                 received,
                 decoded,
                 decode_ms,
+                delayed_at,
             }) if self.live.modern && self.live.sid == sid => {
                 if let Some(host) = &self.live.sharing {
-                    host.feedback(kbps, received, decoded, decode_ms);
+                    let delayed =
+                        delayed_at.is_some_and(|at| at.elapsed() < Duration::from_millis(650));
+                    host.feedback(kbps, received, decoded, decode_ms, delayed);
                 }
             }
             Update::Message(Signal::FrameAck { sid, base })
