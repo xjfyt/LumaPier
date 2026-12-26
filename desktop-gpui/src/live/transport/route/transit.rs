@@ -26,6 +26,10 @@ pub(super) fn token(packet: &[u8]) -> Option<u32> {
 pub(super) struct Probes {
     sent: VecDeque<(u32, Instant)>,
     last: Option<Instant>,
+    frame: Option<(u32, Instant)>,
+    active: bool,
+    after_gap: bool,
+    advanced: Option<Instant>,
 }
 
 impl Probes {
@@ -35,9 +39,27 @@ impl Probes {
     }
 
     pub(super) fn send(&mut self, id: u32, now: Instant) -> Option<u32> {
-        if self
+        // The token contains 15 bits of frame number. Skip this hint
+        // across a reset, a missing frame or a wrap.
+        let gap = self.frame.replace((id, now)).and_then(|(prev, at)| {
+            (id >> 16 == (prev >> 16) + 1).then(|| now.saturating_duration_since(at))
+        });
+        let active = std::mem::replace(&mut self.active, gap.is_some_and(|d| d <= SAMPLE / 2));
+        let after_gap = std::mem::take(&mut self.after_gap);
+        let early = self
             .last
-            .is_some_and(|t| now.saturating_duration_since(t) < SAMPLE)
+            .is_some_and(|t| now.saturating_duration_since(t) < SAMPLE);
+        // Only advance the very next sample after an abrupt pause if
+        // the previous probe still has no echo. A single shorter interval
+        // per second keeps nine samples at least 7 * 140 + 100 = 1080 ms
+        // apart, leaving two slots for ordinary probes even at a boundary.
+        if early
+            && (!after_gap
+                || self.sent.is_empty()
+                || gap.is_none_or(|d| d < Duration::from_millis(100))
+                || self
+                    .advanced
+                    .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(1)))
         {
             return None;
         }
@@ -47,6 +69,10 @@ impl Probes {
         // on an older host is blocked midway through a large picture.
         if self.sent.len() >= LIMIT || self.sent.iter().any(|(seq, _)| *seq == id) {
             return None;
+        }
+        self.after_gap = active && gap.is_some_and(|d| (SAMPLE..=SAMPLE * 3).contains(&d));
+        if early {
+            self.advanced = Some(now);
         }
         self.sent.push_back((id, now));
         self.last = Some(now);
@@ -231,6 +257,82 @@ mod tests {
         probes.echo(id);
         assert!(probes.sample(&picture(5), t + SAMPLE * 4).is_some());
         assert!(probes.sample(&picture(6), t + RTT_TTL * 2).is_some());
+    }
+
+    #[test]
+    fn only_the_next_contiguous_frame_can_report_a_second_long_gap_early() {
+        let t = Instant::now();
+        for (fast, pause, next, step, expected) in [
+            (30, 210, 125, 1, true),
+            (39, 152, 110, 1, true),
+            (70, 140, 100, 1, true),
+            (30, 210, 99, 1, false),
+            (30, 210, 125, 2, false),
+            (80, 210, 125, 1, false),
+            (30, 130, 125, 1, false),
+            (30, 421, 125, 1, false),
+        ] {
+            let mut p = Probes::default();
+            let mut frame = |seq, ms| p.sample(&picture(seq), t + Duration::from_millis(ms));
+            assert!(frame(11, 0).is_some());
+            assert!(frame(12, fast).is_none());
+            assert!(frame(13, fast + pause).is_some());
+            assert_eq!(frame(13 + step, fast + pause + next).is_some(), expected);
+        }
+
+        let mut p = Probes::default();
+        for (n, ms, sampled) in [
+            (1, 0, true),
+            (2, 30, false),
+            (3, 240, true),
+            (4, 270, false),
+            (5, 365, false),
+            (6, 380, true),
+        ] {
+            assert_eq!(
+                p.sample(&picture(n), t + Duration::from_millis(ms))
+                    .is_some(),
+                sampled
+            );
+        }
+    }
+
+    #[test]
+    fn receiving_the_echo_during_a_pause_restores_normal_spacing() {
+        let mut p = Probes::default();
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let first = p.sample(&picture(1), t).unwrap();
+        assert!(p.sample(&picture(2), at(30)).is_none());
+        let last = p.sample(&picture(3), at(220)).unwrap();
+        p.echo(last);
+        assert!(!p.sent.iter().any(|(id, _)| *id == first));
+        assert!(p.sample(&picture(4), at(340)).is_none());
+        assert!(p.sample(&picture(5), at(360)).is_some());
+    }
+
+    #[test]
+    fn early_probes_keep_two_slots_free_in_every_sliding_second() {
+        let t = Instant::now();
+        let mut p = Probes::default();
+        let mut sent = Vec::new();
+        let mut seq = 10;
+        let mut previous = None;
+        for base in (0..4000).step_by(280) {
+            for offset in [0, 30, 170, 270] {
+                let ms = base + offset;
+                seq += 1;
+                if let Some(id) = p.sample(&picture(seq), t + Duration::from_millis(ms)) {
+                    if let Some(older) = previous.replace(id) {
+                        p.echo(older);
+                    }
+                    sent.push(ms);
+                }
+            }
+        }
+        assert!(sent.len() >= 16);
+        assert!(sent.windows(2).any(|w| w[1] - w[0] == 100));
+        assert!(sent.windows(9).all(|w| w[8] - w[0] >= 1080));
     }
 
     #[test]
