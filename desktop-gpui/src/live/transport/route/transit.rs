@@ -72,6 +72,7 @@ pub(super) struct Transit {
     previous: Option<(Instant, Duration)>,
     // Bytes, send interval and delivery rate of one short, growing sample.
     short_rise: Option<(u64, Duration, u32)>,
+    steep_rise: bool,
     floor: Option<Duration>,
     estimated: Option<Instant>,
     notified: Option<Instant>,
@@ -128,6 +129,7 @@ impl Transit {
             return backlog;
         }
         let prev_rise = self.short_rise.take();
+        let was_steep = std::mem::take(&mut self.steep_rise);
         let prior = self.previous.replace((now, elapsed));
         let Some((at, before)) = prior.filter(|(at, _)| now.saturating_duration_since(*at) < FRESH)
         else {
@@ -147,6 +149,7 @@ impl Transit {
         }
         let kbps = |n: u64, d: Duration| (n as f64 * 0.008 / d.as_secs_f64()) as u32;
         let delivered_kbps = kbps(bytes, dt);
+        self.steep_rise = elapsed >= before + SAMPLE;
         self.short_rise = (sent_in < SAMPLE / 2).then_some((bytes, sent_in, delivered_kbps));
         if before < floor + Duration::from_millis(70)
             || elapsed < floor + Duration::from_millis(160)
@@ -167,6 +170,31 @@ impl Transit {
             && u64::from(old.min(delivered_kbps)) * 4 >= u64::from(old.max(delivered_kbps)) * 3
         {
             offered_kbps = offered_kbps.max(kbps(bytes + n, sent_in + sent));
+        }
+        // A small pair of P frames around an encoder stall can understate
+        // activity even as new frames accumulate. Count pending bytes over
+        // the full age of the matched frame, including any idle time. They
+        // can corroborate activity, never the measured delivery rate.
+        if !recovering
+            && was_steep
+            && self.steep_rise
+            && sent_in < SAMPLE
+            && let (Some(first), Some(last)) = (self.pending.front(), self.pending.back())
+            && last.at.saturating_duration_since(first.at) >= SAMPLE
+        {
+            let queued: u64 = self.pending.iter().map(|p| u64::from(p.bytes)).sum();
+            let activity = kbps(queued, elapsed);
+            // Require at least three quarters of the activity threshold
+            // from matched traffic itself. More queued frames must never
+            // invalidate that support, even with uninterrupted capture.
+            if self
+                .pending
+                .iter()
+                .all(|p| u64::from(p.bytes) * 4 <= queued)
+            {
+                let limit = offered_kbps.saturating_add(offered_kbps / 3);
+                offered_kbps = offered_kbps.max(activity.min(limit));
+            }
         }
         self.estimated = Some(now);
         self.notified = Some(now);
@@ -263,6 +291,64 @@ mod tests {
             assert_eq!(tracker.received(ids[1], at(172)), None);
             assert_eq!(
                 tracker.received(ids[3], at(327)),
+                Some(RelayPressure::Estimate {
+                    delivered_kbps: delivered,
+                    offered_kbps: offered,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn two_steep_rises_can_confirm_sustained_activity_after_an_encoder_gap() {
+        // Rounded sender times from a scroll. Two P frames took 123 ms
+        // to send, followed by eight more frames while the echo was in flight.
+        let active = [
+            21_528, 23_743, 27_195, 19_035, 20_562, 23_855, 20_300, 15_775,
+        ];
+        let mut spike = [5_000; 8];
+        spike[0] = 128_000;
+        for (first, second, size, tail, recovering, delivered, offered) in [
+            (289, 590, 24_488, active, false, 1048, 3421),
+            (289, 590, 24_488, [33_000; 8], false, 1048, 3421),
+            (289, 590, 24_488, [19_000; 8], false, 1048, 3251),
+            (289, 590, 24_488, [10_000; 8], false, 1048, 2566),
+            (230, 590, 24_488, active, false, 876, 2566),
+            (289, 520, 24_488, active, false, 1366, 2566),
+            (289, 590, 24_488, spike, false, 1048, 2566),
+            (289, 590, 1_000, active, false, 424, 1384),
+            (289, 590, 24_488, active, true, 1048, 2566),
+        ] {
+            let t = Instant::now();
+            let at = |ms| t + Duration::from_millis(ms);
+            let mut tr = Transit {
+                estimated: recovering.then_some(t),
+                ..Transit::default()
+            };
+            let send = |tr: &mut Transit, seq, ms, len| {
+                let mut p = picture(seq);
+                p.resize(len, 0);
+                tr.sent(&p, at(ms));
+                token(&p).unwrap()
+            };
+            let id = send(&mut tr, 1, 0, 37_562);
+            assert_eq!(tr.received(id, at(9)), None);
+            send(&mut tr, 2, 36, 30_371);
+            send(&mut tr, 3, 61, 25_176);
+            let mut early = Some(send(&mut tr, 4, 93, 23_534));
+            send(&mut tr, 5, 127, 14_968);
+            let late = send(&mut tr, 6, 216, size);
+            let times = [223, 278, 307, 342, 373, 402, 437, 471];
+            for (i, (ms, n)) in times.into_iter().zip(tail).enumerate() {
+                if ms > first
+                    && let Some(id) = early.take()
+                {
+                    assert_eq!(tr.received(id, at(first)), None);
+                }
+                send(&mut tr, i as u32 + 7, ms, n);
+            }
+            assert_eq!(
+                tr.received(late, at(second)),
                 Some(RelayPressure::Estimate {
                     delivered_kbps: delivered,
                     offered_kbps: offered,

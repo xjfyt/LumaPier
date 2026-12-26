@@ -426,6 +426,29 @@ mod tests {
     }
 
     #[test]
+    fn corroborated_activity_can_cross_the_gate_without_raising_delivery() {
+        // The matched frames in a scroll spanned an encoder pause. The
+        // activity estimate can change, but the 1047 kbps delivery sample
+        // and the 14% floor on the first reduction must remain unchanged.
+        let p = Profile::default();
+        let t = Instant::now();
+        let current = 855_360.;
+        for (offered, accepted) in [(2555, false), (3079, false), (3080, true), (3406, true)] {
+            let mut d = Delivery::default();
+            d.resume(t);
+            d.target = Some(current);
+            let at = t + Duration::from_millis(590);
+            d.pressure(p, 1047, offered, at);
+            assert_eq!(d.skip_report, accepted);
+            assert_eq!(d.draining(at), accepted);
+            assert_eq!(
+                d.budget(p, at),
+                if accepted { current * 0.14 } else { current }
+            );
+        }
+    }
+
+    #[test]
     fn pressure_skips_one_mixed_report_without_extending_feedback_lifetime() {
         let p = Profile::default();
         let t = Instant::now();
