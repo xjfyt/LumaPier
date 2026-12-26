@@ -1,7 +1,7 @@
 //! Poll desktop duplication for a native-size, unrotated SDR primary.
 //! Keep a single staging texture on the capture thread. Only a fresh
 //! acquisition can update the caller's DIB; timeouts never map old pixels.
-use super::CAPTURE_ERROR;
+use super::{CAPTURE_ERROR, CURSORINFO, current_cursor};
 use std::time::{Duration, Instant};
 use windows::{
     Win32::{
@@ -75,9 +75,28 @@ struct Updates {
     separate: bool,
     background: bool,
     probe: Option<Instant>,
+    pointer: Option<DXGI_OUTDUPL_POINTER_POSITION>,
+    drawn: Option<CURSORINFO>,
 }
 
 impl Updates {
+    // RDP can report a pointer-only update after every GDI blit. Once the
+    // staging texture has been invalidated, skip only duplicates confirmed
+    // against the cursor used by that blit. A handle is an identity token
+    // here, never dereferenced. sample still checks force and probe expiry.
+    fn duplicate_pointer(
+        &mut self,
+        info: &DXGI_OUTDUPL_FRAME_INFO,
+        current: impl FnOnce() -> Option<CURSORINFO>,
+    ) -> bool {
+        let at = info.PointerPosition;
+        self.pointer.replace(at) == Some(at)
+            && !self.background
+            && info.PointerShapeBufferSize == 0
+            && self.drawn.is_some()
+            && self.drawn == current()
+    }
+
     // On a pointer-only update the acquired resource need not contain a
     // new image. Reuse the clean background only while it still matches.
     fn sample(&mut self, desktop: bool, mouse: Option<bool>, force: bool, now: Instant) -> Sample {
@@ -217,7 +236,8 @@ impl Stream {
         }
     }
 
-    pub(super) fn probed(&mut self, changed: bool) {
+    pub(super) fn probed(&mut self, changed: bool, drawn: Option<CURSORINFO>) {
+        self.updates.drawn = drawn;
         self.updates.probed(changed, Instant::now());
     }
 
@@ -251,6 +271,7 @@ impl Stream {
         // PointerPosition is valid only for a pointer update. A hidden
         // separate pointer can mean the image already includes the cursor.
         let mouse = (info.LastMouseUpdateTime != 0).then(|| info.PointerPosition.Visible.as_bool());
+        let mouse = mouse.filter(|_| !self.updates.duplicate_pointer(&info, current_cursor));
         let sample = self.updates.sample(desktop, mouse, force, Instant::now());
         if matches!(sample, Sample::SeparateCursor | Sample::Composited) {
             match self.read(pixels) {
@@ -361,6 +382,58 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_pointer_cannot_revive_stale_pixels_or_cancel_verification() {
+        let mut updates = Updates::default();
+        let info = DXGI_OUTDUPL_FRAME_INFO {
+            LastMouseUpdateTime: 1,
+            ..Default::default()
+        };
+        let cursor = CURSORINFO::default();
+        let t = Instant::now();
+        updates.sample(true, Some(false), false, t);
+        assert!(!updates.duplicate_pointer(&info, || Some(cursor)));
+        updates.drawn = Some(cursor);
+        updates.probed(true, t);
+        assert!(updates.duplicate_pointer(&info, || Some(cursor)));
+        assert_eq!(updates.sample(false, None, false, t), Sample::Gdi);
+        updates.probed(false, t);
+        assert!(updates.duplicate_pointer(&info, || Some(cursor)));
+        assert_eq!(updates.sample(false, None, false, t), Sample::Idle);
+        assert_eq!(updates.sample(false, None, true, t), Sample::Gdi);
+        assert_eq!(updates.sample(false, Some(true), false, t), Sample::Gdi);
+        let due = t + PROBE_INTERVAL;
+        assert_eq!(updates.sample(false, None, false, due), Sample::Gdi);
+        assert_eq!(
+            updates.sample(true, None, false, due),
+            Sample::SeparateCursor
+        );
+    }
+
+    #[test]
+    fn either_cursor_can_invalidate_a_duplicate() {
+        let mut info = DXGI_OUTDUPL_FRAME_INFO {
+            LastMouseUpdateTime: 1,
+            ..Default::default()
+        };
+        let cursor = CURSORINFO::default();
+        let mut updates = Updates {
+            pointer: Some(info.PointerPosition),
+            drawn: Some(cursor),
+            ..Default::default()
+        };
+        assert!(!updates.duplicate_pointer(&info, || None));
+        let mut moved = cursor;
+        moved.ptScreenPos.x += 1;
+        assert!(!updates.duplicate_pointer(&info, || Some(moved)));
+        info.PointerPosition.Position.y += 1;
+        assert!(!updates.duplicate_pointer(&info, || Some(cursor)));
+        info.PointerPosition.Visible = true.into();
+        assert!(!updates.duplicate_pointer(&info, || Some(cursor)));
+        info.PointerShapeBufferSize = 4;
+        assert!(!updates.duplicate_pointer(&info, || Some(cursor)));
+    }
+
+    #[test]
     fn a_stalled_desktop_still_answers_refreshes_and_tracks_gdi_activity() {
         let t = Instant::now();
         let mut updates = Updates::default();
@@ -375,6 +448,23 @@ mod tests {
         assert_eq!(updates.sample(false, None, false, later), Sample::Gdi);
         updates.probed(false, later);
         assert_eq!(updates.sample(false, None, false, later), Sample::Idle);
+    }
+
+    #[test]
+    fn an_unchanged_forced_probe_keeps_the_background_for_cursor_updates() {
+        let mut updates = Updates::default();
+        let t = Instant::now();
+        updates.sample(true, Some(true), false, t);
+        assert_eq!(updates.sample(false, None, true, t), Sample::Gdi);
+        updates.probed(false, t);
+        assert_eq!(
+            updates.sample(false, Some(true), false, t),
+            Sample::SeparateCursor
+        );
+        assert_eq!(
+            updates.sample(false, Some(true), false, t + PROBE_INTERVAL),
+            Sample::Gdi
+        );
     }
 
     #[test]

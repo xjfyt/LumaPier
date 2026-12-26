@@ -351,10 +351,11 @@ fn stream(
                 // Bypass deduplication after settings changes, queue drops,
                 // or the periodic repair interval. Keep the request pending
                 // while ScreenCaptureKit drains old-sized samples.
+                let repair = flow.repair_due(last_frame.elapsed(), previous.as_ref());
                 if flow.refresh.swap(false, Order::Acquire)
                     || retry.swap(false, Ordering::Acquire)
                     || refresh
-                    || flow.repair_due(last_frame.elapsed(), previous.as_ref())
+                    || (repair && !cfg!(windows))
                     || last_quality != Some(effective.quality)
                 {
                     previous = None;
@@ -371,13 +372,22 @@ fn stream(
                     })
                     .cloned();
                 #[cfg(windows)]
-                let prior = previous.as_mut();
+                let sampled = host.frame(size, repair, previous.as_mut())?;
                 #[cfg(target_os = "macos")]
-                let prior = previous.as_deref();
-                let (frame, still) = match host.frame(size, effective.fps, prior)? {
+                let sampled = host.frame(size, effective.fps, previous.as_deref())?;
+                let (frame, still) = match sampled {
                     Some(rgb) => {
                         let sparse = paused.as_deref().is_some_and(|old| tiny_change(old, &rgb));
                         (Arc::new(rgb), sparse)
+                    }
+                    // A forced Windows sample verified equal pixels. Repair
+                    // the viewer without invalidating the DXGI background.
+                    #[cfg(windows)]
+                    None if repair => {
+                        let Some(snapshot) = previous.clone() else {
+                            continue;
+                        };
+                        (snapshot, false)
                     }
                     None if flow.motion.load(Order::Acquire)
                         && last_frame.elapsed() >= Duration::from_millis(650) =>

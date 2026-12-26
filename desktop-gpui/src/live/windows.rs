@@ -53,7 +53,7 @@ impl Host {
     pub(super) fn frame(
         &mut self,
         ceiling: (u32, u32),
-        _: u8,
+        repair: bool,
         mut previous: Option<&mut Arc<RgbImage>>,
     ) -> Result<Option<RgbImage>, String> {
         duplication::check_desktop()?;
@@ -80,16 +80,12 @@ impl Host {
             self.surface = Some(surface);
         }
         let surface = self.surface.as_mut().ok_or(CAPTURE_ERROR)?;
-        let sample = surface.sample(previous.is_none())?;
+        // A periodic repair needs fresh pixels even on a DXGI timeout.
+        // Keep the old RGB for comparison so an unchanged GDI probe does
+        // not masquerade as a desktop update.
+        let sample = surface.sample(repair || previous.is_none())?;
         let frame = match surface.grab(screen.dc, w, h, previous.as_deref_mut(), sample) {
-            Ok(frame) => {
-                if sample == Sample::Gdi
-                    && let Some(stream) = &mut surface.stream
-                {
-                    stream.probed(frame.is_some());
-                }
-                frame
-            }
+            Ok(frame) => frame,
             // A driver/display reset may invalidate the memory DC independently
             // of the logical dimensions. Recreate it once before reporting loss.
             Err(_) => {
@@ -435,9 +431,11 @@ impl Surface {
             {
                 return Err(CAPTURE_ERROR.into());
             }
-            if sample != Sample::Composited {
-                draw_cursor(memory, w, h, width, height, &mut self.cursor);
-            }
+            let drawn = if sample != Sample::Composited {
+                draw_cursor(memory, w, h, width, height, &mut self.cursor)
+            } else {
+                None
+            };
             if !GdiFlush().as_bool() {
                 return Err(CAPTURE_ERROR.into());
             }
@@ -454,11 +452,13 @@ impl Surface {
             } else {
                 lines
             };
-            Ok(rows::convert(
-                (self.size.0 as u32, self.size.1 as u32),
-                lines,
-                previous,
-            ))
+            let frame = rows::convert((self.size.0 as u32, self.size.1 as u32), lines, previous);
+            if sample == Sample::Gdi
+                && let Some(stream) = &mut self.stream
+            {
+                stream.probed(frame.is_some(), drawn);
+            }
+            Ok(frame)
         }
     }
 }
@@ -529,6 +529,17 @@ impl CursorMetrics {
     }
 }
 
+fn current_cursor() -> Option<CURSORINFO> {
+    let mut cursor = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: A correctly sized caller-owned buffer, while the capture
+    // thread has the same per-monitor DPI awareness as the blit.
+    unsafe { GetCursorInfo(&mut cursor) }.ok()?;
+    Some(cursor)
+}
+
 fn draw_cursor(
     dc: HDC,
     w: i32,
@@ -536,21 +547,15 @@ fn draw_cursor(
     width: i32,
     height: i32,
     cached: &mut Option<CursorMetrics>,
-) {
-    let mut cursor = CURSORINFO {
-        cbSize: size_of::<CURSORINFO>() as u32,
-        ..Default::default()
+) -> Option<CURSORINFO> {
+    let Some(cursor) = current_cursor() else {
+        *cached = None;
+        return None;
     };
-    // The user may switch monitors or hide/change the cursor between
-    // captures. Never keep stale position, visibility or bitmap data.
-    if unsafe { GetCursorInfo(&mut cursor) }.is_err() || cursor.flags != CURSOR_SHOWING {
-        *cached = None;
-        return;
-    }
     let p = cursor.ptScreenPos;
-    if !(0..w).contains(&p.x) || !(0..h).contains(&p.y) {
+    if cursor.flags != CURSOR_SHOWING || !(0..w).contains(&p.x) || !(0..h).contains(&p.y) {
         *cached = None;
-        return;
+        return Some(cursor);
     }
     let now = Instant::now();
     if cached
@@ -575,11 +580,13 @@ fn draw_cursor(
                 DI_NORMAL,
             )
         }
-        .is_err()
+        .is_ok()
         {
-            *cached = None;
+            return Some(cursor);
         }
+        *cached = None;
     }
+    None
 }
 
 fn send(input: INPUT) -> Result<(), String> {
