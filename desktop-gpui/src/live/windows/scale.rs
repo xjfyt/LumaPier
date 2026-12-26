@@ -271,9 +271,9 @@ mod tests {
         assert!(Scale::new((0, 0), (0, 0)).is_none());
         assert!(Scale::new((4096, 4096), (2048, 2048)).is_none());
         let mut scale = Scale::new((4, 4), (3, 3)).unwrap();
-        assert!(!scale.write([0; 64].chunks_exact(16), &mut [0; 35]));
-        assert!(!scale.write([0; 64].chunks_exact(15), &mut [0; 36]));
-        assert!(!scale.write([0; 48].chunks_exact(16), &mut [0; 36]));
+        assert!(!scale.write([0; 64].chunks(16), &mut [0; 35]));
+        assert!(!scale.write([0; 60].chunks(15), &mut [0; 36]));
+        assert!(!scale.write([0; 48].chunks(16), &mut [0; 36]));
     }
 
     #[test]
@@ -316,7 +316,7 @@ mod tests {
         let mut src = [0; 64];
         src[0..4].copy_from_slice(&[255, 128, 64, 0]);
         let mut out = [0; 36];
-        assert!(map.write(src.chunks_exact(16), &mut out));
+        assert!(map.write(src.chunks(16), &mut out));
         assert_eq!(&out[..4], &[143, 72, 36, 0]);
         assert_eq!(out[4..], [0; 32]);
     }

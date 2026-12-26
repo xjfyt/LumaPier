@@ -307,7 +307,7 @@ impl Surface {
             if pixels.try_reserve_exact(len).is_ok()
                 && let Ok(mut full) = Self::new(dc, source.0, source.1)
             {
-                pixels.resize(len, 0);
+                pixels.resize_with(len, u8::default);
                 full.size = output;
                 full.area = Some((filter, pixels));
                 return Ok(full);
