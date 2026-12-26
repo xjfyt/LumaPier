@@ -1,5 +1,5 @@
 use super::{
-    toolbar::{bitrate, latency, loss, route},
+    toolbar::{bitrate, decode_time, latency, loss, route},
     *,
 };
 use gpui_kit::component::{
@@ -356,9 +356,9 @@ impl Desktop {
             ),
             format!("窗口预绘 {prepaint} fps · 显示缩放 {zoom}"),
             format!(
-                "往返 {} · 最近解码 {:.1} ms · 本端 QUIC 丢包 {}",
+                "往返 {} · 最近解码 {} · 本端 QUIC 丢包 {}",
                 latency(s),
-                s.decode_ms,
+                decode_time(s),
                 loss(s)
             ),
         ];
@@ -388,6 +388,9 @@ impl Desktop {
         }
         if let Some(n) = s.region_pct {
             lines.push(format!("局部帧占比　{n}%"));
+        }
+        if let Some(note) = self.quiet_note() {
+            lines.push(note.to_owned());
         }
         lines.join("\n")
     }
@@ -639,7 +642,7 @@ impl Desktop {
                                             "—".into()
                                         },
                                     ),
-                                    ("解码用时", format!("{:.1} ms", stats.decode_ms)),
+                                    ("解码用时", decode_time(stats)),
                                     ("本端丢包率", loss(stats)),
                                 ]
                                 .into_iter()
@@ -647,6 +650,9 @@ impl Desktop {
                             })
                             .when_some(stats.region_pct, |b, n| {
                                 b.child(row("局部帧占比").child(format!("{n}%")))
+                            })
+                            .when_some(self.quiet_note(), |b, text| {
+                                b.child(div().text_color(rgb(MUTED)).child(text))
                             }),
                     ),
                 )

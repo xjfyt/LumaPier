@@ -275,6 +275,16 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
             v.live.stats.negotiating = false;
             v.live.stats.path = crate::live::MediaPath::Lan;
             assert!(!v.diagnostics_summary(cx).contains("中转原因"));
+            assert!(v.quiet_note().is_none());
+            v.live.stats.elapsed = 2;
+            let quiet = v.diagnostics_summary(cx);
+            assert!(quiet.contains("最近解码 —") && quiet.contains("静止时可能没有新帧"));
+            v.live.stats.received_fps = 12.;
+            assert!(v.quiet_note().is_none());
+            assert!(v.diagnostics_summary(cx).contains("最近解码 —"));
+            v.live.stats.fps = 10.;
+            v.live.stats.decode_ms = 8.5;
+            assert!(v.diagnostics_summary(cx).contains("最近解码 8.5 ms"));
             v.live.stats = Default::default();
             v.live.stats.relay_reason = Some("error user@example.invalid 192.0.2.1:12345");
         });

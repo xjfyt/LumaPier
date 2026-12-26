@@ -655,6 +655,8 @@ impl Active {
                 .then_some((u64::from(self.regions) * 100 / u64::from(self.frames)) as u8);
             self.frames = 0;
             self.regions = 0;
+        } else {
+            self.stats.region_pct = None;
         }
         self.bytes = 0;
         self.sample = Instant::now();
@@ -2057,6 +2059,7 @@ mod tests {
         a.sample = Instant::now() - Duration::from_secs(1);
         a.bytes = 250000;
         a.frames = 25;
+        a.regions = 15;
         let d = a.decoder.as_ref().unwrap();
         d.decoded.store(18, Ordering::Relaxed);
         d.micros.store(32500, Ordering::Relaxed);
@@ -2071,7 +2074,9 @@ mod tests {
         assert_eq!(msg["decoded"], 18);
         assert_eq!(msg["decode_ms"], 33);
         assert!((1800..=2000).contains(&msg["kbps"].as_u64().unwrap()));
+        assert_eq!(route.active.as_ref().unwrap().stats.region_pct, Some(60));
         route.tick(&mut replies).unwrap();
+        assert_eq!(route.active.as_ref().unwrap().stats.region_pct, None);
         assert!(replies.is_empty());
     }
 

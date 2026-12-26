@@ -47,6 +47,13 @@ pub(super) fn loss(stats: &Stats) -> String {
         .loss
         .map_or_else(|| "—".to_owned(), |n| format!("{n:.1}%"))
 }
+pub(super) fn decode_time(stats: &Stats) -> String {
+    if stats.fps > 0. {
+        format!("{:.1} ms", stats.decode_ms)
+    } else {
+        "—".into()
+    }
+}
 fn bars(stats: &Stats) -> Div {
     let (level, color) = match stats.rtt_ms {
         None => (0, 0x95a3b5),
@@ -232,6 +239,18 @@ impl Desktop {
             },
         )
     }
+    // An empty sample can be normal. The viewer cannot tell whether the
+    // desktop is stationary or the next picture is delayed in transit.
+    pub(super) fn quiet_note(&self) -> Option<&'static str> {
+        let stats = &self.live.stats;
+        (self.live.image.is_some()
+            && !stats.negotiating
+            && stats.elapsed > 0
+            && stats.received_fps == 0.
+            && stats.fps == 0.)
+            .then_some("画面静止时可能没有新帧")
+    }
+
     pub(super) fn stats_overlay(&self, cx: &App) -> Div {
         let stats = &self.live.stats;
         let (prepaint, zoom) = self.live.controls.prepaint.report(cx);
@@ -267,6 +286,9 @@ impl Desktop {
                         .child(format!("{pct}%")),
                 )
             })
+            .when_some(self.quiet_note(), |r, note| {
+                r.child(div().text_color(rgb(0xcbddf9)).child(note))
+            })
             .children(
                 [
                     ("时长", elapsed(stats.elapsed)),
@@ -283,7 +305,7 @@ impl Desktop {
                             "不支持".into()
                         },
                     ),
-                    ("解码用时", format!("{:.1} ms", stats.decode_ms)),
+                    ("解码用时", decode_time(stats)),
                     ("丢包", loss(stats)),
                 ]
                 .into_iter()
