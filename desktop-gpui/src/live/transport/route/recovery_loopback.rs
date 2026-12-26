@@ -45,10 +45,11 @@ async fn lost_picture_recovers_with_an_idr_without_switching_codecs() {
         )
     };
     let start = std::time::Instant::now();
-    let first = loop {
-        motion.observe(b"LPS1", std::time::Instant::now());
+    let (first, submitted) = loop {
+        let now = std::time::Instant::now();
+        motion.observe(b"LPS1", now);
         if let Some(packet) = encode(&mut motion) {
-            break packet;
+            break (packet, now);
         }
         assert!(start.elapsed() < Duration::from_secs(5));
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -76,8 +77,24 @@ async fn lost_picture_recovers_with_an_idr_without_switching_codecs() {
     }
     assert!(send(&mut host, &mut viewer, first).is_none());
     picture(&images).await;
-    let lost = encode(&mut motion).unwrap();
-    let dependent = encode(&mut motion).unwrap();
+    let first_picture = submitted.elapsed();
+    // Only this harness pauses the host until the viewer's cold decoder
+    // returns. That can exceed the automatic 500 ms motion idle period.
+    // Model fresh capture activity, as we do again after the repair.
+    let resume = |motion: &mut Motion| {
+        let now = std::time::Instant::now();
+        motion.observe(b"LPS1", now);
+        motion.observe(b"LPS1", now);
+    };
+    resume(&mut motion);
+    let encoding = std::time::Instant::now();
+    let lost = encode(&mut motion).unwrap_or_else(|| {
+        panic!(
+            "missing P picture to drop after {first_picture:?} first picture and {:?} encoding",
+            encoding.elapsed()
+        )
+    });
+    let dependent = encode(&mut motion).expect("encode the dependent P picture");
     assert_eq!((lost[44], dependent[44]), (0, 0));
     let before = Instant::now();
     let mut reply = send(&mut host, &mut viewer, dependent);
@@ -92,14 +109,14 @@ async fn lost_picture_recovers_with_an_idr_without_switching_codecs() {
         matches!(events.control.try_recv(),Ok(Update::Message(Signal::AvcRefresh{sid:id})) if id==sid)
     );
     motion.request_idr();
-    let replacement = encode(&mut motion).unwrap();
+    let replacement = encode(&mut motion).expect("encode the requested IDR");
     assert_eq!(replacement[44], 1);
     assert!(send(&mut host, &mut viewer, replacement).is_none());
     picture(&images).await;
+    println!("first picture (local): {first_picture:?}");
     println!("gap to decoded key picture (local): {:?}", before.elapsed());
-    motion.observe(b"LPS1", std::time::Instant::now());
-    motion.observe(b"LPS1", std::time::Instant::now());
-    let next = encode(&mut motion).unwrap();
+    resume(&mut motion);
+    let next = encode(&mut motion).expect("encode the first P picture after repair");
     assert_eq!(next[44], 0);
     assert!(send(&mut host, &mut viewer, next).is_none());
     picture(&images).await;
