@@ -206,6 +206,8 @@ impl Decoder {
             let mut filter = fit::Filter::default();
             #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
             let mut video = crate::live::avc::Decoder::default();
+            #[cfg(windows)]
+            let mut pressure = backlog::Pressure::default();
             let mut carry = None;
             while let Some(mut packet) = carry.take().or_else(|| rx.recv_blocking().ok()) {
                 // JPEGs can be coalesced. Never skip a predictive frame, even
@@ -246,6 +248,16 @@ impl Decoder {
                     if !avc || stop.load(Ordering::Acquire) {
                         continue;
                     }
+                    // A prepared standby implies a known broken chain.
+                    // Don't let an obsolete prefix block its replacement.
+                    #[cfg(windows)]
+                    if !replacement
+                        && pressure.waiting_for_repair()
+                        && packet.len() > 53
+                        && matches!(packet[44], 0 | 1)
+                    {
+                        continue;
+                    }
                     #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
                     let result = {
                         if let Some(ref state) = chain
@@ -257,10 +269,9 @@ impl Decoder {
                         }
                         #[cfg(windows)]
                         {
-                            if !replacement
-                                && !rx.is_empty()
-                                && chain.as_ref().is_some_and(Chain::healthy)
-                            {
+                            if replacement {
+                                pressure.repair(&mut video, &packet[36..])
+                            } else if !rx.is_empty() && chain.as_ref().is_some_and(Chain::healthy) {
                                 let batch = backlog::read(
                                     &mut video,
                                     &packet[36..],
@@ -317,6 +328,12 @@ impl Decoder {
                     continue;
                 };
                 record_decode();
+                #[cfg(windows)]
+                if predictive && decoded_in_batch == 1 && packet.get(44) == Some(&0) {
+                    pressure.observe(Instant::now(), rx.len(), start.elapsed(), || {
+                        video.readback_us()
+                    });
+                }
                 #[cfg(all(windows, target_arch = "x86_64"))]
                 let update = match filter.streaming(&image, &sink.latest.viewport, rx.len()) {
                     Some(small) => Update::Fitted(sid.clone(), image, small, source),
@@ -341,6 +358,12 @@ impl Decoder {
                 }
                 sink.latest.ready.notify_one();
                 drop(old);
+                #[cfg(windows)]
+                if !stop.load(Ordering::Acquire) && predictive {
+                    pressure.prepare(&video, &rx, chain.as_ref());
+                } else {
+                    pressure.release(stop.load(Ordering::Acquire));
+                }
             }
         });
         Self {

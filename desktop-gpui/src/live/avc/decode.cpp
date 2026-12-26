@@ -12,6 +12,7 @@
 #include <wmcodecdsp.h>
 #include <wrl/client.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <new>
@@ -25,6 +26,7 @@ struct Decoder {
     LONGLONG timestamp = 0;
     bool com = false, mf = false;
     bool can_stage = false;
+    int64_t readback_us = 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IMFDXGIDeviceManager> manager;
@@ -46,6 +48,7 @@ struct Decoder {
 
     void close_transform() {
         can_stage = false;
+        readback_us = 0;
         pending.Reset();
         if (mft) {
             mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -87,17 +90,17 @@ struct Decoder {
                 reinterpret_cast<ULONG_PTR>(manager.Get())));
     }
 
-    bool start() {
+    bool start(bool gpu) {
         com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
         if (!com) return false;
         mf = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET));
         if (!mf) return false;
-        if (open_transform(true)) return true;
+        if (gpu && open_transform(true)) return true;
         close_transform();
-        return open_transform(false);
+        return open_transform(false, !gpu);
     }
 
-    bool open_transform(bool gpu) {
+    bool open_transform(bool gpu, bool repair = false) {
         if (FAILED(CoCreateInstance(__uuidof(CMSH264DecoderMFT), nullptr,
                 CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mft)))) return false;
 
@@ -110,6 +113,16 @@ struct Decoder {
         low.ulVal = 1;
         if (FAILED(mft.As(&api)) || FAILED(api->SetValue(&CODECAPI_AVLowLatencyMode, &low)))
             return false;
+
+        // Starting the default worker pool on a busy many-core PC can
+        // consume most of the repair deadline. Leave normal startup and
+        // the initial GPU-to-memory fallback under the decoder's control.
+        if (repair && GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) > 4) {
+            VARIANT workers{};
+            workers.vt = VT_I4;
+            workers.lVal = 4;
+            (void)api->SetValue(&CODECAPI_AVDecNumWorkerThreads, &workers);
+        }
 
         ComPtr<IMFMediaType> type;
         return SUCCEEDED(MFCreateMediaType(&type)) &&
@@ -232,9 +245,14 @@ struct Decoder {
             d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             if (FAILED(device->CreateTexture2D(&d, nullptr, &staging))) return false;
         }
+        // Time the copy and its synchronization, excluding device setup,
+        // the CPU copy of the planes and the UI's upload of the result.
+        using namespace std::chrono;
+        const auto begin = steady_clock::now();
         context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(), index, nullptr);
         D3D11_MAPPED_SUBRESOURCE map{};
         if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return false;
+        readback_us = duration_cast<microseconds>(steady_clock::now() - begin).count();
         // A decoder surface can have more rows than the negotiated
         // media type. Plane offsets must use the actual texture height.
         const bool ok = map.pData && map.RowPitch >= d.Width && map.RowPitch <= 65536;
@@ -274,12 +292,25 @@ struct Decoder {
 };
 } // namespace
 
-extern "C" void* lp_dec_new(uint32_t w, uint32_t h) noexcept {
+static void* new_decoder(uint32_t w, uint32_t h, bool gpu) noexcept {
     if (!w || !h || ((w | h) & 1) || w > 3840 || h > 2160) return nullptr;
     auto* ctx = new (std::nothrow) Decoder(w, h);
-    if (ctx && ctx->start()) return ctx;
+    if (ctx && ctx->start(gpu)) return ctx;
     delete ctx;
     return nullptr;
+}
+
+extern "C" void* lp_dec_new(uint32_t w, uint32_t h) noexcept {
+    return new_decoder(w, h, true);
+}
+
+extern "C" void* lp_dec_memory(uint32_t w, uint32_t h) noexcept {
+    return new_decoder(w, h, false);
+}
+
+extern "C" int64_t lp_dec_readback_us(const void* ctx) noexcept {
+    const auto* dec = static_cast<const Decoder*>(ctx);
+    return dec && dec->device ? dec->readback_us : -1;
 }
 
 extern "C" int32_t lp_dec_frame(void* ctx, const uint8_t* data, uint32_t size,

@@ -38,6 +38,10 @@ unsafe extern "C" {
     fn lp_enc_request_idr(ctx: *mut c_void) -> i32;
     fn lp_enc_free(ctx: *mut c_void);
     fn lp_dec_new(w: u32, h: u32) -> *mut c_void;
+    #[cfg(windows)]
+    fn lp_dec_memory(w: u32, h: u32) -> *mut c_void;
+    #[cfg(windows)]
+    fn lp_dec_readback_us(ctx: *const c_void) -> i64;
     fn lp_dec_frame(ctx: *mut c_void, data: *const u8, size: u32, out: *mut u8, cap: u32) -> i32;
     #[cfg(windows)]
     fn lp_dec_stage(ctx: *mut c_void, data: *const u8, size: u32) -> i32;
@@ -222,6 +226,12 @@ struct Reader {
     seq: u32,
     pixels: Vec<u8>,
 }
+
+// Neither an unused transform nor a retired one counts as a reference.
+// Keep both on the active decoder's thread and COM apartment.
+#[cfg(windows)]
+pub(super) struct Standby(Reader);
+
 impl Reader {
     fn read(&mut self, unit: &[u8]) -> bool {
         // SAFETY: bounded AU, exact writable output size, synchronous native call.
@@ -275,6 +285,53 @@ impl Header {
     }
 }
 impl Decoder {
+    #[cfg(windows)]
+    pub(super) fn readback_us(&self) -> Option<u64> {
+        let reader = self.0.as_ref()?;
+        // SAFETY: synchronous read of the live decoder on its owning thread.
+        let micros = unsafe { lp_dec_readback_us(reader.handle.as_ptr()) };
+        u64::try_from(micros).ok()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn prepare_memory(&self) -> Option<Standby> {
+        let (w, h) = self.0.as_ref()?.size;
+        if w * h > 1920 * 1080 || self.readback_us().is_none() {
+            return None;
+        }
+        // SAFETY: the current reader's dimensions have already passed
+        // header validation. The native factory checks them again.
+        let handle = NonNull::new(unsafe { lp_dec_memory(w, h) })?;
+        Some(Standby(Reader {
+            handle,
+            size: (w, h),
+            seq: 0,
+            pixels: vec![0; (w * h * 3 / 2) as usize],
+        }))
+    }
+
+    // A repair IDR may continue the sender's sequence. Keep the active
+    // transform until the candidate has produced the expected NV12.
+    #[cfg(windows)]
+    pub(super) fn try_memory(&mut self, standby: &mut Standby, packet: &[u8]) -> Option<Decoded> {
+        let header = Header::parse(packet)?;
+        let unit = &packet[HEADER..];
+        let Standby(candidate) = standby;
+        if !header.key
+            || candidate.seq != 0
+            || candidate.size != header.size
+            || self.0.as_ref()?.size != header.size
+            || self.readback_us().is_none()
+            || !restart_idr(unit)
+            || !candidate.read(unit)
+        {
+            return None;
+        }
+        candidate.seq = header.seq;
+        std::mem::swap(self.0.as_mut()?, candidate);
+        self.picture(header.source)
+    }
+
     // Only a valid predictive picture with a missing dependency can ask
     // for another key frame. Malformed input takes the JPEG fallback.
     pub(super) fn missing_reference(&self, packet: &[u8]) -> bool {
@@ -457,6 +514,60 @@ mod tests {
         decoder.decode(&first).unwrap();
         decoder.decode(&second).unwrap();
         assert_eq!(decoder.0.as_ref().unwrap().seq, 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a single-slice hardware encoder, DXVA and memory-backed decoding"]
+    fn memory_repair_uses_a_complete_idr_and_preserves_the_following_reference() {
+        let size = (640, 480);
+        let mut encoder = Encoder::new(size, 30, 2_000_000).unwrap();
+        let mut frame = RgbImage::new(size.0, size.1);
+        let mut decoder = Decoder::default();
+        let first = encoder.encode(&frame, size, "").unwrap();
+        let second = encoder.encode(&frame, size, "").unwrap();
+        assert!(encoder.request_idr());
+        let repair = encoder.encode(&frame, size, "").unwrap();
+        assert_eq!(repair[8], 1);
+        for x in 20..80 {
+            frame.put_pixel(x, 160, image::Rgb([250, 240, 120]));
+        }
+        let next = encoder.encode(&frame, size, "").unwrap();
+        drop(encoder);
+
+        decoder.decode(&first).unwrap();
+        let gpu = decoder.0.as_ref().unwrap().handle;
+        assert!(decoder.readback_us().is_some());
+        let mut candidate = decoder.prepare_memory().unwrap();
+        assert!(decoder.try_memory(&mut candidate, &second).is_none());
+        let mut wrong = first.clone();
+        wrong[9..11].copy_from_slice(&1280u16.to_be_bytes());
+        assert!(decoder.try_memory(&mut candidate, &wrong).is_none());
+        assert_eq!(decoder.0.as_ref().unwrap().handle, gpu);
+        decoder.decode(&second).unwrap();
+
+        let mut baseline = Decoder::default();
+        baseline.decode(&repair).unwrap();
+        // Reject a bad output destination and retry that very same IDR
+        // on the still-live GPU. No P picture ever sees the failed reader.
+        candidate.0.pixels.pop();
+        assert!(decoder.try_memory(&mut candidate, &repair).is_none());
+        assert_eq!(decoder.0.as_ref().unwrap().handle, gpu);
+        decoder.decode(&repair).unwrap();
+        decoder.decode(&next).unwrap();
+
+        // Restart independently on the same key and compare its successor.
+        let mut candidate = decoder.prepare_memory().unwrap();
+        decoder.try_memory(&mut candidate, &repair).unwrap();
+        assert_eq!(candidate.0.handle, gpu);
+        assert!(decoder.readback_us().is_none());
+        assert!(decoder.prepare_memory().is_none());
+        assert_eq!(decoder.stage(&next), Ok(None));
+        decoder.decode(&next).unwrap();
+        baseline.decode(&next).unwrap();
+        let actual = decoder.0.as_ref().unwrap();
+        assert_eq!(actual.seq, 4);
+        assert!(actual.pixels == baseline.0.as_ref().unwrap().pixels);
     }
 
     #[cfg(windows)]
