@@ -87,6 +87,17 @@ impl Rate {
         }
     }
 
+    pub(super) fn allow_sharp_patch(&self, quality: u8) -> bool {
+        self.profile
+            .is_some_and(|p| p.auto && p.mbps == 0 && p.quality == quality)
+    }
+
+    pub(super) fn sharp_still(&mut self, p: Profile) {
+        if self.profile == Some(p) && p.auto && p.mbps == 0 {
+            self.softened = false;
+        }
+    }
+
     pub(super) fn confirm(&mut self, key: u32, now: Instant) {
         self.last_ack = Some(now);
         if let Some((id, sent)) = self.jpeg_key

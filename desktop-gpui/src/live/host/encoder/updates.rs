@@ -24,9 +24,20 @@ pub(super) struct Sender {
     next_id: u32,
     issued: Option<Instant>,
     last_jpeg: Option<Instant>,
+    retained_detail: bool,
 }
 
 impl Sender {
+    pub(super) fn preserved_detail(&self, still: bool, target: u8) -> bool {
+        (still || self.retained_detail)
+            && self.budget.penalty == 0
+            && self.budget.fallback.is_none()
+            && self
+                .reference
+                .as_ref()
+                .is_some_and(|base| base.quality == target && !base.needs_detail)
+    }
+
     pub(super) fn next(
         &mut self,
         sid: &str,
@@ -38,6 +49,7 @@ impl Sender {
     ) -> Result<Vec<u8>, String> {
         // Keep continuous large updates on 4:2:0. Retain full color on
         // the first screen, after a pause, and for small text edits.
+        self.retained_detail = false;
         let last = self.last_jpeg.replace(now);
         let interval = last.map(|at| now.saturating_duration_since(at));
         let quiet = interval.is_none_or(|gap| gap >= RENEW);
@@ -56,9 +68,20 @@ impl Sender {
         }
         if let Some(base) = &mut self.reference
             && base.source == size
-            && base.quality == quality
             && !(base.needs_detail && detail)
             && base.id == ack
+            // A blinking caret can prevent idle expiry indefinitely.
+            // Keep tiny edits on an acknowledged full-quality reference.
+            && (base.quality == quality
+                || (quiet
+                    && !base.needs_detail
+                    && self.budget.penalty == 0
+                    && base.quality > quality
+                    && flow
+                        .rate
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .allow_sharp_patch(base.quality)))
             && (now.saturating_duration_since(base.created) < REBASE
                 || (!base.needs_detail
                     && now.saturating_duration_since(base.created) < Duration::from_secs(45)
@@ -110,24 +133,26 @@ impl Sender {
             // Permit the first tiny edit after an acknowledged still (a
             // pointer move before a click) and frequent edits like a caret.
             // A later pause still allows a full repair of the final patch.
-            let old = now.saturating_duration_since(base.created) >= REBASE;
-            if !old || small_edit {
+            let tiny_only =
+                base.quality != quality || now.saturating_duration_since(base.created) >= REBASE;
+            if !tiny_only || small_edit {
                 encode(
                     &mut bytes,
                     &jpeg,
-                    quality,
+                    base.quality,
                     None,
                     None,
                     (detail || small_edit).then_some(MAX_JPEG + sid.len()),
                 )?;
                 if bytes.len() <= MAX_JPEG + sid.len()
-                    && (!old || bytes.len() <= 8192.min(base.key_size / 8))
+                    && (!tiny_only || bytes.len() <= 8192.min(base.key_size / 8))
                 {
                     base.scroll_bytes = if copy.is_some() {
                         base.scroll_bytes.saturating_add(bytes.len())
                     } else {
                         0
                     };
+                    self.retained_detail = base.quality != quality;
                     return Ok(bytes);
                 }
                 // An oversized patch already exceeded the 4:2:0 limit.
@@ -180,6 +205,100 @@ mod motion_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blinking_caret_keeps_the_confirmed_still_sharp_after_motion() {
+        let p = Profile::default();
+        let mut tx = Sender::default();
+        let flow = Flow {
+            regions: true,
+            ..Default::default()
+        };
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let page = Arc::new(RgbImage::from_fn(512, 256, |x, y| {
+            image::Rgb([((x ^ y) * 23) as u8; 3])
+        }));
+        let mut changed = page.clone();
+        Arc::make_mut(&mut changed).put_pixel(30, 30, image::Rgb([255; 3]));
+        let size = Some(page.dimensions());
+        let mut now = Instant::now();
+        let ms = Duration::from_millis;
+        {
+            let mut rate = flow.rate.lock().unwrap();
+            for _ in 0..7 {
+                assert!(rate.plan(p, now, false).0.is_zero());
+                rate.sent(144_000, now);
+                now += ms(210);
+            }
+            rate.video_sent(9000, now);
+        }
+        now += ms(500);
+        let key = tx.next(sid, page.clone(), 72, size, &flow, now).unwrap();
+        assert!(tx.preserved_detail(true, p.quality));
+        flow.ack.store(tx.next_id, Ordering::Release);
+        {
+            let mut rate = flow.rate.lock().unwrap();
+            rate.sent(key.len(), now);
+            rate.sharp_still(p);
+            assert!(!rate.outstanding(now).is_zero());
+        }
+        for i in 0..55 {
+            now += ms(530);
+            let (wait, quality, repair) = flow.rate.lock().unwrap().plan(p, now, false);
+            assert_eq!((wait, repair), (ms(0), false));
+            assert!(quality < p.quality);
+            let pixels = if i % 2 == 0 { &changed } else { &page };
+            let patch = tx
+                .next(sid, pixels.clone(), quality, size, &flow, now)
+                .unwrap();
+            assert_eq!(&patch[36..40], b"LPR1");
+            assert!(tx.preserved_detail(false, p.quality) && patch.len() < 8192);
+            let mut rate = flow.rate.lock().unwrap();
+            rate.sent(patch.len(), now);
+            rate.sharp_still(p);
+        }
+        let mut rate = flow.rate.lock().unwrap();
+        assert_eq!(rate.plan(p, now + ms(1200), false), (ms(0), 72, false));
+    }
+
+    #[test]
+    fn only_quiet_tiny_edits_may_ignore_a_lower_automatic_quality() {
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let page = Arc::new(RgbImage::from_fn(512, 256, |x, y| {
+            image::Rgb([((x ^ y) * 23) as u8; 3])
+        }));
+        let size = Some(page.dimensions());
+        for case in 0..7 {
+            let mut tx = Sender::default();
+            let flow = Flow {
+                regions: true,
+                ..Default::default()
+            };
+            let p = Profile {
+                auto: case != 0,
+                mbps: if case == 1 { 3 } else { 0 },
+                ..Profile::default()
+            };
+            let now = Instant::now();
+            flow.rate.lock().unwrap().plan(p, now, case == 5);
+            tx.next(sid, page.clone(), 72, size, &flow, now).unwrap();
+            if case != 2 {
+                flow.ack.store(tx.next_id, Ordering::Release);
+            }
+            let mut next = page.clone();
+            if case == 3 {
+                next = Arc::new(RgbImage::new(512, 256));
+            }
+            if case == 6 {
+                tx.budget.penalty = 12;
+                assert!(!tx.preserved_detail(true, p.quality));
+            }
+            let delay = Duration::from_millis(if case == 4 { 300 } else { 530 });
+            let packet = tx.next(sid, next, 56, size, &flow, now + delay).unwrap();
+            assert_eq!(&packet[36..38], &[0xff, 0xd8]);
+            assert!(!tx.preserved_detail(false, p.quality));
+        }
+    }
 
     #[test]
     fn small_frequent_edits_keep_the_confirmed_base_but_not_forever() {

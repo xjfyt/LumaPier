@@ -263,6 +263,9 @@ pub(super) fn run(
                     if let Some(id) = key {
                         rate.key_sent(id, sent);
                     }
+                    if updates.preserved_detail(still, profile.quality) {
+                        rate.sharp_still(profile);
+                    }
                 }
             }
             Err(async_channel::TrySendError::Closed(_)) => break,
