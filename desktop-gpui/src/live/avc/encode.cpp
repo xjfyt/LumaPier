@@ -202,11 +202,18 @@ struct Backend {
     }
 
     // Poll only during submission. Do not change timer resolution globally.
-    MediaEventType event(Clock::time_point limit) {
-        while (Clock::now() < limit) {
+    MediaEventType event(Clock::time_point limit, unsigned& ready_polls) {
+        for (;;) {
+            const bool expired = Clock::now() >= limit;
+            if (expired) {
+                if (!ready_polls) throw MF_E_NOTACCEPTING;
+                --ready_polls;
+            }
             ComPtr<IMFMediaEvent> e;
             HRESULT hr = events->GetEvent(MF_EVENT_FLAG_NO_WAIT, &e);
             if (hr == MF_E_NO_EVENTS_AVAILABLE) {
+                if (expired) throw MF_E_NOTACCEPTING;
+                if (Clock::now() >= limit) continue;
                 LARGE_INTEGER due;
                 due.QuadPart = -2500;
                 if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
@@ -224,7 +231,6 @@ struct Backend {
             if (type == MEError) throw E_FAIL;
             return type;
         }
-        throw MF_E_NOTACCEPTING;
     }
 
     ComPtr<IMFSample> output() {
@@ -407,13 +413,18 @@ struct Encoder {
         const auto deadline = Clock::now() + std::chrono::milliseconds(index ? 100 : 350);
         const auto pts = index * 10000000 / fps;
         bool submitted = false;
+        unsigned ready_polls = 0;
         for (;;) {
             if (!submitted && credit) {
+                if (Clock::now() >= deadline) throw MF_E_NOTACCEPTING;
                 submit(pixels, pts);
                 --credit;
                 submitted = true;
+                // A delayed worker may already have HaveOutput queued, possibly
+                // behind NeedInput. Never wait again or submit a second picture.
+                if (index && !need_idr) ready_polls = 2;
             }
-            const auto type = hw->event(deadline);
+            const auto type = hw->event(deadline, ready_polls);
             if (type == METransformNeedInput) {
                 ++credit;
             } else if (type == METransformHaveOutput) {
