@@ -18,7 +18,7 @@ pub(super) struct Burst {
 
 struct Run {
     start: Instant,
-    bytes: usize,
+    sizes: [usize; CAPACITY],
     extended: bool,
 }
 
@@ -55,22 +55,27 @@ impl Burst {
             // has hung with its first picture. Require actual progress.
             self.run = (count != decoded && (1..=16_000).contains(&decode_us)).then_some(Run {
                 start: now,
-                bytes: 0,
+                sizes: [0; CAPACITY],
                 extended: false,
             });
         }
         let Some(run) = &mut self.run else {
             return false;
         };
-        run.bytes = run.bytes.saturating_add(packet.len());
         let deadline = if run.extended { CATCH_UP } else { TRAIN };
-        if run.bytes > MAX_BYTES
+        // The train started empty. Only this route can enqueue and the
+        // decoder drains FIFO, so the newest queued lengths bound the
+        // bytes still waiting even if the decoder advances during admission.
+        if queued >= CAPACITY
+            || packet.len() + run.sizes[..queued].iter().sum::<usize>() > MAX_BYTES
             || now.saturating_duration_since(run.start) > deadline
             || (run.extended && queued < VIDEO_QUEUE)
         {
             self.run = None;
             return false;
         }
+        run.sizes.copy_within(..queued, 1);
+        run.sizes[0] = packet.len();
         run.extended |= queued >= VIDEO_QUEUE;
         run.extended
     }
@@ -125,6 +130,21 @@ mod tests {
         }
         assert!(!state.allow(at + Duration::from_millis(65), &p(111), 3, 9000, 7));
         assert!(!state.allow(at + Duration::from_millis(66), &p(112), 4, 9000, 7));
+    }
+
+    #[test]
+    fn only_dequeued_pictures_release_their_byte_budget() {
+        let (mut state, at) = run(250, 9000, 1, 0);
+        let mut large = p(105);
+        large.resize(MAX_BYTES - 80_000, 0);
+        assert!(state.allow(at, &large, 4, 9000, 1));
+        // One old 20 kB picture has left the queue. The large one remains.
+        let at = at + Duration::from_millis(80);
+        assert!(state.allow(at, &p(106), 4, 9000, 2));
+        let mut over = p(107);
+        over.push(0);
+        assert!(!state.allow(at, &over, 4, 9000, 3));
+        assert!(!state.allow(at, &p(108), 4, 9000, 4));
     }
 
     #[test]
