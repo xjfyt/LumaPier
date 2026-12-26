@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 新版原生客户端回归范围与历次构建证据<br>
 > **对应代码** — [被控端权限](../../src/server/managed_permissions.rs)、[连接入口](../../flutter/lib/desktop/pages/connection_page.dart)、[Windows 启动器](../../tools/lumapier-windows/Window.xaml)、[制品验收](../../.github/scripts/verify_source.py)、[发布检查](../../tools/github-release.py)<br>
 > **维护提示** — 源码构建结束、独立验收完成或发布候选版本变化时，按提交和运行编号补记证据与未覆盖项。<br>
-> **最后验证** — 2026-12-26（Windows 端到端回归，历史验收按原日期）
+> **最后验证** — 2026-12-26（桌面正式版三平台构建和公开下载核验，历史验收按原日期）
 
 Windows 安装、设备首页与登录改动见第九节。第十节保留桌面工程的历史检查。最新 Windows 直连、画质、连续滚动及断线关闭对照见[双机实测](07-desktop-lab.md)。
 
@@ -394,5 +394,19 @@ macOS 仅独立检查 Rust 缓冲区逻辑，未用 Apple SDK 编译 Objective-C
 60 秒快速滚动中，基线中转与改进后强制中转分别为 13.55、26.93 有效 fps。末轮自动直连为 29.63 有效 fps，按键回显中位数约 70 毫秒。最终客户端代码 `c099d44f7` 的回归、打包与已知限制见[本地交付核对](07-desktop-lab.md#七本地交付核对)。
 
 按代码路径列出的修复原因、应回归的交互、平台和兼容性见[本次范围](02-regression.md)。原有历史结果仍按其当时的版本、设备和测量方法解释。
+
+### 15、v0.1.3 正式版的三平台构建与下载
+
+[桌面版 v0.1.3](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3) 的标签和[三平台构建 #51950743631](https://github.com/xjfyt/LumaPier/actions/runs/51950743631)均指向 [`204491bd97eea27b88f3acf38f017d10df231198`](https://github.com/xjfyt/LumaPier/commit/204491bd97eea27b88f3acf38f017d10df231198)。同一提交的[文档与历史启动器测试](https://github.com/xjfyt/LumaPier/actions/runs/51950743587)通过。本次只发布独立桌面程序。
+
+| 平台 | 默认发布配置的桌面测试 | 正式包核对 |
+| --- | --- | --- |
+| Windows x64 | 312 项通过，15 项按需单跑 | EXE 中的 MSI 与独立附件一致。MSI 解出的主程序和许可证与便携 ZIP 逐字节一致。核对 x64、中文 MSI、主程序 0.1.3 和安装向导 0.1.3.0 |
+| macOS arm64 | 239 项通过，2 项按需单跑 | 在 macOS 运行机完成打包和临时签名验证。检查 Mach-O 架构、可执行权限、应用标识、两处版本、图标及许可证 |
+| Linux x86_64 | 237 项通过，1 项按需单跑 | 检查 ELF 架构、可执行权限、桌面入口、图标和许可证 |
+
+每个平台另有 11 项媒体契约测试通过。表中按需单跑的用例未计入托管通过数，Windows 本地单跑结果见[双机实测与开发包记录](07-desktop-lab.md)。托管构建采用仓库公开站点预设，三份主程序均未检出实验标记。
+
+从 Actions 下载三份归档，逐一核对 GitHub 提供的字节数、SHA-256、ZIP 完整性和包内清单。从公开发行页重新下载全部六个附件，校验五个安装文件与 [SHA256SUMS](https://github.com/xjfyt/LumaPier/releases/download/v0.1.3/SHA256SUMS)，并与发布前的文件逐份比较。未在已有电脑上覆盖安装正式包，也未用本次公开附件重复全部双机实验。实际环境与未覆盖项见[已知问题](09-known-issues.md)。
 
 [beta.11](06-beta11.md) · [历史变更记录](01-changelog.md) · [beta.10](05-beta10.md) · [历史 beta.9](03-beta9.md) · [返回文档中心](../README.md)

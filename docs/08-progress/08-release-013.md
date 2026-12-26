@@ -3,11 +3,11 @@
 > **状态** — CURRENT · 正式版说明，附件和发布日期以 [GitHub 发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3) 为准<br>
 > **对应代码** — [桌面工作区](../../desktop-gpui/README.md) · [三平台构建](../../.github/workflows/lumapier-gpui.yml) · [接入约定](../10-developer-api/01-client.md)<br>
 > **维护提示** — 更换构建、安装包、协议能力或升级要求时，复核附件来源、校验值及已知问题。<br>
-> **最后验证** — 2026-12-26（桌面源码与 Windows 双机记录）
+> **最后验证** — 2026-12-26（三平台公开附件和 Windows 双机记录）
 
 ## 一、升级前先看
 
-1. 自建站点请先结束会话、备份并在隔离环境演练恢复，再升级到 [LumaPierServer v0.1.3](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.3)。保持桌面 WSS 在线，确认反向代理支持 `/api/desktop/live` 的协议升级并传递桌面能力声明。老站点或旧客户端未协商新能力时，可能继续中转或只收到 JPEG。
+1. 自建站点请先结束会话、备份并在隔离环境演练恢复，再升级到 [LumaPierServer v0.1.3](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.3)。保持桌面 WSS 在线，确认反向代理支持 `/api/desktop/live` 的协议升级并传递桌面能力声明。服务端 beta.11 缺少新版桌面登记和实时通道，必须先升级。已提供桌面通道的站点与旧客户端混用时，未协商新能力的会话可能继续中转或只收到 JPEG。
 2. 主控和被控都退出旧程序后再升级。Windows 从托盘选择「退出」。若此前试过同为 0.1.3 的开发包，请核对发行页的 `SHA256SUMS` 和实际启动路径。版本号相同也可能是不同的构建。开发包的摘要不能用于核对正式包。
 3. 在「设置 → 网络」核对可信站点。默认允许同账号设备免确认观看或控制本机，不希望自动接受时在被控端「设置 → 安全」关闭。跨账号仍须逐次确认。服务器中转可接触转发的画面与输入。
 
@@ -27,7 +27,7 @@
 | Apple 芯片 Mac | 解压 `LumaPier-macos-arm64.zip`，将应用放入「应用程序」。采用本机临时签名，未做开发者签名或发行公证。被控需 macOS 12.3 及以上，并授权屏幕录制和键鼠控制 |
 | Linux x86_64 | 解压 `LumaPier-linux-x86_64.tar.gz`。支持发起桌面会话和收发文件，登录只在本次运行有效 |
 
-先按[安装指南](../02-getting-started/01-download.md)核对所选文件的 SHA-256。安装包不更改被控电脑的系统分辨率。移动端不在本次桌面发行范围内。
+先按[安装指南](../02-getting-started/01-download.md)核对所选文件的 SHA-256。安装包不更改被控电脑的系统分辨率。Windows 免安装 ZIP 不能代替旧版管理台分发的启动器基础包。移动端不在本次桌面发行范围内。三平台的源码、测试数量与附件核对结果见[回归记录](04-current.md)。
 
 ## 四、测到了什么
 

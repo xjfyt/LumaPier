@@ -6,7 +6,7 @@ LumaPier 是基于 RustDesk 的开源远程桌面项目。桌面应用使用独�
 
 ## 一、运行桌面客户端
 
-正式包以 [v0.1.3 发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3)列出的附件为准。若尚无所需附件，可继续使用 [v0.1.2](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.2)。Windows x64 可选择 `LumaPierSetup.exe` 或免安装 ZIP。Apple 芯片 Mac 和 Linux x86_64 的包名及校验方法见[下载与升级说明](docs/02-getting-started/01-download.md)。
+从 [v0.1.3 发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3)下载桌面版和 `SHA256SUMS`。Windows x64 可选[中文安装向导](https://github.com/xjfyt/LumaPier/releases/download/v0.1.3/LumaPierSetup.exe)、MSI 或免安装 ZIP。Apple 芯片 Mac 和 Linux x86_64 的包名及校验方法见[下载与升级说明](docs/02-getting-started/01-download.md)。
 
 **升级顺序**　先结束会话并备份站点，再由管理员升级 [LumaPierServer](https://github.com/xjfyt/LumaPierServer) 至 v0.1.3。完全退出主控和被控端的旧程序，两端都换用 v0.1.3。Windows 默认关闭到托盘，需右键托盘图标选择「退出」。开发包也可能显示 0.1.3，请按发行页的 `SHA256SUMS` 核对下载文件。
 

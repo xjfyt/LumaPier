@@ -3,13 +3,13 @@
 > **状态** — CURRENT · 桌面版 v0.1.3 下载、升级与历史选包指南<br>
 > **对应代码** — [桌面客户端](../../desktop-gpui/README.md) · [桌面构建](../../.github/workflows/lumapier-gpui.yml) · [移动构建](../../.github/workflows/lumapier-source.yml) · [移动制品验收](../../.github/workflows/lumapier-verify.yml)<br>
 > **维护提示** — 下载入口、包名、签名、安装行为或平台验证范围变化时更新本页。<br>
-> **最后验证** — 2026-12-26（v0.1.3 打包配置、升级步骤和 Windows 双机实测范围）
+> **最后验证** — 2026-12-26（v0.1.3 正式附件、升级步骤和 Windows 双机实测范围）
 
 ## 一、选择适合设备的包
 
 ### 1、当前桌面客户端
 
-正式包以[桌面版 v0.1.3 发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3)列出的附件为准。请同时下载同一版本的 `SHA256SUMS`。若目标平台的附件尚未列出，可继续使用 [v0.1.2](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.2)。更早的版本见[全部发行记录](https://github.com/xjfyt/LumaPier/releases)。
+正式包以[桌面版 v0.1.3 发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3)列出的附件为准。请同时下载该版本的 [SHA256SUMS](https://github.com/xjfyt/LumaPier/releases/download/v0.1.3/SHA256SUMS)。[v0.1.2](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.2) 和更早的版本见[全部发行记录](https://github.com/xjfyt/LumaPier/releases)。
 
 | 平台 | v0.1.3 桌面包 |
 | --- | --- |
@@ -21,7 +21,7 @@
 
 **升级到 v0.1.3**
 
-1. 先结束会话，由管理员备份站点并将 [LumaPierServer](https://github.com/xjfyt/LumaPierServer) 升至 v0.1.3。新带宽设置、区域更新和视频能力需要双方与站点一起协商。
+1. 先结束会话，由管理员备份站点并升级到 [LumaPierServer v0.1.3](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.3)。服务端 beta.11 没有新版桌面登记和实时通道，无法直接建立桌面会话。新带宽设置、区域更新和视频能力需要双方与站点一起协商。
 2. 完全退出两台电脑上的旧客户端。Windows 默认关闭到托盘，需右键托盘图标选择「退出」。
 3. 主控和被控都升级至 v0.1.3。Windows 任选安装向导、MSI 或在新目录完整解压 ZIP。安装版按当前用户安装，免安装包不注册协议，两者共用同一 Windows 用户的设置和身份。Mac 将 `LumaPier.app` 拖入「应用程序」。Linux 解压后运行 `LumaPier/bin/LumaPier`。
 4. 重新启动，在「设置 → 常规」核对版本，在「设置 → 网络」核对站点。首次启动若未预填站点，从右上角「网络设置」填写可信的 HTTPS 站点。开发包也可能显示 0.1.3，除核对下载摘要外，还可在 Windows 任务管理器通过「打开文件所在的位置」确认正在运行的程序。

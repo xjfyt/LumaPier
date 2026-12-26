@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行 GitHub Actions 测试构建<br>
 > **对应代码** — [源码构建](../../.github/workflows/lumapier-source.yml) · [构建目标与打包](../../.github/scripts/lumapier_source.py) · [独立验收](../../.github/workflows/lumapier-verify.yml) · [来源与摘要验证](../../.github/scripts/verify_source.py)<br>
 > **维护提示** — 调整平台、工具链、上游补丁、安装包格式、签名方式或发布条件时更新本页，按影响范围重跑验证。<br>
-> **最后验证** — 2026-12-21
+> **最后验证** — 2026-12-26（桌面版 v0.1.3 发行来源与校验，历史记录保留原验证日期）
 
 ## 一、选一次构建
 
@@ -25,13 +25,23 @@
 
 ## 二、下载和核对
 
-### 1、发行页的单个文件
+### 1、桌面版 v0.1.3 的发行文件
+
+[本次发行](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3)提供五个安装文件和一份总清单。仅下载某个平台时，按[平台指南](../02-getting-started/01-download.md)比较清单中同名文件的 SHA-256。桌面包使用固定文件名，不含旧版启动器或 `BUILDINFO.json`。与开发包版本号相同时，以正式附件的摘要为准。
+
+重新核对本次发布时按以下顺序区分两层校验。
+
+1. 核对 [Actions 运行 51950743631](https://github.com/xjfyt/LumaPier/actions/runs/51950743631) 的来源仓库、分支和完整提交。标签 `v0.1.3` 指向[同一提交](https://github.com/xjfyt/LumaPier/commit/204491bd97eea27b88f3acf38f017d10df231198)。三平台的测试、构建、打包与上传作业均应成功。
+2. 在制品保留期内，核对三份 Actions 外层 ZIP 的字节数和摘要，再分别解压到独立目录。Windows 清单覆盖 EXE、MSI 和 ZIP，macOS、Linux 清单各覆盖一份归档。不要用外层 ZIP 的摘要校验安装包，也不要让同名清单相互覆盖。
+3. 比较每个平台内层清单、[发行总清单](https://github.com/xjfyt/LumaPier/releases/download/v0.1.3/SHA256SUMS)与实际安装文件。清单应恰好覆盖全部五个文件，每个文件仅出现一次。打包检查和真实桌面的验证范围见[回归记录](../08-progress/04-current.md)。
+
+### 2、历史发行页的单个文件
 
 核对历史桌面包时，在 [`v0.1.0-beta.10` 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.10)按[平台指南](../02-getting-started/01-download.md)选择附件。下载个别文件时，仅对照 `SHA256SUMS` 中的同名条目比较摘要。使用全清单命令校验部分下载会提示其他文件缺失。
 
 发行附件中的 `BUILDINFO.json` 分别记录发行和构建来源。核对原生包时，将文件名中的 12 位提交号与 `runs.native.commit` 的前 12 位比较。带 LumaPier 启动器的 ZIP 从 `runs.launcher` 对应的任务取得，发行标签对应的提交见 `revision`。三个提交可以不同。
 
-### 2、持续集成任务的完整制品
+### 3、移动端和历史桌面的持续集成制品
 
 1. 本节用于移动端和历史桌面制品。在运行页面确认提交、目标和作业结果。打开「制品」（`Artifacts`），按 `LumaPier-目标` 选择制品并解压下载的外层 ZIP。Windows 安装包在带 `-installers` 后缀的条目中，AppImage 在带 `-appimage` 后缀的条目中。桥接文件、辅助 DLL 和 `native-android-*` 属于中间产物。
 2. 打开 `build.json`，确认来源仓库、完整提交、目标、引擎版本、运行编号和尝试次数。最终文件名含提交的前 12 位。最终制品在 Actions 中保留 14 天。

@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 本地与托管平台的分阶段验收记录<br>
 > **对应代码** — [Windows 工具](../../tools/lumapier-windows/README.md)、[构建脚本](../../tools/lumapier-windows/build.ps1)、[工作流](../../.github/workflows/lumapier-windows.yml)<br>
 > **维护提示** — 新增可见功能、变更验证范围或正式发布后，追加对应日期记录。<br>
-> **最后验证** — 2026-12-26（Windows 本地开发版，历史验收按原日期）
+> **最后验证** — 2026-12-26（桌面 v0.1.3 正式发布，历史验收按原日期）
 
 ## 一、2026-12-12 首版 Windows 接入工具
 
@@ -211,5 +211,9 @@ Windows 硬件编码线程晚醒时，可取回已经就绪的普通帧。两个
 自 v0.1.2 起的直连、视频、断线恢复、文件和设置变化，按[本版说明](08-release-013.md)核对。升级时先确认服务端兼容，再完全退出旧进程并升级两端。正式包和同版本号开发包请按各自的发布摘要区分。
 
 [已知问题](09-known-issues.md)跟踪持续限速、显卡读回、文字缩放、代理切换与跨平台复验。旧轮次保留测量时的源码、参数和发布日期，兼容行为以[当前接入说明](../10-developer-api/01-client.md)为准。
+
+### 28、2026-12-26 桌面版 v0.1.3 正式发布
+
+[桌面发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3)提供 Windows x64 的 EXE、MSI 和 ZIP，Apple 芯片 Mac 应用、Linux x86_64 桌面包及总校验清单。三个系统均从 [`204491bd97ee`](https://github.com/xjfyt/LumaPier/commit/204491bd97eea27b88f3acf38f017d10df231198) 构建。没有更新历史启动器、配套 RustDesk 原版或移动端。请先按[服务端说明](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.3)备份并升级站点。详见[构建与下载核对](04-current.md)。
 
 [beta.9 说明](03-beta9.md) · [验证矩阵](../06-build/02-source.md) · [已有路径及变更原因](02-regression.md) · [返回文档中心](../README.md)
