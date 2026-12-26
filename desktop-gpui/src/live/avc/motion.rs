@@ -314,6 +314,10 @@ impl Motion {
         ok
     }
 
+    pub(in crate::live) fn may_start(&self, size: (u32, u32)) -> bool {
+        !self.unavailable && valid(size.0, size.1)
+    }
+
     pub(in crate::live) fn request_idr(&mut self) {
         #[cfg(windows)]
         self.upgrade.cancel();
@@ -410,8 +414,7 @@ impl Motion {
         now: Instant,
     ) -> Option<Vec<u8>> {
         let size = rgb.dimensions();
-        if self.unavailable || self.retry_after.is_some_and(|at| now < at) || !valid(size.0, size.1)
-        {
+        if !self.may_start(size) || self.retry_after.is_some_and(|at| now < at) {
             return None;
         }
         let source = source?;
@@ -688,10 +691,14 @@ mod tests {
     fn device_failure_has_only_one_delayed_retry() {
         let mut state = Motion::default();
         let now = Instant::now();
+        assert!(state.may_start((1920, 1080)));
+        assert!(!state.may_start((1919, 1080)));
         state.failed(now);
+        assert!(state.may_start((1920, 1080)));
         assert!(!state.unavailable && state.retry_after == Some(now + Duration::from_secs(2)));
         state.failed(now + Duration::from_secs(3));
         assert!(state.unavailable);
+        assert!(!state.may_start((1920, 1080)));
     }
 
     #[test]

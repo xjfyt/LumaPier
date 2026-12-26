@@ -29,6 +29,7 @@ struct JpegProgress {
     delivered: f64,
     reports: u8,
     matches: u8,
+    varied: bool,
 }
 
 impl JpegProgress {
@@ -38,17 +39,24 @@ impl JpegProgress {
         self.offered += sent.bytes as f64;
         self.delivered += delivered;
         self.reports += 1;
+        // Near-constant packet sizes can make a queue of older pictures
+        // look current. Require twice as much evidence unless at least
+        // one report has a JPEG more than 2% above its mean size.
+        self.varied |= sent.largest * u64::from(sent.frames) * 100 > sent.bytes * 102;
         if self.missing == 0 && self.undecoded == 0 {
             // A delayed stream can also deliver the right frame count.
             // Require a tighter byte match than for ordinary probing.
             let matched = (self.offered - self.delivered).abs() <= self.offered * 0.01;
             let count = self.matches + 1;
+            let varied = self.varied;
             *self = Self::default();
             if matched {
-                if count >= 8 {
+                let required = if varied { 8 } else { 16 };
+                if count >= required {
                     return true;
                 }
                 self.matches = count;
+                self.varied = varied;
             }
         } else if self.reports >= 4 || self.missing.abs() > 1 || self.undecoded.abs() > 1 {
             *self = Self::default();
@@ -148,6 +156,14 @@ impl Delivery {
 
     pub(super) fn draining(&self, now: Instant) -> bool {
         self.drain_until.is_some_and(|until| now < until)
+    }
+
+    // A prompt ACK for the latest numbered JPEG retires only earlier
+    // missing JPEGs. It is not a rate sample or a video acknowledgement.
+    pub(super) fn confirm_jpeg(&mut self) {
+        if let Some(lag) = &mut self.jpeg_lag {
+            *lag = 0;
+        }
     }
 
     pub(super) fn resume(&mut self, now: Instant) {
@@ -670,6 +686,38 @@ mod tests {
     }
 
     #[test]
+    fn only_a_prompt_latest_key_ack_retires_the_jpeg_deficit() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        for (id, age, replaced, expected) in [
+            (7, 169, false, 0),
+            (7, 170, false, 3),
+            (6, 20, false, 3),
+            (7, 20, true, 3),
+        ] {
+            let mut r = Rate::default();
+            r.plan(Profile::default(), t, false);
+            r.penalty = 32;
+            r.sent(144_000, t);
+            r.key_sent(7, t);
+            if replaced {
+                r.sent(900, t + ms(10));
+            }
+            r.delivery.jpeg_lag = Some(3);
+            r.delivery.target = Some(FLOOR);
+            r.delivery.retry = Some(t + ms(500));
+            r.delivery.sent(8000, true, true);
+            let paid = r.paid_at;
+            r.confirm(id, t + ms(age));
+            assert_eq!(r.delivery.jpeg_lag, Some(expected));
+            assert_eq!(r.delivery.target, Some(FLOOR));
+            assert_eq!(r.delivery.retry, Some(t + ms(500)));
+            assert_eq!(r.delivery.sent.video, 1);
+            assert_eq!(r.paid_at, paid);
+        }
+    }
+
+    #[test]
     fn paced_jpegs_recover_across_two_and_three_picture_reports() {
         let p = Profile::default();
         let mut now = Instant::now();
@@ -727,10 +775,13 @@ mod tests {
             report(&mut d, 3, rx, dx, kbps);
             assert_eq!(d.target, Some(FLOOR));
         }
-        for n in [3, 2, 3, 3, 3, 2, 3, 3] {
-            report(&mut d, n, n, n, u32::from(n) * 1152);
+        // Uniform sizes require extra proof even when counts line up.
+        for _ in 0..2 {
+            for n in [3, 2, 3, 3, 3, 2, 3, 3] {
+                report(&mut d, n, n, n, u32::from(n) * 1152);
+            }
+            assert_eq!(d.target, Some(FLOOR));
         }
-        assert_eq!(d.target, Some(FLOOR));
         report(&mut d, 3, 3, 3, 3456);
         assert!(d.target.is_some_and(|budget| budget > FLOOR));
         assert_eq!(d.jpeg_lag, Some(0));
@@ -750,8 +801,8 @@ mod tests {
             .into_iter()
             .chain(cycle.into_iter().cycle().take(16))
         {
-            for _ in 0..tx {
-                d.sent(144_000, true, false);
+            for &bytes in &[138_000, 150_000, 144_000, 144_000][..tx] {
+                d.sent(bytes, true, false);
             }
             now += Duration::from_secs(1);
             d.observe(p, u32::from(rx) * 1152, rx, rx, 7, now);

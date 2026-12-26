@@ -194,6 +194,14 @@ impl Grant {
 
     pub(super) fn confirm(&self, id: u32) {
         self.flow.ack.store(id, Order::Release);
+        #[cfg(any(windows, target_os = "macos", test))]
+        if self.flow.path.load(Order::Acquire) != DIRECT {
+            self.flow
+                .rate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .confirm(id, std::time::Instant::now());
+        }
     }
 
     pub(super) fn start(

@@ -227,6 +227,23 @@ pub(super) fn run(
         };
         let predictive = packet.get(36..40) == Some(b"LPH1");
         let bytes = packet.len();
+        // Only a full, numbered LPK1 JPEG has a frame_ack. Patches carry
+        // a reference to an older key and must never wait for a new ACK.
+        let key = if flow.regions && !predictive && bytes >= 48_000 {
+            packet
+                .get(sid.len()..)
+                .and_then(crate::live::dimensions::base)
+        } else {
+            None
+        };
+        // An ACK wait can outlast the 500 ms motion timeout on every
+        // picture, so a usable video encoder never sees two large edits.
+        #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
+        let key = key.filter(|_| {
+            !flow.avc.load(Ordering::Acquire)
+                || source.is_none()
+                || !video.may_start(rgb.dimensions())
+        });
         if input.is_closed() || out.is_closed() || frames.is_closed() {
             break;
         }
@@ -241,7 +258,11 @@ pub(super) fn run(
                     let sent = Instant::now();
                     rate.video_sent(bytes, now.max(sent - Duration::from_millis(35)));
                 } else {
-                    rate.sent(bytes, Instant::now());
+                    let sent = Instant::now();
+                    rate.sent(bytes, sent);
+                    if let Some(id) = key {
+                        rate.key_sent(id, sent);
+                    }
                 }
             }
             Err(async_channel::TrySendError::Closed(_)) => break,

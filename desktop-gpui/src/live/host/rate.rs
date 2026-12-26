@@ -34,6 +34,11 @@ pub(super) struct Rate {
     light: u8,
     penalty: u8,
     softened: bool,
+    // Only negotiated, recently acknowledged JPEG keys can extend the
+    // soft cadence. A lost ACK must never become a permanent send barrier.
+    last_sparse_report: Option<Instant>,
+    jpeg_key: Option<(u32, Instant)>,
+    last_ack: Option<Instant>,
 }
 
 // Pay a short burst over multiple frames instead of withholding the
@@ -71,6 +76,48 @@ impl Rate {
             self.delivery.backlog(now);
         }
     }
+    // Leave the initial picture and the normal AVC start window alone.
+    // Manual quality with automatic bandwidth has no quality penalty.
+    pub(super) fn key_sent(&mut self, key: u32, now: Instant) {
+        if self
+            .profile
+            .is_some_and(|p| p.mbps == 0 && (!p.auto || self.softened))
+        {
+            self.jpeg_key = Some((key, now));
+        }
+    }
+
+    pub(super) fn confirm(&mut self, key: u32, now: Instant) {
+        self.last_ack = Some(now);
+        if let Some((id, sent)) = self.jpeg_key
+            && id == key
+        {
+            if now
+                .checked_duration_since(sent)
+                .is_some_and(|age| age < Duration::from_millis(170))
+            {
+                self.delivery.confirm_jpeg();
+            }
+            self.jpeg_key = None;
+        }
+    }
+
+    // The 330 ms cap plus encode time can send >3 Mbps of 1080p JPEGs
+    // even after the estimate hits 600 kbps. Let a slow confirmed peer
+    // finish a full picture before capturing its replacement. Stay below
+    // the four-second snapshot repair interval even if the ACK is lost.
+    fn key_in_flight(&self, now: Instant) -> bool {
+        self.last_sparse_report
+            .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(1750))
+            && self
+                .last_ack
+                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(3))
+            && self.jpeg_key.is_some_and(|(_, at)| {
+                (Duration::from_millis(170)..Duration::from_millis(2400))
+                    .contains(&now.saturating_duration_since(at))
+            })
+    }
+
     // Reports are scoped to a negotiated session. A viewer may influence
     // automatic pacing only, never a manual target or an unpaced LAN.
     pub(super) fn feedback(
@@ -81,6 +128,11 @@ impl Rate {
         decode_ms: u16,
         now: Instant,
     ) {
+        // Restrict the gate to severe congestion. A lost key ACK on a
+        // normally flowing stream must not suppress subsequent pictures.
+        if received <= 1 {
+            self.last_sparse_report = Some(now);
+        }
         if let Some(p) = self.profile
             && p.mbps == 0
             && self
@@ -99,6 +151,12 @@ impl Rate {
         if direct && p.mbps == 0 {
             *self = Self::default();
             return (Duration::ZERO, p.quality, false);
+        }
+        // Continue to dispatch input. Do not mistake waiting for a
+        // decoder ACK for idle time and send a high-quality repair.
+        if self.profile == Some(p) && self.key_in_flight(now) {
+            self.paid_at = self.paid_at.max(Some(now));
+            self.next = self.next.max(Some(now + Duration::from_millis(45)));
         }
         let idle = self
             .paid_at
@@ -148,6 +206,7 @@ impl Rate {
     }
 
     pub(super) fn video_sent(&mut self, bytes: usize, now: Instant) {
+        self.jpeg_key = None;
         let Some(p) = self.profile else { return };
         let budget = self.delivery.budget(p, now);
         let draining = p.mbps == 0 && self.delivery.draining(now);
@@ -184,6 +243,7 @@ impl Rate {
     }
 
     pub(super) fn sent(&mut self, bytes: usize, now: Instant) {
+        self.jpeg_key = None;
         let Some(p) = self.profile else { return };
         let budget = self.delivery.budget(p, now);
         let cost = Duration::from_secs_f64(bytes as f64 / budget);
@@ -244,6 +304,106 @@ impl Rate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn delayed_key(start: Instant, p: Profile, report: bool, ack: bool) -> Rate {
+        let mut r = Rate::default();
+        r.plan(p, start, false);
+        if report {
+            r.feedback(0, 0, 0, 0, start);
+        }
+        if ack {
+            r.confirm(6, start);
+        }
+        r.penalty = 32;
+        r.sent(144_000, start);
+        r.key_sent(7, start);
+        r
+    }
+
+    #[test]
+    fn slow_key_preserves_motion_quality_until_the_matching_ack() {
+        let t = Instant::now();
+        let p = Profile::default();
+        let mut r = delayed_key(t, p, true, true);
+        let ms = Duration::from_millis;
+        r.confirm(5, t + ms(200));
+        for i in 0..33 {
+            let now = t + ms(330 + 45 * i);
+            if i == 15 {
+                r.feedback(1152, 1, 1, 8, now);
+            }
+            assert_eq!(r.plan(p, now, false), (ms(45), 40, false));
+        }
+        // An ACK reopens capture without a two-picture budget probe.
+        r.confirm(7, t + ms(1780));
+        assert_eq!(r.plan(p, t + ms(1815), false), (ms(0), 40, false));
+        // If the desktop really is still, allow exactly one sharp repair.
+        assert_eq!(r.plan(p, t + ms(2600), false), (ms(0), 72, true));
+        r.sent(200_000, t + ms(2600));
+        r.key_sent(8, t + ms(2600));
+        assert_eq!(r.plan(p, t + ms(4300), false), (ms(0), 72, false));
+    }
+
+    #[test]
+    fn missing_feedback_or_ack_cannot_leave_a_stalled_key() {
+        let t = Instant::now();
+        let p = Profile::default();
+        let ms = Duration::from_millis;
+        for (report, ack, mbps) in [(true, false, 0), (false, true, 0), (true, true, 3)] {
+            let r = delayed_key(t, Profile { mbps, ..p }, report, ack);
+            assert!(!r.key_in_flight(t + ms(330)));
+        }
+        let r = delayed_key(t, p, true, true);
+        assert!(r.key_in_flight(t + ms(330)));
+        assert!(!r.key_in_flight(t + ms(1800)));
+        let mut r = delayed_key(t, p, true, true);
+        for second in 1..=2 {
+            r.feedback(0, 0, 0, 0, t + Duration::from_secs(second));
+        }
+        assert!(r.key_in_flight(t + ms(2300)));
+        assert!(!r.key_in_flight(t + ms(2400)));
+        r.sent(144_000, t + ms(3100));
+        r.key_sent(8, t + ms(3100));
+        assert!(!r.key_in_flight(t + ms(3430)));
+    }
+
+    #[test]
+    fn missing_key_ack_cannot_stall_a_fast_stream() {
+        let t = Instant::now();
+        let p = Profile::default();
+        let mut r = delayed_key(t, p, true, true);
+        let ms = Duration::from_millis;
+        r.feedback(3456, 3, 3, 7, t + ms(1000));
+        r.confirm(9, t + ms(1700));
+        r.sent(144_000, t + ms(1800));
+        r.key_sent(10, t + ms(1800));
+        assert!(!r.key_in_flight(t + ms(2150)));
+    }
+
+    #[test]
+    fn replacement_patch_video_and_direct_route_clear_the_key() {
+        let t = Instant::now();
+        let p = Profile::default();
+        let ms = Duration::from_millis;
+        for case in 0..3 {
+            let mut r = delayed_key(t, p, true, true);
+            match case {
+                0 => r.sent(768, t + ms(50)),
+                1 => r.video_sent(9000, t + ms(50)),
+                _ => {
+                    r.plan(p, t + ms(50), true);
+                }
+            }
+            assert!(!r.key_in_flight(t + ms(330)));
+        }
+        let mut r = delayed_key(t, p, true, true);
+        r.sent(144_000, t + ms(50));
+        r.key_sent(8, t + ms(50));
+        r.confirm(7, t + ms(200));
+        assert!(r.key_in_flight(t + ms(380)));
+        r.confirm(8, t + ms(390));
+        assert!(!r.key_in_flight(t + ms(400)));
+    }
 
     fn traffic(p: Profile, direct: bool, sizes: &[usize]) -> f64 {
         let mut rate = Rate::default();
