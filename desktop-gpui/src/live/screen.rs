@@ -74,7 +74,10 @@ impl Controls {
         // The last addressable point is one physical pixel before the
         // far edge. Events and bounds are both in logical coordinates.
         let pixel = self.device_pixel.get().unwrap_or(px(1.));
-        if (!clamp && !bounds.contains(&pos))
+        // At fractional DPI, adding the origin to the extent can round
+        // past the first pixel of the far letterbox. Compare offsets.
+        let delta = pos - bounds.origin;
+        if (!clamp && !Bounds::new(Point::default(), bounds.size).contains(&delta))
             || bounds.size.width < pixel
             || bounds.size.height < pixel
         {
@@ -84,7 +87,6 @@ impl Controls {
             ((offset / (extent - pixel).max(pixel)).clamp(0., 1.) * f32::from(u16::MAX)).round()
                 as u16
         };
-        let delta = pos - bounds.origin;
         Some((
             axis(delta.x, bounds.size.width),
             axis(delta.y, bounds.size.height),
@@ -446,7 +448,16 @@ impl Desktop {
                 .on_children_prepainted(move |children, window, cx| {
                     if let Some(&rect) = children.first() {
                         let picture = fit().get_bounds(rect, dimensions);
-                        bounds.set(picture);
+                        // Contain can leave fractional bars. GPUI paints by snapping
+                        // opposite corners independently, not the size.
+                        bounds.set(if scale == Scale::Fit {
+                            Bounds::from_corners(
+                                window.pixel_snap_point(picture.origin),
+                                window.pixel_snap_point(picture.bottom_right()),
+                            )
+                        } else {
+                            picture
+                        });
                         observe(picture.size, window, cx);
                         #[cfg(feature = "office-observer")]
                         if window.is_visible()

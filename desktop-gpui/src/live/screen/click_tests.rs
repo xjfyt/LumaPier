@@ -730,3 +730,73 @@ fn native_size_keeps_one_pixel_strokes_at_fractional_dpi() {
         }
     }
 }
+
+#[test]
+fn fit_clicks_follow_the_rendered_edges_not_the_fractional_letterbox() {
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+        Arc::new(gpui_kit_assets::Assets),
+    );
+    cx.allow_parking();
+    cx.update(gpui_kit::init);
+    cx.update(crate::ui::apply_theme);
+    // 920×680 fits 16:9 at y=101.25..618.75, painted on rows 101..=618.
+    // One extra row changes the painted edges to 102..=618.
+    for (height, wide, dpi, first, end) in [
+        (680., true, 1., 101., 619.),
+        (681., true, 1., 102., 619.),
+        (680., false, 1., 33., 887.),
+        (681., false, 1., 33., 887.),
+        (738., true, 1.25, 163., 809.),
+    ] {
+        let (link, events) = test_link();
+        let (w, h) = if wide { (1920, 1080) } else { (1280, 960) };
+        let view = cx
+            .open_window(size(px(920.), px(height)), |window, cx| {
+                cx.new(|cx| {
+                    let mut v = Desktop::new(window, cx);
+                    v.active = true;
+                    v.live.phase = Phase::Viewing;
+                    v.live.link = Some(link);
+                    v.live.sid = "fit".into();
+                    v.live.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(
+                        image::RgbaImage::new(w, h),
+                    )])));
+                    v
+                })
+            })
+            .unwrap();
+        view.update(&mut cx, |_, window, cx| {
+            window.set_scale_factor(dpi);
+            cx.notify();
+        })
+        .unwrap();
+        draw(&mut cx, view.into());
+        for p in [first - 1., first, end - 1., end] {
+            let (x, y) = if wide {
+                (460., p / dpi)
+            } else {
+                (p / dpi, 340.)
+            };
+            click(&mut cx, view.into(), x, y);
+            let mut seen = Vec::new();
+            while let Ok(msg) = events.try_recv() {
+                if let Outbound::Input {
+                    event: crate::live::Input::Button { x, y, down, .. },
+                    ..
+                } = msg
+                {
+                    seen.push((if wide { y } else { x }, down));
+                }
+            }
+            let expected = if p == first {
+                vec![(0, true), (0, false)]
+            } else if p == end - 1. {
+                vec![(u16::MAX, true), (u16::MAX, false)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(seen, expected, "height={height} wide={wide} p={p}");
+        }
+    }
+}
