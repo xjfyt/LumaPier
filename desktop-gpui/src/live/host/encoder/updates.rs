@@ -3,6 +3,7 @@
 use super::*;
 
 const RENEW: Duration = Duration::from_millis(400);
+const REBASE: Duration = Duration::from_secs(8);
 
 struct Reference {
     id: u32,
@@ -13,6 +14,7 @@ struct Reference {
     key_size: usize,
     scroll_bytes: usize,
     fast_ack: bool,
+    needs_detail: bool,
 }
 
 #[derive(Default)]
@@ -21,6 +23,7 @@ pub(super) struct Sender {
     reference: Option<Reference>,
     next_id: u32,
     issued: Option<Instant>,
+    last_jpeg: Option<Instant>,
 }
 
 impl Sender {
@@ -33,10 +36,20 @@ impl Sender {
         flow: &Flow,
         now: Instant,
     ) -> Result<Vec<u8>, String> {
+        // Keep continuous large updates on 4:2:0. Retain full color on
+        // the first screen, after a pause, and for small text edits.
+        let interval = self
+            .last_jpeg
+            .replace(now)
+            .map(|last| now.saturating_duration_since(last));
+        let quiet = interval.is_none_or(|gap| gap >= RENEW);
+        let detail = quality >= DETAIL_QUALITY
+            && (quiet || self.budget.previous != Some((pixels.dimensions(), quality)));
         let Some(size) = source.filter(|_| flow.regions) else {
-            return self.budget.encode(sid, &pixels, quality, source);
+            return self.budget.encode(sid, &pixels, quality, source, detail);
         };
         let ack = flow.ack.load(Ordering::Acquire);
+        let mut full_detail = detail;
         if let Some(base) = &mut self.reference {
             // On a slow link an extra key can cost several full frames
             // waiting for its ACK. Only rebase proactively if the previous
@@ -46,8 +59,12 @@ impl Sender {
         if let Some(base) = &mut self.reference
             && base.source == size
             && base.quality == quality
+            && !(base.needs_detail && detail)
             && base.id == ack
-            && now.saturating_duration_since(base.created) < Duration::from_secs(8)
+            && (now.saturating_duration_since(base.created) < REBASE
+                || (!base.needs_detail
+                    && now.saturating_duration_since(base.created) < Duration::from_secs(45)
+                    && interval.is_some_and(|gap| gap < Duration::from_secs(1))))
             && let Some(update) = regions::plan(&base.pixels, &pixels, flow.atlas)
             // A scrolling viewport exposes an ever larger strip relative
             // to a fixed base. Amortize a new key against repeated strips.
@@ -90,14 +107,32 @@ impl Sender {
                     atlas
                 }
             };
-            encode(&mut bytes, &jpeg, quality, None, None)?;
-            if bytes.len() <= MAX_JPEG + sid.len() {
-                base.scroll_bytes = if copy.is_some() {
-                    base.scroll_bytes.saturating_add(bytes.len())
-                } else {
-                    0
-                };
-                return Ok(bytes);
+            let small_edit = copy.is_none() && jpeg.width() * jpeg.height() <= 256 * 256;
+            // A blinking caret needn't resend an entire HD desktop every
+            // eight seconds. Only extend a confirmed base for cheap,
+            // independent edits. A pause or a larger change ends the lease.
+            let old = now.saturating_duration_since(base.created) >= REBASE;
+            if !old || small_edit {
+                encode(
+                    &mut bytes,
+                    &jpeg,
+                    quality,
+                    None,
+                    None,
+                    (detail || small_edit).then_some(MAX_JPEG + sid.len()),
+                )?;
+                if bytes.len() <= MAX_JPEG + sid.len()
+                    && (!old || bytes.len() <= 8192.min(base.key_size / 8))
+                {
+                    base.scroll_bytes = if copy.is_some() {
+                        base.scroll_bytes.saturating_add(bytes.len())
+                    } else {
+                        0
+                    };
+                    return Ok(bytes);
+                }
+                // An oversized patch already exceeded the 4:2:0 limit.
+                full_detail &= bytes.len() <= MAX_JPEG + sid.len();
             }
         }
         // While waiting for an ACK, send ordinary self-contained pictures.
@@ -110,13 +145,19 @@ impl Sender {
             self.budget.key = Some(self.next_id);
             self.issued = Some(now);
         }
-        let packet = self.budget.encode(sid, &pixels, quality, source)?;
+        let packet = self
+            .budget
+            .encode(sid, &pixels, quality, source, full_detail)?;
         if renew {
             self.reference = None;
             // Never reference the original RGB image after a budget resize.
             if self.budget.fallback.is_none() {
-                *flow.idle_base.lock().unwrap_or_else(|e| e.into_inner()) =
-                    (self.next_id, Arc::downgrade(&pixels));
+                let needs_detail = quality >= DETAIL_QUALITY && !detail;
+                // A motion key still needs one full-color refresh on idle.
+                if !needs_detail {
+                    *flow.idle_base.lock().unwrap_or_else(|e| e.into_inner()) =
+                        (self.next_id, Arc::downgrade(&pixels));
+                }
                 self.reference = Some(Reference {
                     id: self.next_id,
                     pixels,
@@ -126,6 +167,7 @@ impl Sender {
                     key_size: packet.len(),
                     scroll_bytes: 0,
                     fast_ack: true,
+                    needs_detail,
                 });
             }
         }
@@ -139,6 +181,120 @@ mod motion_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_frequent_edits_keep_the_confirmed_base_but_not_forever() {
+        let mut tx = Sender::default();
+        let flow = Flow {
+            regions: true,
+            ..Default::default()
+        };
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let start = Instant::now();
+        let page = Arc::new(RgbImage::from_fn(512, 256, |x, y| {
+            image::Rgb([((x ^ y) * 23) as u8; 3])
+        }));
+        let mut changed = page.clone();
+        Arc::make_mut(&mut changed).put_pixel(30, 30, image::Rgb([255; 3]));
+        let size = Some(page.dimensions());
+        let first = tx.next(sid, page, 85, size, &flow, start).unwrap();
+        assert!(first.len() > 8 * 1024);
+        flow.ack.store(tx.next_id, Ordering::Release);
+        for second in [8, 44, 45] {
+            let now = start + Duration::from_secs(second);
+            tx.last_jpeg = Some(now - Duration::from_millis(530));
+            let frame = tx.next(sid, changed.clone(), 85, size, &flow, now).unwrap();
+            assert_eq!(&frame[36..40] == b"LPR1", second < 45);
+        }
+    }
+
+    #[test]
+    fn high_quality_desktop_and_patch_keep_one_pixel_color_strokes() {
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let mut tx = Sender::default();
+        let mut rx = crate::live::transport::regions::Decoder::default();
+        let flow = Flow {
+            regions: true,
+            ..Default::default()
+        };
+        let mut page = RgbImage::from_pixel(320, 120, image::Rgb([248; 3]));
+        let start = Instant::now();
+        for (x, ms) in [(34, 0), (98, 40)] {
+            for y in 33..47 {
+                page.put_pixel(x, y, image::Rgb([18, 64, 224]));
+            }
+            let packet = tx
+                .next(
+                    sid,
+                    Arc::new(page.clone()),
+                    85,
+                    Some(page.dimensions()),
+                    &flow,
+                    start + Duration::from_millis(ms),
+                )
+                .unwrap();
+            assert_eq!(packet[36..].starts_with(b"LPR1"), x == 98);
+            let (frame, _, ack) = rx.decode(&packet[36..], true, false).unwrap().unwrap();
+            if let Some(id) = ack {
+                flow.ack.store(id, Ordering::Release);
+            }
+            let bgra = frame.as_bytes(0).unwrap();
+            let index = ((40 * page.width() + x) * 4) as usize;
+            assert!(
+                bgra[index] >= 200,
+                "blue on the thin stroke: {}",
+                bgra[index]
+            );
+            assert!(
+                bgra[index + 6] >= 230,
+                "red on adjacent paper: {}",
+                bgra[index + 6]
+            );
+        }
+    }
+
+    #[test]
+    fn acknowledged_motion_key_gets_one_sharp_refresh_when_activity_stops() {
+        let mut tx = Sender::default();
+        let flow = Flow {
+            regions: true,
+            ..Default::default()
+        };
+        let sid = "00000000-0000-0000-0000-000000000001";
+        let mut page = RgbImage::from_pixel(320, 120, image::Rgb([248; 3]));
+        for y in 33..47 {
+            page.put_pixel(34, y, image::Rgb([18, 64, 224]));
+        }
+        let page = Arc::new(page);
+        let start = Instant::now();
+        // Keep sending whole pictures while a previous key is unconfirmed.
+        let mut packet = |ms| {
+            tx.next(
+                sid,
+                page.clone(),
+                85,
+                Some(page.dimensions()),
+                &flow,
+                start + Duration::from_millis(ms),
+            )
+            .unwrap()
+        };
+        let first = packet(0);
+        packet(200);
+        let moving = packet(400);
+        let ack = |bytes: &[u8]| {
+            let id = crate::live::dimensions::base(&bytes[36..]).unwrap();
+            flow.ack.store(id, Ordering::Release);
+        };
+        ack(&moving);
+        assert!(flow.repair_due(Duration::from_secs(4), Some(&page)));
+        let still = packet(4400);
+        ack(&still);
+        assert!(!flow.repair_due(Duration::from_secs(4), Some(&page)));
+        let decode = |bytes: &[u8]| image::load_from_memory(&bytes[36..]).unwrap().into_rgb8();
+        assert!(decode(&moving) != decode(&still));
+        assert!(decode(&still) == decode(&first));
+    }
 
     #[test]
     fn only_the_acknowledged_unchanged_snapshot_defers_periodic_repair() {

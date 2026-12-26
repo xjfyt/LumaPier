@@ -14,6 +14,8 @@ use super::windows::Host;
 
 #[cfg(any(windows, target_os = "macos", test))]
 mod encoder;
+#[cfg(windows)]
+mod pacer;
 #[cfg(any(windows, target_os = "macos", test))]
 mod rate;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering as Order};
@@ -25,6 +27,8 @@ const TAILNET: u8 = 3;
 
 #[derive(Default)]
 struct Flow {
+    #[cfg(windows)]
+    pacer: Option<pacer::Pacer>,
     avc: std::sync::atomic::AtomicBool,
     refresh: std::sync::atomic::AtomicBool,
     idr: std::sync::atomic::AtomicBool,
@@ -44,6 +48,17 @@ struct Flow {
 
 #[cfg(any(windows, target_os = "macos", test))]
 impl Flow {
+    #[cfg(any(windows, target_os = "macos"))]
+    fn wait(&self, delay: Duration) {
+        #[cfg(windows)]
+        if let Some(pacer) = &self.pacer
+            && pacer.wait(delay)
+        {
+            return;
+        }
+        std::thread::park_timeout(delay);
+    }
+
     // Keep a short repair interval until the viewer has acknowledged
     // exactly the RGB snapshot still being deduplicated. A stale ACK, a
     // later crop, or a dropped packet must never extend the interval.
@@ -75,9 +90,19 @@ pub(super) struct Grant {
 }
 
 impl Grant {
+    fn wake(&self) {
+        #[cfg(windows)]
+        if let Some(pacer) = &self.flow.pacer
+            && pacer.wake()
+        {
+            return;
+        }
+        self.worker.unpark();
+    }
+
     pub(super) fn deliver(&self, event: Input) -> bool {
         let ok = self.input.try_send(event).is_ok();
-        self.worker.unpark();
+        self.wake();
         ok
     }
 
@@ -85,7 +110,7 @@ impl Grant {
         // Concurrent slider changes supersede old requests. A closed grant
         // has no future recipient and must never start another session.
         if self.settings.force_send(profile).is_ok() {
-            self.worker.unpark();
+            self.wake();
         }
     }
 
@@ -101,7 +126,7 @@ impl Grant {
                 *self.flow.rate.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
             }
         }
-        self.worker.unpark();
+        self.wake();
     }
 
     pub(super) fn feedback(&self, kbps: u32, received: u16, decoded: u16, decode_ms: u16) {
@@ -126,13 +151,13 @@ impl Grant {
         if self.flow.avc.load(Order::Acquire) {
             self.flow.idr.store(true, Order::Release);
             self.flow.refresh.store(true, Order::Release);
-            self.worker.unpark();
+            self.wake();
         }
     }
     pub(super) fn stop_avc(&self) {
         if self.flow.avc.swap(false, Order::AcqRel) {
             self.flow.refresh.store(true, Order::Release);
-            self.worker.unpark();
+            self.wake();
         }
     }
 
@@ -156,6 +181,9 @@ impl Grant {
         #[cfg(not(any(windows, target_os = "macos", test)))]
         let _ = (regions, atlas);
         let flow = Arc::new(Flow {
+            // Older Windows releases do not implement high-resolution timers.
+            #[cfg(windows)]
+            pacer: pacer::Pacer::new().ok(),
             avc: std::sync::atomic::AtomicBool::new(modern && avc),
             path: AtomicU8::new(if modern && same { PENDING } else { RELAY }),
             #[cfg(any(windows, target_os = "macos", test))]
@@ -190,7 +218,7 @@ impl Drop for Grant {
     fn drop(&mut self) {
         self.input.close();
         self.settings.close();
-        self.worker.unpark();
+        self.wake();
     }
 }
 
@@ -269,7 +297,7 @@ fn stream(
                 if selected == PENDING {
                     // Keep the signalling socket free for candidate exchange.
                     // The route wakes us on success, timeout, or peer fallback.
-                    std::thread::park_timeout(Duration::from_millis(50));
+                    flow.wait(Duration::from_millis(50));
                     continue;
                 }
                 if path != selected {
@@ -279,15 +307,19 @@ fn stream(
                     adaptive = Default::default();
                 }
                 if now < next {
-                    std::thread::park_timeout(next - now);
+                    flow.wait(next - now);
                     continue;
                 }
 
                 // Avoid producing another full frame when the network is
                 // already carrying a backlog. Input is still serviced above.
+                let profile = encoder::for_path(profile, path == DIRECT);
                 let blocked = !out.is_empty();
-                let effective = adaptive.tick(profile, blocked || tx.is_full(), now);
-                next = now + Duration::from_secs_f64(1.0 / f64::from(effective.fps));
+                let effective = adaptive.tick(profile, blocked, now);
+                let period = Duration::from_secs_f64(1.0 / f64::from(effective.fps));
+                // Carry small wake-up delays into the next deadline. Never
+                // chase missed ticks with a burst after a slow capture.
+                next = (next + period).max(now + period / 2);
                 if blocked {
                     continue;
                 }
@@ -340,8 +372,9 @@ fn stream(
                 last_activity = now;
                 last_quality = Some(effective.quality);
                 let source = if modern { host.source_size() } else { None };
-                if tx
-                    .force_send((
+                if !adaptive.submit(
+                    &tx,
+                    (
                         frame.clone(),
                         if still {
                             profile.quality
@@ -351,9 +384,8 @@ fn stream(
                         source,
                         profile,
                         still,
-                    ))
-                    .is_err()
-                {
+                    ),
+                ) {
                     break;
                 }
                 previous = Some(frame);

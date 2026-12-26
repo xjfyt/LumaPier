@@ -150,4 +150,8 @@ Windows 采集复用可独占的图像缓冲，视频接收优先尝试 D3D11。
 
 [Windows 采集](../../desktop-gpui/src/live/windows.rs)在原尺寸、未旋转的 SDR 主屏尝试 DXGI，保留 GDI 缩放和停更复查。数字键注入补齐扫描码，双机通过 Edge 办公页的实体键位置事件验证。参见 [Sunshine](../07-inspired/projects/sunshine.md) 和 [WebRTC](../07-inspired/projects/webrtc.md) 的源码对照。
 
+### 13、2026-12-26 连续画面节奏与小字清晰度
+
+修正自动档把刚提交的原始图像误判为积压的情况。普通局域网默认 1080p 使用更高画质，静止的彩色文字优先保留完整色度，光标闪烁等微小变化减少整屏重发。详见[画面更新与带宽调度](../10-developer-api/01-client.md)。
+
 [beta.9 说明](03-beta9.md) · [验证矩阵](../06-build/02-source.md) · [已有路径及变更原因](02-regression.md) · [返回文档中心](../README.md)

@@ -6,13 +6,14 @@ mod scroll;
 mod updates;
 use super::*;
 use image::RgbImage;
-use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
+use jpeg_encoder::{ColorType, Encoder, EncodingError, JfifWrite, SamplingFactor};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 
 const MAX_JPEG: usize = 1024 * 1024;
+const DETAIL_QUALITY: u8 = 85;
 type Frame = (Arc<RgbImage>, u8, Option<(u32, u32)>, Profile, bool);
 
 pub(super) fn bounded(p: Profile, modern: bool) -> Profile {
@@ -45,11 +46,30 @@ pub(super) fn ceiling(height: u16, modern: bool) -> (u32, u32) {
     }
 }
 
+// Spend the extra bits on text only when both quality and bandwidth are
+// automatic. Re-evaluate from the viewer's original choice on every cutover.
+pub(super) fn for_path(p: Profile, direct: bool) -> Profile {
+    if direct
+        && p.auto
+        && p.mbps == 0
+        && p.height <= 1080
+        && p.quality == Profile::default().quality
+    {
+        Profile {
+            quality: DETAIL_QUALITY,
+            ..p
+        }
+    } else {
+        p
+    }
+}
+
 // React only to sustained producer / network pressure. Do not reconfigure
 // a display stream on every transient spike or exceed the viewer's settings.
 #[derive(Default)]
 pub(super) struct Pressure {
     level: u8,
+    replaced: bool,
     stalls: u16,
     samples: u16,
     healthy: Duration,
@@ -57,7 +77,19 @@ pub(super) struct Pressure {
 }
 
 impl Pressure {
+    // A slow screen read can run past the next tick. The raw queue is
+    // then still full from the frame we just handed to the encoder, even
+    // when encoding takes only a few milliseconds. Count real evictions.
+    pub(super) fn submit(&mut self, frames: &async_channel::Sender<Frame>, frame: Frame) -> bool {
+        let Ok(evicted) = frames.force_send(frame) else {
+            return false;
+        };
+        self.replaced = evicted.is_some();
+        true
+    }
+
     pub(super) fn tick(&mut self, p: Profile, blocked: bool, now: Instant) -> Profile {
+        let blocked = std::mem::take(&mut self.replaced) || blocked;
         if !p.auto {
             return p;
         }
@@ -163,13 +195,12 @@ pub(super) fn run(
                 }
                 let size = rgb.dimensions();
                 let jpeg = updates.next(sid, rgb.clone(), quality, source, flow, now)?;
-                let first_video = if enabled
-                    && !still
-                    && !recover
-                    && source.is_some()
-                    && video.start_large(sid, size, profile, budget, jpeg.len(), now)
-                    && flow.avc.load(Ordering::Acquire)
-                {
+                let can_switch = enabled && !still && source.is_some();
+                let prefer_video = can_switch
+                    && ((!recover
+                        && video.start_large(sid, size, profile, budget, jpeg.len(), now))
+                        || video.observe(&jpeg[sid.len()..], now));
+                let first_video = if prefer_video && !recover && flow.avc.load(Ordering::Acquire) {
                     video.next(sid, &rgb, source, profile, budget, Instant::now())
                 } else {
                     None
@@ -178,8 +209,7 @@ pub(super) fn run(
                     flow.motion.store(true, Ordering::Release);
                     first
                 } else {
-                    if enabled && !still && source.is_some() {
-                        video.observe(&jpeg[sid.len()..], now);
+                    if can_switch {
                         video.prepare(sid, size, profile, budget, now);
                         if !recover && video.defer_large(jpeg.len(), budget, debt, now) {
                             retry.store(true, Ordering::Release);
@@ -241,6 +271,7 @@ impl Budget {
         rgb: &RgbImage,
         quality: u8,
         source: Option<(u32, u32)>,
+        detail: bool,
     ) -> Result<Vec<u8>, String> {
         let key = self.key.take();
         let encode = |packet: &mut Vec<u8>, image: &RgbImage, q| {
@@ -250,6 +281,7 @@ impl Budget {
                 q,
                 source,
                 key.filter(|_| image.dimensions() == rgb.dimensions()),
+                (detail && q == quality).then_some(MAX_JPEG + sid.len()),
             )
         };
         let shape = Some((rgb.dimensions(), quality));
@@ -257,6 +289,11 @@ impl Budget {
             self.penalty = 0;
             self.fallback = None;
             self.previous = shape;
+        }
+        // A previous noisy screen can need a much lower quality than the
+        // text that replaces it. Retry the requested quality when it settles.
+        if detail {
+            self.penalty = 0;
         }
         let q = quality.saturating_sub(self.penalty).max(10);
         let mut packet = Vec::with_capacity(64 * 1024);
@@ -350,36 +387,113 @@ fn fit_fallback((width, height): (u32, u32), max_height: u16) -> (u32, u32) {
     (fit(width), fit(height))
 }
 
+// Stop an oversized 4:4:4 trial immediately, especially on detailed 4K screens.
+// The normal 4:2:0 pass still needs its exact size to choose a lower quality.
+struct Trial<'a> {
+    packet: &'a mut Vec<u8>,
+    limit: usize,
+}
+
+impl JfifWrite for Trial<'_> {
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), EncodingError> {
+        if self.packet.len() + bytes.len() > self.limit {
+            return Err(std::io::Error::from(std::io::ErrorKind::FileTooLarge).into());
+        }
+        self.packet.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
 fn encode(
     packet: &mut Vec<u8>,
     rgb: &RgbImage,
     quality: u8,
     source: Option<(u32, u32)>,
     key: Option<u32>,
+    detail_limit: Option<usize>,
 ) -> Result<(), String> {
+    let error = |e| match e {
+        EncodingError::InvalidAppSegment(_) | EncodingError::AppSegmentTooLarge(_) => {
+            "无法写入画面尺寸".to_owned()
+        }
+        _ => "画面压缩失败".to_owned(),
+    };
+    if let Some(limit) = detail_limit
+        && quality >= DETAIL_QUALITY
+        && rgb.pixels().any(|p| p[0] != p[1] || p[1] != p[2])
+    {
+        let prefix = packet.len();
+        match jpeg(
+            Trial { packet, limit },
+            rgb,
+            quality,
+            source,
+            key,
+            SamplingFactor::R_4_4_4,
+        ) {
+            Ok(()) => return Ok(()),
+            Err(EncodingError::IoError(e)) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+                // Preserve the session and patch headers. Only replace the JPEG.
+                packet.truncate(prefix);
+            }
+            Err(e) => return Err(error(e)),
+        }
+    }
+    jpeg(packet, rgb, quality, source, key, SamplingFactor::R_4_2_0).map_err(error)
+}
+
+fn jpeg(
+    packet: impl JfifWrite,
+    rgb: &RgbImage,
+    quality: u8,
+    source: Option<(u32, u32)>,
+    key: Option<u32>,
+    sampling: SamplingFactor,
+) -> Result<(), EncodingError> {
     let mut encoder = Encoder::new(packet, quality);
     if let Some(data) = source.and_then(|size| match key {
         Some(id) => crate::live::dimensions::key_marker(size, id),
         None => crate::live::dimensions::marker(size),
     }) {
-        encoder
-            .add_app_segment(15, data)
-            .map_err(|_| "无法写入画面尺寸")?;
+        encoder.add_app_segment(15, data)?;
     }
-    encoder.set_sampling_factor(SamplingFactor::R_4_2_0);
-    encoder
-        .encode(
-            rgb.as_raw(),
-            rgb.width() as u16,
-            rgb.height() as u16,
-            ColorType::Rgb,
-        )
-        .map_err(|_| "画面压缩失败".into())
+    encoder.set_sampling_factor(sampling);
+    encoder.encode(
+        rgb.as_raw(),
+        rgb.width() as u16,
+        rgb.height() as u16,
+        ColorType::Rgb,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_hd_uses_more_detail_only_on_an_unpaced_lan() {
+        let auto = Profile::default();
+        assert_eq!(for_path(auto, true).quality, DETAIL_QUALITY);
+        assert_eq!(for_path(auto, false), auto);
+        for profile in [
+            Profile {
+                auto: false,
+                ..auto
+            },
+            Profile { mbps: 4, ..auto },
+            Profile {
+                height: 2160,
+                ..auto
+            },
+            Profile {
+                quality: 50,
+                ..auto
+            },
+            bounded(auto, false),
+        ] {
+            assert_eq!(for_path(profile, true), profile);
+        }
+    }
 
     #[test]
     fn legacy_frame_envelope_and_user_caps() {
@@ -408,6 +522,30 @@ mod tests {
             (malformed.height, malformed.fps, malformed.quality),
             (1080, 5, 30)
         );
+    }
+
+    #[test]
+    fn late_capture_does_not_signal_pressure_unless_a_frame_was_replaced() {
+        let (tx, rx) = async_channel::bounded(1);
+        let mut pressure = Pressure::default();
+        let p = Profile::default();
+        let start = Instant::now();
+        let frame = (Arc::new(RgbImage::new(2, 2)), p.quality, None, p, false);
+        for i in 0..120 {
+            let now = start + Duration::from_millis(i * 50);
+            assert!(pressure.submit(&tx, frame.clone()));
+            assert!(tx.is_full());
+            let current = pressure.tick(p, false, now);
+            if i < 60 {
+                assert_eq!(current, p);
+                // Consumed while the subsequent capture is in flight.
+                rx.try_recv().unwrap();
+            } else if i == 119 {
+                assert!(current.fps < p.fps && current.quality < p.quality);
+            }
+        }
+        drop(rx);
+        assert!(!pressure.submit(&tx, frame));
     }
 
     #[test]
@@ -501,6 +639,24 @@ mod tests {
         }
     }
     #[test]
+    fn oversized_color_detail_keeps_the_same_quality_and_patch_header() {
+        // Alternating colors with the same luma compress well at 4:2:0.
+        let image = RgbImage::from_fn(160, 128, |x, y| {
+            image::Rgb(if (x + y) % 2 == 0 {
+                [255, 0, 0]
+            } else {
+                [0, 130, 0]
+            })
+        });
+        let header = b"LPR1\0\0\0\x01\0\0\0\0\0\xa0\0\x80";
+        let mut original = header.to_vec();
+        encode(&mut original, &image, 95, None, None, None).unwrap();
+        let mut packet = header.to_vec();
+        encode(&mut packet, &image, 95, None, None, Some(original.len())).unwrap();
+        assert!(packet == original);
+    }
+
+    #[test]
     fn noisy_hd_and_qhd_keep_all_pixels_within_the_wire_budget() {
         for (width, height) in [(1920, 1080), (2560, 1440)] {
             let sid = "00000000-0000-0000-0000-000000000001";
@@ -512,7 +668,7 @@ mod tests {
             }
             let mut budget = Budget::default();
             let packet = budget
-                .encode(sid, &image, 95, Some((width, height)))
+                .encode(sid, &image, 95, Some((width, height)), true)
                 .unwrap();
             assert!(budget.penalty > 0, "fixture must exercise the retry path");
             assert!(packet.len() <= sid.len() + MAX_JPEG);
@@ -597,7 +753,9 @@ mod tests {
     fn encoded_packet_is_compatible_and_keeps_aspect_ratio() {
         let sid = "00000000-0000-0000-0000-000000000001";
         let image = RgbImage::new(129, 87);
-        let packet = Budget::default().encode(sid, &image, 74, None).unwrap();
+        let packet = Budget::default()
+            .encode(sid, &image, 74, None, false)
+            .unwrap();
         assert_eq!(&packet[..36], sid.as_bytes());
         let decoded = image::load_from_memory(&packet[36..]).unwrap();
         assert_eq!((decoded.width(), decoded.height()), image.dimensions());

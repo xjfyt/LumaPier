@@ -180,13 +180,21 @@ impl Motion {
         self.streak = 0;
     }
 
-    pub(in crate::live) fn observe(&mut self, jpeg: &[u8], now: Instant) {
+    // Two large updates still distinguish scrolling from a solitary edit.
+    // Once a previous burst has warmed the encoder, the second update can
+    // use it immediately rather than putting another large JPEG on the wire.
+    pub(in crate::live) fn observe(&mut self, jpeg: &[u8], now: Instant) -> bool {
         if jpeg.len() >= 12 * 1024 || jpeg.starts_with(b"LPS1") {
             self.streak = self.streak.saturating_add(1);
         } else {
             self.streak = 0;
         }
         self.last = Some(now);
+        self.streak == 2
+            && self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.ready.load(Ordering::Acquire))
     }
 
     // Do not enqueue another expensive JPEG behind a large outstanding key.
@@ -385,9 +393,9 @@ mod tests {
             ..Default::default()
         };
         let debt = Duration::from_millis(700);
-        state.observe(b"LPS1", now);
+        assert!(!state.observe(b"LPS1", now));
         assert!(!state.defer_large(250_000, 4_000_000, debt, now));
-        state.observe(b"LPS1", now);
+        assert!(!state.observe(b"LPS1", now));
         assert!(state.defer_large(250_000, 4_000_000, debt, now));
         let during = now + Duration::from_millis(550);
         assert!(state.coalescing(during));
@@ -403,6 +411,11 @@ mod tests {
         assert!(!state.defer_large(250_000, 4_000_000, debt, during));
         ready.store(true, Ordering::Release);
         assert!(!state.coalescing(during));
+        state.rest();
+        assert!(!state.observe(b"LPS1", during));
+        assert!(!state.observe(b"LPR1", during));
+        assert!(!state.observe(b"LPS1", during));
+        assert!(state.observe(&vec![0; 80_000], during));
     }
     #[test]
     fn device_failure_has_only_one_delayed_retry() {
