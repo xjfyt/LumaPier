@@ -266,6 +266,8 @@ struct Backend {
     }
 };
 
+using PeekCut = uint32_t (__cdecl *)(const void*, uint32_t);
+
 struct Encoder {
     Runtime runtime;
     std::unique_ptr<Backend> hw;
@@ -288,7 +290,7 @@ struct Encoder {
         return t;
     }
 
-    Encoder(UINT32 w, UINT32 h, UINT32 rate, UINT32 bps)
+    Encoder(UINT32 w, UINT32 h, UINT32 rate, uint32_t& bps, const void* slot, PeekCut peek)
         : width(w), height(h), fps(rate), size(w * h * 3 / 2) {
         ComPtr<IDXGIFactory1> factory;
         check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
@@ -318,12 +320,17 @@ struct Encoder {
                         api->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
                     }
                     auto coded = format(MFVideoFormat_H264);
-                    check(coded->SetUINT32(MF_MT_AVG_BITRATE, bps));
+                    // Activation can take most of a second. Sample as late as
+                    // possible for each candidate, without retaining the slot.
+                    const auto requested = peek ? peek(slot, bps) : bps;
+                    const auto selected = requested >= 100000 && requested <= bps ? requested : bps;
+                    check(coded->SetUINT32(MF_MT_AVG_BITRATE, selected));
                     check(mft->SetOutputType(0, coded.Get(), 0));
                     check(mft->SetInputType(0, format(MFVideoFormat_NV12).Get(), 0));
                     check(mft->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
                     check(mft->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
                     hw = std::move(backend);
+                    bps = selected;
                     return;
                 } catch (HRESULT) {
                     // Bad candidate or unsupported format, try the next one.
@@ -448,11 +455,17 @@ struct Encoder {
 };
 } // namespace
 
-extern "C" void* lp_enc_new(uint32_t w, uint32_t h, uint32_t fps, uint32_t bps) noexcept {
-    if (w < 16 || h < 16 || w > 4096 || h > 4096 || ((w | h) & 1) ||
-        !fps || fps > 120 || bps < 100000 || bps > 100000000) return nullptr;
-    try { return new Encoder(w, h, fps, bps); }
+extern "C" void* lp_enc_new_cut(uint32_t w, uint32_t h, uint32_t fps,
+    uint32_t* bps, const void* slot, PeekCut peek) noexcept {
+    if (!bps || (peek && !slot) || w < 16 || h < 16 || w > 4096 || h > 4096 ||
+        ((w | h) & 1) || !fps || fps > 120 || *bps < 100000 || *bps > 100000000)
+        return nullptr;
+    try { return new Encoder(w, h, fps, *bps, slot, peek); }
     catch (...) { return nullptr; }
+}
+
+extern "C" void* lp_enc_new(uint32_t w, uint32_t h, uint32_t fps, uint32_t bps) noexcept {
+    return lp_enc_new_cut(w, h, fps, &bps, nullptr, nullptr);
 }
 
 // Optional setup on the encoder's own worker, before announcing readiness.

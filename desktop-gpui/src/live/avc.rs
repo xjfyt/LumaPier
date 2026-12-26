@@ -32,6 +32,15 @@ pub(crate) fn available() -> bool {
 
 unsafe extern "C" {
     fn lp_enc_new(w: u32, h: u32, fps: u32, bps: u32) -> *mut c_void;
+    #[cfg(windows)]
+    fn lp_enc_new_cut(
+        w: u32,
+        h: u32,
+        fps: u32,
+        bps: *mut u32,
+        slot: *const c_void,
+        peek: unsafe extern "C" fn(*const c_void, u32) -> u32,
+    ) -> *mut c_void;
     fn lp_enc_frame(ctx: *mut c_void, nv12: *const u8, size: u32, out: *mut u8, cap: u32) -> i32;
     #[cfg(windows)]
     fn lp_enc_prepare_inputs(ctx: *mut c_void) -> i32;
@@ -146,6 +155,15 @@ fn restart_idr(data: &[u8]) -> bool {
     false
 }
 
+// Do not seal the slot here. A later candidate or the final readiness
+// check may still receive a correction while SetOutputType is in flight.
+#[cfg(windows)]
+unsafe extern "C" fn peek_cut(slot: *const c_void, fallback: u32) -> u32 {
+    // SAFETY: open borrows this exact OnceLock for the whole synchronous call.
+    let cut = unsafe { &*slot.cast::<std::sync::OnceLock<u32>>() };
+    cut.get().copied().unwrap_or(fallback)
+}
+
 struct Encoder {
     handle: NonNull<c_void>,
     nv12: Vec<u8>,
@@ -162,12 +180,36 @@ impl Drop for Encoder {
     }
 }
 impl Encoder {
-    fn new((w, h): (u32, u32), fps: u8, bps: u32) -> Option<Self> {
+    fn new(size: (u32, u32), fps: u8, mut bps: u32) -> Option<Self> {
+        Self::open(size, fps, &mut bps, None)
+    }
+
+    fn open(
+        (w, h): (u32, u32),
+        fps: u8,
+        bps: &mut u32,
+        cut: Option<&std::sync::OnceLock<u32>>,
+    ) -> Option<Self> {
         if !valid(w, h) || !available() {
             return None;
         }
-        // SAFETY: dimensions and native allocation bounds checked above.
-        let handle = NonNull::new(unsafe { lp_enc_new(w, h, fps.into(), bps) })?;
+        // SAFETY: bounds checked above. Native setup only borrows slot and bps
+        // on this thread and writes bps only for a successfully opened device.
+        let raw = match cut {
+            #[cfg(windows)]
+            Some(slot) => unsafe {
+                lp_enc_new_cut(
+                    w,
+                    h,
+                    fps.into(),
+                    bps,
+                    std::ptr::from_ref(slot).cast(),
+                    peek_cut,
+                )
+            },
+            _ => unsafe { lp_enc_new(w, h, fps.into(), *bps) },
+        };
+        let handle = NonNull::new(raw)?;
         Some(Self {
             handle,
             nv12: vec![0; (w * h * 3 / 2) as usize],

@@ -110,11 +110,15 @@ impl Worker {
         let _task = std::thread::Builder::new()
             .name("desktop-avc".into())
             .spawn(move || {
-                let Some(mut encoder) = Encoder::new(size, settings.fps, bps) else {
-                    return;
-                };
                 #[cfg(windows)]
                 let mut bps = bps;
+                #[cfg(windows)]
+                let started = Encoder::open(size, settings.fps, &mut bps, opening.as_deref());
+                #[cfg(not(windows))]
+                let started = Encoder::new(size, settings.fps, bps);
+                let Some(mut encoder) = started else {
+                    return;
+                };
                 #[cfg(windows)]
                 if let Some(slot) = opening {
                     let Some(opened) = finish_cut(encoder, bps, &slot, |target| {
@@ -1114,6 +1118,49 @@ mod tests {
         assert_eq!(packet.unwrap()[8], 1);
         assert!(!m.coalescing(at(900)));
         assert!(m.worker.as_ref().unwrap().cut.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn peeking_at_output_setup_leaves_late_corrections_for_the_ready_check() {
+        let slot = OnceLock::new();
+        // SAFETY: exactly the borrowed slot passed by Encoder::open.
+        let peek =
+            || unsafe { super::super::peek_cut(std::ptr::from_ref(&slot).cast(), 3_736_530) };
+        let before = peek();
+        assert_eq!(before, 3_736_530);
+        slot.set(748_440u32).unwrap();
+
+        // A later candidate consumed the cut. Do not rebuild it a second time.
+        let selected = peek();
+        assert_eq!(selected, 748_440);
+        assert_eq!(
+            finish_cut(7, selected, &slot, |_| unreachable!()),
+            Some((7, selected))
+        );
+
+        // The original candidate committed before the cut. It must still reopen.
+        assert_eq!(
+            finish_cut(7, before, &slot, |bps| {
+                assert_eq!(bps, selected);
+                Some(8)
+            }),
+            Some((8, selected))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a Windows hardware encoder"]
+    fn native_output_setup_reports_the_committed_cut_before_the_first_idr() {
+        let slot = OnceLock::from(748_440);
+        let size = (1920, 1080);
+        let mut bps = 3_736_530;
+        let encoder = Encoder::open(size, 30, &mut bps, Some(&slot)).unwrap();
+        assert_eq!(bps, 748_440);
+        let (mut encoder, _) = finish_cut(encoder, bps, &slot, |_| unreachable!()).unwrap();
+        let image = RgbImage::new(size.0, size.1);
+        assert_eq!(encoder.encode(&image, size, "").unwrap()[8], 1);
     }
 
     #[cfg(windows)]
