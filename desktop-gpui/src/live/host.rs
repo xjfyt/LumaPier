@@ -76,6 +76,21 @@ impl Flow {
     }
 }
 
+// Blink-sized edits can keep a manual AVC stream alive for hours. Bound
+// the work on changing desktops by stopping at the first 8K changed pixels
+// (counted conservatively in entire 64-pixel runs, including both edges).
+#[cfg(any(windows, target_os = "macos", test))]
+fn tiny_change(before: &image::RgbImage, now: &image::RgbImage) -> bool {
+    before.dimensions() == now.dimensions()
+        && before
+            .as_raw()
+            .chunks(64 * 3)
+            .zip(now.as_raw().chunks(64 * 3))
+            .filter(|(a, b)| a != b)
+            .nth(128)
+            .is_none()
+}
+
 pub(super) struct Codecs {
     pub regions: bool,
     pub atlas: bool,
@@ -344,14 +359,26 @@ fn stream(
                 {
                     previous = None;
                 }
-                // A long gap alone may just be a paced key frame. Request
-                // a sharp still only after capture confirms no new pixels.
+                // A long gap can be a paced key frame. Hold the previous RGB
+                // snapshot only after a pause so Windows can otherwise reuse
+                // its allocation. Verify any changes before leaving motion.
+                let paused = previous
+                    .as_ref()
+                    .filter(|_| {
+                        flow.motion.load(Order::Acquire)
+                            && now.saturating_duration_since(last_frame)
+                                >= Duration::from_millis(400)
+                    })
+                    .cloned();
                 #[cfg(windows)]
                 let prior = previous.as_mut();
                 #[cfg(target_os = "macos")]
                 let prior = previous.as_deref();
                 let (frame, still) = match host.frame(size, effective.fps, prior)? {
-                    Some(rgb) => (Arc::new(rgb), false),
+                    Some(rgb) => {
+                        let sparse = paused.as_deref().is_some_and(|old| tiny_change(old, &rgb));
+                        (Arc::new(rgb), sparse)
+                    }
                     None if flow.motion.load(Order::Acquire)
                         && last_frame.elapsed() >= Duration::from_millis(650) =>
                     {
@@ -398,4 +425,18 @@ fn stream(
         let result = worker.join().map_err(|_| "桌面编码意外终止")?;
         capture.and(result)
     })
+}
+
+#[test]
+fn a_caret_can_end_motion_but_a_delayed_full_frame_cannot() {
+    let before = image::RgbImage::new(640, 480);
+    let mut after = before.clone();
+    for y in 100..140 {
+        after.put_pixel(63, y, image::Rgb([255; 3]));
+        after.put_pixel(64, y, image::Rgb([255; 3]));
+    }
+    assert!(tiny_change(&before, &after));
+    assert!(!tiny_change(&before, &image::RgbImage::new(480, 640)));
+    after.fill(200);
+    assert!(!tiny_change(&before, &after));
 }

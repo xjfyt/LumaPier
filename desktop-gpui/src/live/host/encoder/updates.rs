@@ -38,10 +38,8 @@ impl Sender {
     ) -> Result<Vec<u8>, String> {
         // Keep continuous large updates on 4:2:0. Retain full color on
         // the first screen, after a pause, and for small text edits.
-        let interval = self
-            .last_jpeg
-            .replace(now)
-            .map(|last| now.saturating_duration_since(last));
+        let last = self.last_jpeg.replace(now);
+        let interval = last.map(|at| now.saturating_duration_since(at));
         let quiet = interval.is_none_or(|gap| gap >= RENEW);
         let detail = quality >= DETAIL_QUALITY
             && (quiet || self.budget.previous != Some((pixels.dimensions(), quality)));
@@ -64,7 +62,8 @@ impl Sender {
             && (now.saturating_duration_since(base.created) < REBASE
                 || (!base.needs_detail
                     && now.saturating_duration_since(base.created) < Duration::from_secs(45)
-                    && interval.is_some_and(|gap| gap < Duration::from_secs(1))))
+                    && (last == Some(base.created)
+                        || interval.is_some_and(|gap| gap < Duration::from_secs(1)))))
             && let Some(update) = regions::plan(&base.pixels, &pixels, flow.atlas)
             // A scrolling viewport exposes an ever larger strip relative
             // to a fixed base. Amortize a new key against repeated strips.
@@ -108,9 +107,9 @@ impl Sender {
                 }
             };
             let small_edit = copy.is_none() && jpeg.width() * jpeg.height() <= 256 * 256;
-            // A blinking caret needn't resend an entire HD desktop every
-            // eight seconds. Only extend a confirmed base for cheap,
-            // independent edits. A pause or a larger change ends the lease.
+            // Permit the first tiny edit after an acknowledged still (a
+            // pointer move before a click) and frequent edits like a caret.
+            // A later pause still allows a full repair of the final patch.
             let old = now.saturating_duration_since(base.created) >= REBASE;
             if !old || small_edit {
                 encode(
@@ -200,11 +199,13 @@ mod tests {
         let first = tx.next(sid, page, 85, size, &flow, start).unwrap();
         assert!(first.len() > 8 * 1024);
         flow.ack.store(tx.next_id, Ordering::Release);
-        for second in [8, 44, 45] {
-            let now = start + Duration::from_secs(second);
-            tx.last_jpeg = Some(now - Duration::from_millis(530));
+        for ms in [12_500, 13_030, 44_900, 45_000] {
+            let now = start + Duration::from_millis(ms);
+            if ms == 44_900 {
+                tx.last_jpeg = Some(now - Duration::from_millis(530));
+            }
             let frame = tx.next(sid, changed.clone(), 85, size, &flow, now).unwrap();
-            assert_eq!(&frame[36..40] == b"LPR1", second < 45);
+            assert_eq!(&frame[36..40] == b"LPR1", ms < 45_000);
         }
     }
 
