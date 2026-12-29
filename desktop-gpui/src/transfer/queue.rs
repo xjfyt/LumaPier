@@ -73,6 +73,22 @@ impl Queue {
         }
         msg
     }
+
+    // Keep the selected byte total visible after a refusal or a skip.
+    // Only completed files and the current file's confirmed bytes count.
+    pub fn progress(&self, offset: usize) -> (usize, usize) {
+        let mut delivered = 0;
+        let mut total = 0;
+        for (i, row) in self.rows.iter().enumerate() {
+            total += row.bytes;
+            if row.result == Some(ResultKind::Sent) {
+                delivered += row.bytes;
+            } else if i == self.index && row.result.is_none() {
+                delivered += offset.min(row.bytes);
+            }
+        }
+        (delivered, total)
+    }
 }
 
 impl Job {
@@ -139,6 +155,7 @@ impl Job {
         self.data = Vec::new();
         self.sid = None;
         self.offset = 0;
+        self.started_at = None;
         self.checksum.clear();
         self.ticket = Uuid::new_v4();
         self.stage = Stage::Paused;
@@ -332,6 +349,19 @@ mod tests {
             }
             fs::remove_dir(&self.dir).unwrap();
         }
+    }
+
+    #[test]
+    fn queue_progress_counts_confirmed_bytes_without_credit_for_failed_or_skipped_rows() {
+        let files = Files::new();
+        let mut job = files.review();
+        assert_eq!(job.queue.progress(0), (0, 6144));
+        assert!(job.advance(ResultKind::Sent));
+        assert_eq!(job.queue.progress(1024), (3072, 6144));
+        assert!(job.advance(ResultKind::Skipped));
+        assert_eq!(job.queue.progress(512), (2560, 6144));
+        assert!(!job.advance(ResultKind::Failed("对方未接受文件")));
+        assert_eq!(job.queue.progress(0), (2048, 6144));
     }
 
     #[test]

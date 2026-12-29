@@ -16,11 +16,11 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb, white,
+    px, rgb,
 };
 use gpui_kit_assets::IconName as Glyph;
 use serde_json::json;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 use uuid::Uuid;
 pub(crate) use wire::Event;
 
@@ -57,6 +57,8 @@ struct Job {
     name: String,
     total: usize,
     offset: usize,
+    started_at: Option<Instant>,
+    details_open: bool,
     data: Vec<u8>,
     checksum: String,
     path: Option<PathBuf>,
@@ -84,6 +86,8 @@ impl Job {
             name: String::new(),
             total: 0,
             offset: 0,
+            started_at: None,
+            details_open: false,
             data: Vec::new(),
             checksum: String::new(),
             path: None,
@@ -355,6 +359,7 @@ impl Desktop {
                 match job.stage {
                     Stage::Waiting => {
                         job.stage = Stage::Sending;
+                        job.started_at = Some(Instant::now());
                         let packet = wire::packet(&sid, &job.data, 0);
                         if !self.transfer_chunk(packet) {
                             self.cancel_transfer(LOST, cx);
@@ -362,6 +367,7 @@ impl Desktop {
                     }
                     Stage::Accepted => {
                         job.stage = Stage::Receiving;
+                        job.started_at = Some(Instant::now());
                         if job.data.try_reserve_exact(job.total).is_err() {
                             self.cancel_transfer("可用内存不足，已取消传输", cx);
                         }
@@ -492,57 +498,15 @@ impl Desktop {
             | Stage::Offering
             | Stage::Waiting
             | Stage::Sending => return self.file_review(job, cx),
-            Stage::Invited => "想发送文件给你",
+            Stage::Invited => "收到文件请求",
             Stage::Choosing => "选择保存位置",
-            Stage::Accepted | Stage::Receiving => "正在接收",
+            Stage::Accepted => "等待发送",
+            Stage::Receiving => "正在接收",
             Stage::Verifying => "正在校验文件",
             Stage::Saved => "文件已保存",
         };
-        let label = if job.name.is_empty() {
-            "单个文件不超过 64 MB".to_owned()
-        } else {
-            format!("{} · {}", job.name, size_label(job.total))
-        };
-        let sending = job.stage == Stage::Receiving;
-        let progress = job.offset as f32 / job.total.max(1) as f32;
-        h_flex()
-            .gap_3()
-            .flex_none()
-            .px_4()
-            .py_2()
-            .bg(rgb(0xf0f6fe))
-            .border_b_1()
-            .border_color(rgb(0xdce8f7))
-            .child(
-                Icon::new(Glyph::FileText)
-                    .size(px(20.))
-                    .text_color(rgb(0x3277f6)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(div().truncate().child(format!("{action} · {}", job.peer)))
-                    .child(
-                        div()
-                            .text_size(gpui_kit::px(13.))
-                            .text_color(rgb(0x456080))
-                            .truncate()
-                            .child(label),
-                    )
-                    .when(sending, |v| {
-                        v.child(
-                            div().w_full().h(gpui_kit::px(3.)).bg(rgb(0xc5ddfa)).child(
-                                div()
-                                    .h_full()
-                                    .w(gpui_kit::relative(progress))
-                                    .bg(rgb(0x3277f6)),
-                            ),
-                        )
-                    }),
-            )
-            .when(sending, |bar| bar.child(format!("{:.0}%", 100. * progress)))
+        let actions = h_flex()
+            .gap_2()
             .when(invited, |bar| {
                 bar.child(
                     Button::new("accept-file")
@@ -565,7 +529,8 @@ impl Desktop {
                             }
                         })),
                 )
-            })
+            });
+        self.incoming_file_panel(job, action, actions)
     }
 }
 
