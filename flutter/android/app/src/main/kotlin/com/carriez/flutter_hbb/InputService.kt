@@ -80,6 +80,7 @@ class InputService : AccessibilityService() {
     }
 
     private fun notifyInputState() {
+        if (!isOpen) AndroidHostSession.current?.takeIf { it.control }?.end()
         // The Flutter UI may not be running to forward this, e.g. when enabled from system settings.
         FFI.setInputServiceOpen(isOpen)
         val inputState = isOpen.toString()

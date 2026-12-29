@@ -1,0 +1,6 @@
+<resources>
+    <string name="host_sharing">屏幕共享</string>
+    <string name="host_watching">电脑正在观看你的屏幕</string>
+    <string name="host_controlling">电脑可观看并控制你的手机</string>
+    <string name="host_stop">停止共享</string>
+</resources>

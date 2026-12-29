@@ -89,6 +89,12 @@
             android:theme="@style/Transparent" />
 
         <service
+            android:name=".AndroidHostService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="mediaProjection" />
+
+        <service
             android:name=".MainService"
             android:enabled="true"
             android:exported="false"
