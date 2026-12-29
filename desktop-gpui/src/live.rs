@@ -2,6 +2,7 @@
 //! session. LAN endpoints exist only during accepted same-account sessions.
 #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
 pub(crate) mod avc;
+mod connection;
 mod desktop_tools;
 mod dimensions;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -195,6 +196,8 @@ pub(super) struct Live {
     generation: u64,
     link: Option<Link>,
     phase: Phase,
+    startup: Option<connection::Startup>,
+    redial: Option<connection::Redial>,
     sid: String,
     peer: String,
     target: String,
@@ -283,6 +286,7 @@ impl Live {
         self.launched = None;
         self.app_notice = None;
         self.phase = Phase::Idle;
+        self.startup = None;
         self.sid.clear();
         self.target.clear();
         self.peer.clear();
@@ -323,33 +327,46 @@ impl Desktop {
     pub(super) fn start_live(&mut self, session: Session, cx: &mut Context<Self>) {
         let generation = self.live.generation;
         cx.spawn(async move |this, cx| {
+            let mut retry = connection::Retry::default();
             loop {
-                let (link, events) = match Link::start(session.clone()) {
-                    Ok(pair) => pair,
-                    Err(error) => {
-                        let _ = this.update(cx, |v, cx| {
-                            if v.live.generation == generation {
-                                v.live.status = error;
-                                cx.notify();
-                            }
-                        });
-                        return;
-                    }
-                };
+                // A logout during the backoff (or before the first poll)
+                // must prevent even a registration with the previous login.
                 if !this
-                    .update(cx, |v, _| {
-                        if v.live.generation != generation {
-                            return false;
-                        }
-                        v.live.link = Some(link);
-                        true
-                    })
+                    .update(cx, |v, _| v.live.generation == generation)
                     .unwrap_or(false)
                 {
                     return;
                 }
-                while let Ok(event) = events.recv().await {
+                let updates = match Link::start(session.clone()) {
+                    Ok((link, events)) => {
+                        if !this
+                            .update(cx, |v, _| {
+                                if v.live.generation != generation {
+                                    return false;
+                                }
+                                v.live.link = Some(link);
+                                true
+                            })
+                            .unwrap_or(false)
+                        {
+                            return;
+                        }
+                        Ok(events)
+                    }
+                    Err(error) => Err(error),
+                };
+                loop {
+                    let event = match &updates {
+                        Ok(events) => events
+                            .recv()
+                            .await
+                            .unwrap_or_else(|_| Update::Failed("实时通道已关闭，正在重试".into())),
+                        Err(error) => Update::Failed(error.clone()),
+                    };
                     let failed = matches!(event, Update::Failed(_));
+                    if matches!(event, Update::Message(Signal::Ready { .. })) {
+                        retry.ready(std::time::Instant::now());
+                    }
                     if !this
                         .update(cx, |v, cx| {
                             if v.live.generation != generation {
@@ -370,13 +387,10 @@ impl Desktop {
                         break;
                     }
                 }
-                cx.background_executor().timer(Duration::from_secs(8)).await;
-                if !this
-                    .update(cx, |v, _| v.live.generation == generation)
-                    .unwrap_or(false)
-                {
-                    return;
-                }
+                drop(updates);
+                cx.background_executor()
+                    .timer(retry.delay(std::time::Instant::now()))
+                    .await;
             }
         })
         .detach();
@@ -407,6 +421,7 @@ impl Desktop {
                     self.notice = error;
                     return;
                 }
+                self.live.remember_interruption();
                 self.live.end(cx);
                 self.live.link = None;
                 self.live.ready = false;
@@ -436,6 +451,9 @@ impl Desktop {
             }
             Update::Message(Signal::Waiting { sid }) => {
                 if self.live.phase == Phase::Calling {
+                    if let Some(startup) = self.live.startup.as_mut() {
+                        startup.waiting();
+                    }
                     self.live.sid = sid;
                     self.live.phase = Phase::Waiting;
                 } else {
@@ -459,6 +477,7 @@ impl Desktop {
                     return;
                 }
                 self.chrome.dismiss();
+                self.live.redial = None;
                 self.live.peer = format!("{} · {}", name.chars().take(22).collect::<String>(), id);
                 self.live.target = id;
                 self.live.sid = sid;
@@ -494,6 +513,9 @@ impl Desktop {
                             .iter()
                             .find(|d| d.id == id)
                             .and_then(|d| d.row_id);
+                        if let Some(startup) = self.live.startup.as_mut() {
+                            startup.accepted(row, self.live.stats.negotiating);
+                        }
                         self.begin_profile(row);
                         let mode = if self.live.watch {
                             Target::Watch
@@ -610,6 +632,11 @@ impl Desktop {
                 }
             }
             Update::Stats(sid, stats) if self.live.viewing() && self.live.sid == sid => {
+                if !stats.negotiating
+                    && let Some(startup) = self.live.startup.as_mut()
+                {
+                    startup.routed();
+                }
                 self.live.stats = stats;
             }
             Update::Message(Signal::Profile { sid, settings })
@@ -652,6 +679,11 @@ impl Desktop {
         source: Option<(u32, u32)>,
         cx: &mut Context<Self>,
     ) {
+        if self.live.image.is_none()
+            && let Some(startup) = self.live.startup.as_mut()
+        {
+            startup.first_image();
+        }
         #[cfg(feature = "office-observer")]
         self.live.office.update(&image, source);
         self.live.source_size = source;
@@ -700,6 +732,8 @@ impl Desktop {
             self.notice = "实时通道尚未连接，请检查本机连接状态".into();
         } else {
             self.live.phase = Phase::Calling;
+            self.live.redial = None;
+            self.live.startup = Some(connection::Startup::new());
             self.live.peer = name;
             self.live.target = id;
             self.live.watch = watch;
@@ -737,13 +771,23 @@ impl Desktop {
             if !self.live.sid.is_empty() {
                 self.live.signal(json!({"type":"end","sid":self.live.sid}));
             }
+            self.notice = match self.live.phase {
+                Phase::Calling | Phase::Waiting => "已取消连接请求",
+                Phase::Offered => "已拒绝本次连接",
+                _ => "已断开远程连接",
+            }
+            .into();
             self.live.end(cx);
-            self.notice = "已断开远程连接".into();
             cx.notify();
         }
     }
 
     pub(super) fn live_banner(&self, cx: &Context<Self>) -> Div {
+        if !self.live.engaged()
+            && let Some(target) = &self.live.redial
+        {
+            return self.redial_banner(target, cx);
+        }
         let incoming = self.live.phase == Phase::Offered;
         let mode = if self.live.watch {
             "观看屏幕"
@@ -758,7 +802,8 @@ impl Desktop {
         let label = match self.live.phase {
             Phase::Offered => format!("{group} · {} 请求{mode}", self.live.peer),
             Phase::Sharing | Phase::Accepted => format!("正在允许 {} {mode}", self.live.peer),
-            _ => format!("正在连接 {}，等待对方确认…", self.live.peer),
+            Phase::Calling => format!("正在向 {} 发送连接请求…", self.live.peer),
+            _ => format!("正在等待 {} 确认…", self.live.peer),
         };
         let sid = self.live.sid.clone();
         h_flex()
@@ -783,7 +828,11 @@ impl Desktop {
             })
             .child(
                 Button::new("end-live")
-                    .label(if incoming { "拒绝" } else { "断开" })
+                    .label(match self.live.phase {
+                        Phase::Offered => "拒绝",
+                        Phase::Calling | Phase::Waiting => "取消",
+                        _ => "断开",
+                    })
                     .on_click(cx.listener(|v, _, _, cx| v.stop_live(cx))),
             )
     }
