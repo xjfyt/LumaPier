@@ -1,0 +1,141 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/mobile/desktop_viewer/android_host/android_host_page.dart';
+import 'package:flutter_hbb/mobile/desktop_viewer/desktop_viewer_service.dart';
+import 'package:flutter_hbb/mobile/desktop_viewer/viewer_transport.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const _sid = '00000000-0000-4000-8000-000000000003';
+const _channel = MethodChannel('lumapier/android_host');
+
+class _Viewer extends DesktopViewerService {
+  final events = StreamController<String>(sync: true);
+  final sent = <String>[];
+
+  @override
+  String get localId => '1000000001';
+
+  @override
+  Future<ViewerLink> connectAndroidHost() async {
+    return ViewerLink(events.stream,
+        (text) => sent.add(jsonDecode(text)['type']), events.close);
+  }
+
+  void invite({required bool control}) {
+    events.add(jsonEncode({
+      'type': 'offer',
+      'sid': _sid,
+      'id': '2000000002',
+      'name': 'Studio',
+      'same': true,
+      'mobile': true,
+      'watch': !control,
+    }));
+  }
+}
+
+void main() {
+  late _Viewer service;
+  late List<String> native;
+
+  Future<void> open(WidgetTester tester, {bool enabled = false}) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    service = _Viewer()..phase = ViewerPhase.directory;
+    native = [];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      native.add(call.method);
+      if (call.method == 'isControlEnabled') return enabled;
+      if (call.method == 'start') return true;
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(_channel, null);
+      service.dispose();
+    });
+    await tester.pumpWidget(MaterialApp(
+      theme: enabled ? ThemeData.light() : ThemeData.dark(),
+      initialRoute: '/host',
+      routes: {
+        '/': (_) => const SizedBox.shrink(),
+        '/host': (_) => AndroidHostPage(service: service),
+      },
+    ));
+    await tester.pumpAndSettle();
+    service.events.add(jsonEncode(
+        {'type': 'ready', 'android_host': true, 'id': service.localId}));
+    await tester.pumpAndSettle();
+    expect(find.text('100 000 0001'), findsOneWidget);
+  }
+
+  testWidgets('an unattended invitation closes when leaving the foreground',
+      (tester) async {
+    await open(tester);
+    service.invite(control: false);
+    await tester.pumpAndSettle();
+    expect(find.text('Studio'), findsOneWidget);
+    expect(find.text('200 000 0002'), findsOneWidget);
+    expect(find.text('允许本次观看'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('开启连接'), findsOneWidget);
+    expect(find.text('Studio'), findsNothing);
+    expect(service.events.isClosed, isTrue);
+    expect(service.sent, isNot(contains('accept')));
+    expect(native, isNot(contains('start')));
+  });
+
+  testWidgets('control without accessibility requires a fresh invitation',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await open(tester);
+    service.invite(control: true);
+    await tester.pumpAndSettle();
+    expect(find.text('请求控制手机'), findsOneWidget);
+    expect(find.text('允许本次观看和控制'), findsNothing);
+    final settings = find.text('拒绝并打开无障碍设置');
+    await tester.ensureVisible(settings);
+    await tester.tap(settings);
+    await tester.pumpAndSettle();
+    expect(native, contains('openControlSettings'));
+    expect(service.events.isClosed, isTrue);
+    expect(service.sent, isNot(contains('accept')));
+    expect(find.text('开启连接'), findsOneWidget);
+  });
+
+  testWidgets('approved sharing continues in background and ends on back',
+      (tester) async {
+    await open(tester, enabled: true);
+    service.invite(control: true);
+    await tester.pumpAndSettle();
+    expect(native, isNot(contains('start')));
+    await tester.tap(find.text('允许本次观看和控制'));
+    await tester.pumpAndSettle();
+    expect(native, contains('start'));
+    expect(service.sent, contains('accept'));
+    service.events.add(jsonEncode({
+      'type': 'started',
+      'sid': _sid,
+      'same': true,
+      'mobile': true,
+      'control': true,
+      'v': 2,
+    }));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('停止共享'), findsOneWidget);
+    expect(service.events.isClosed, isFalse);
+    await tester.binding.handlePopRoute();
+    expect(service.events.isClosed, isTrue);
+    await tester.pumpAndSettle();
+    expect(native, contains('stop'));
+  });
+}
