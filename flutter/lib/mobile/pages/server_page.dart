@@ -738,22 +738,17 @@ class ConnectionManager extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Expanded(child: ClientInfo(client)),
-                      Expanded(
-                          flex: -1,
-                          child: client.isFileTransfer || !client.authorized
-                              ? const SizedBox.shrink()
-                              : IconButton(
-                                  onPressed: () {
-                                    gFFI.chatModel.changeCurrentKey(
-                                        MessageKey(client.peerId, client.id));
-                                    final bar = navigationBarKey.currentWidget;
-                                    if (bar != null) {
-                                      bar as BottomNavigationBar;
-                                      bar.onTap!(1);
-                                    }
-                                  },
-                                  icon: unreadTopRightBuilder(
-                                      client.unreadChatMessageCount)))
+                      if (!client.isFileTransfer && client.authorized)
+                        IconButton(
+                          tooltip: translate('Chat'),
+                          onPressed: () {
+                            gFFI.chatModel.changeCurrentKey(
+                                MessageKey(client.peerId, client.id));
+                            HomePage.homeKey.currentState?.showChat(context);
+                          },
+                          icon: unreadTopRightBuilder(
+                              client.unreadChatMessageCount),
+                        ),
                     ],
                   ),
                   client.authorized
