@@ -69,15 +69,17 @@ impl Desktop {
                     .gap_2()
                     .occlude()
                     .when(fullscreen, |tools| {
-                        tools
-                            .child(div().text_size(px(12.)).text_color(rgb(0xc3d4ec)).child(
-                                if !self.live.input_permitted() {
-                                    "仅观看"
-                                } else {
-                                    "控制已暂停"
-                                },
-                            ))
-                            .child(div().h(px(15.)).w(px(1.)).bg(rgba(0xffffff44)))
+                        let tools = if self.live.input_permitted() {
+                            tools.child(self.pause_control(cx))
+                        } else {
+                            tools.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(0xc3d4ec))
+                                    .child("仅观看"),
+                            )
+                        };
+                        tools.child(div().h(px(15.)).w(px(1.)).bg(rgba(0xffffff44)))
                     })
                     .child(
                         tool("zoom-out", "−")
@@ -772,12 +774,7 @@ impl Desktop {
                         },
                         c.paused,
                         cx,
-                        |v, w, cx| {
-                            if v.live.viewing() && v.live.input_permitted() {
-                                v.live.controls.paused = !v.live.controls.paused;
-                                v.show_center(false, w, cx);
-                            }
-                        },
+                        Self::toggle_input_pause,
                     ))
                 })
                 .child(option(

@@ -4,6 +4,7 @@ use super::*;
 #[cfg(not(windows))]
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit_assets::IconName as Glyph;
 use std::sync::LazyLock;
 
 // Keep latency, elapsed time and frame counts stationary as digits change.
@@ -87,6 +88,37 @@ fn path_icon(stats: &Stats, phone: bool) -> Div {
     }))
 }
 impl Desktop {
+    pub(super) fn pause_control(&self, cx: &Context<Self>) -> Button {
+        let paused = self.live.controls.paused;
+        let label = if paused {
+            "恢复控制"
+        } else {
+            "暂停控制"
+        };
+        let color = if paused { 0x1856b7 } else { INK };
+        Button::new("live-pause")
+            .ghost()
+            .h(px(30.))
+            .px_2()
+            .gap(px(5.))
+            .rounded(px(9.))
+            .accessibility_label(label)
+            .when(paused, |b| b.bg(rgb(0xdfeeff)))
+            .child(
+                svg()
+                    .path(if paused { Glyph::Play } else { Glyph::Pause }.path())
+                    .size(px(15.))
+                    .text_color(rgb(color)),
+            )
+            .child(div().text_size(px(13.)).text_color(rgb(color)).child(label))
+            .on_click(cx.listener(|v, event, w, cx| {
+                if w.is_fullscreen() && v.live.controls.paused {
+                    v.live.controls.remember_dismissal(event);
+                }
+                v.toggle_input_pause(w, cx);
+            }))
+    }
+
     pub(super) fn session_bar(&self, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let fullscreen = w.is_fullscreen();
         let width = w.viewport_size().width;
@@ -109,14 +141,6 @@ impl Desktop {
         };
         let menu = self.live.controls.menu;
         let diag = self.live.controls.diagnostics;
-        let fixed = if phone {
-            if width < px(860.) { 615. } else { 730. }
-        } else if narrow {
-            450.
-        } else {
-            650.
-        };
-        let name_width = (f32::from(width) - fixed).clamp(48., 160.);
         let identity = h_flex()
             .h_full()
             .min_w_0()
@@ -126,7 +150,8 @@ impl Desktop {
             .child(img(self.logo.clone()).size(px(18.)).flex_none())
             .child(
                 div()
-                    .max_w(px(name_width))
+                    .min_w_0()
+                    .max_w(px(160.))
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.live.peer.clone()),
@@ -177,6 +202,7 @@ impl Desktop {
             .child(
                 Button::new("live-info")
                     .ghost()
+                    .flex_none()
                     .h(px(30.))
                     .px_2()
                     .gap(px(6.))
@@ -185,7 +211,7 @@ impl Desktop {
                     .when(diag, |b| b.bg(rgba(0xffffff8c)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(path_icon(stats, phone))
-                    .when(width >= px(820.) || (phone && width >= px(680.)), |b| {
+                    .when(width >= px(900.) || phone, |b| {
                         b.child(
                             div()
                                 .text_size(px(12.))
@@ -212,6 +238,10 @@ impl Desktop {
             .pr_2()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(
+                self.live.input_permitted() && self.live.image.is_some(),
+                |row| row.child(self.pause_control(cx)),
+            )
             .child(
                 Button::new("live-center")
                     .ghost()
@@ -314,11 +344,79 @@ impl Desktop {
             .then_some("画面静止时可能没有新帧")
     }
 
-    pub(super) fn stats_overlay(&self, cx: &App) -> Div {
+    pub(super) fn stats_overlay(&self, cx: &Context<Self>) -> Div {
         let stats = &self.live.stats;
+        let phone = self.live.android_host();
+        let collapsed = self.live.controls.diagnostics_collapsed;
+        let action = |id: &'static str, label: &'static str, icon: Glyph| {
+            h_flex()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .size(px(24.))
+                .flex_none()
+                .justify_center()
+                .cursor_pointer()
+                .rounded(px(5.))
+                .hover(|b| b.bg(rgba(0xffffff22)))
+                .active(|b| b.bg(rgba(0xffffff44)))
+                .child(svg().path(icon.path()).size(px(14.)).text_color(white()))
+        };
+        let (label, icon) = if collapsed {
+            ("展开网络状态", Glyph::ChevronUp)
+        } else {
+            ("收起网络状态", Glyph::ChevronDown)
+        };
+        let summary = if collapsed {
+            let path = if phone || !self.live.modern {
+                route(stats).to_owned()
+            } else {
+                latency(stats)
+            };
+            format!("{path} · {:.0} fps", stats.fps)
+        } else {
+            format!("{}  {}", route(stats), elapsed(stats.elapsed))
+        };
+        // Keep both actions anchored to the corner when the details change
+        // height, so a second click stays local after collapsing the panel.
+        let footer = h_flex()
+            .gap(px(3.))
+            .when(collapsed, |row| row.child(path_icon(stats, phone)))
+            .child(div().flex_1().min_w_0().truncate().child(summary))
+            .child(
+                action("live-hud-fold", label, icon).on_click(cx.listener(|v, _, w, cx| {
+                    v.live.controls.diagnostics_collapsed = !v.live.controls.diagnostics_collapsed;
+                    v.show_center(false, w, cx);
+                })),
+            )
+            .child(
+                action("live-hud-close", "关闭网络状态", Glyph::Close).on_click(cx.listener(
+                    |v, event, w, cx| {
+                        v.live.controls.remember_dismissal(event);
+                        v.live.controls.diagnostics = false;
+                        v.show_center(false, w, cx);
+                    },
+                )),
+            );
+        let overlay = v_flex()
+            .absolute()
+            .occlude()
+            .bottom(px(12.))
+            .right(px(12.))
+            .rounded(px(8.))
+            .bg(rgba(0x101822df))
+            .text_size(px(11.))
+            .font_features(TABULAR.clone())
+            .line_height(px(15.))
+            .text_color(white())
+            .px(px(6.))
+            .py(px(4.))
+            .w(px(184.));
+        if collapsed {
+            return overlay.child(footer);
+        }
         let (prepaint, zoom) = self.live.controls.prepaint.report(cx);
         let reason = stats.safe_relay_reason();
-        let phone = self.live.android_host();
         let path_metrics = (!phone).then(|| {
             let rtt = if self.live.modern {
                 latency(stats)
@@ -329,31 +427,7 @@ impl Desktop {
             let drops = stats.loss.is_some_and(|pct| pct >= 3.);
             [("往返延迟", rtt, delayed), ("丢包率", loss(stats), drops)]
         });
-        v_flex()
-            .absolute()
-            .occlude()
-            .bottom(px(12.))
-            .right(px(12.))
-            .rounded(px(6.))
-            .bg(rgba(0x101822d9))
-            .text_size(px(11.))
-            .font_features(TABULAR.clone())
-            .line_height(px(15.))
-            .text_color(white())
-            .px(px(8.))
-            .py(px(6.))
-            .w(px(if reason.is_some() { 184. } else { 164. }))
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap(px(5.))
-                            .child(path_icon(stats, phone))
-                            .child(route(stats)),
-                    )
-                    .child(elapsed(stats.elapsed)),
-            )
+        overlay
             .when_some(reason, |overlay, text| {
                 overlay.child(div().text_color(rgb(0xffdfa3)).child(text))
             })
@@ -404,5 +478,7 @@ impl Desktop {
                         )
                 }),
             )
+            .child(div().h(px(1.)).my(px(3.)).bg(rgba(0xffffff26)))
+            .child(footer)
     }
 }

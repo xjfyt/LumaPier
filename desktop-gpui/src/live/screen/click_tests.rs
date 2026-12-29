@@ -13,6 +13,16 @@ fn draw(cx: &mut HeadlessAppContext, h: AnyWindowHandle) {
 }
 
 fn click(cx: &mut HeadlessAppContext, h: AnyWindowHandle, x: f32, y: f32) {
+    counted_click(cx, h, x, y, 1);
+}
+
+fn counted_click(
+    cx: &mut HeadlessAppContext,
+    h: AnyWindowHandle,
+    x: f32,
+    y: f32,
+    click_count: usize,
+) {
     let position = point(px(x), px(y));
     let button = MouseButton::Left;
     for event in [
@@ -25,7 +35,7 @@ fn click(cx: &mut HeadlessAppContext, h: AnyWindowHandle, x: f32, y: f32) {
         MouseDownEvent {
             position,
             button,
-            click_count: 1,
+            click_count,
             first_mouse: false,
             modifiers: Default::default(),
         }
@@ -33,7 +43,7 @@ fn click(cx: &mut HeadlessAppContext, h: AnyWindowHandle, x: f32, y: f32) {
         MouseUpEvent {
             position,
             button,
-            click_count: 1,
+            click_count,
             modifiers: Default::default(),
         }
         .to_platform_input(),
@@ -207,6 +217,131 @@ fn portrait_phone_controls_route_only_approved_actions_and_profiles() {
     draw(&mut cx, h);
     click(&mut cx, h, 685., 363.);
     click(&mut cx, h, 460., 363.);
+    assert!(events.is_empty());
+}
+
+#[test]
+fn minimal_window_pause_and_network_controls_stay_local() {
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+        Arc::new(gpui_kit_assets::Assets),
+    );
+    cx.allow_parking();
+    cx.update(gpui_kit::init);
+    cx.update(crate::ui::apply_theme);
+    let (link, events) = test_link();
+    let view = cx
+        .open_window(size(px(740.), px(560.)), |w, cx| {
+            cx.new(|cx| {
+                let mut v = Desktop::new(w, cx);
+                v.active = true;
+                v.settings.reduce_motion = true;
+                v.live.phase = Phase::Viewing;
+                v.live.sid = "window-controls".into();
+                v.live.peer = "长设备名称".repeat(8);
+                v.live.link = Some(link);
+                v.live.modern = true;
+                v.live.controls.scale = Scale::Stretch;
+                v.live.controls.diagnostics = true;
+                v.live.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(
+                    image::RgbaImage::new(640, 360),
+                )])));
+                v
+            })
+        })
+        .unwrap();
+    let h = view.into();
+    draw(&mut cx, h);
+    for collapsed in [true, false, true] {
+        click(&mut cx, h, 683., 532.);
+        view.update(&mut cx, |v, _, _| {
+            assert!(v.live.controls.diagnostics);
+            assert_eq!(v.live.controls.diagnostics_collapsed, collapsed);
+        })
+        .unwrap();
+    }
+    let buttons = || {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|e| match e {
+                Outbound::Input {
+                    event: super::Input::Button { down, .. },
+                    ..
+                } => Some(down),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    click(&mut cx, h, 710., 532.);
+    counted_click(&mut cx, h, 711., 532., 2);
+    assert!(
+        buttons().is_empty(),
+        "HUD close double-click reached the peer"
+    );
+    view.update(&mut cx, |v, _, _| {
+        assert!(!v.live.controls.diagnostics);
+        assert!(events.is_empty());
+        v.send_key("a", true, false);
+    })
+    .unwrap();
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Outbound::Input {
+            event: super::Input::Key { down: true, .. },
+            ..
+        })
+    ));
+    click(&mut cx, h, 482., 22.);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Outbound::Input {
+            event: super::Input::Release,
+            ..
+        })
+    ));
+    click(&mut cx, h, 370., 260.);
+    view.update(&mut cx, |v, w, cx| {
+        assert!(v.live.controls.paused && !v.can_control());
+        assert!(v.live.controls.keys.is_empty() && events.is_empty());
+        w.toggle_fullscreen();
+        cx.notify();
+    })
+    .unwrap();
+    draw(&mut cx, h);
+    click(&mut cx, h, 265., 529.);
+    counted_click(&mut cx, h, 265., 529., 2);
+    assert!(buttons().is_empty(), "resume double-click reached the peer");
+    // A new double-click at the same spot still belongs to the remote app.
+    for count in [1, 2] {
+        counted_click(&mut cx, h, 265., 529., count);
+        assert_eq!(buttons(), [true, false]);
+    }
+    view.update(&mut cx, |v, w, cx| {
+        assert!(v.can_control());
+        assert!(events.is_empty());
+        w.toggle_fullscreen();
+        cx.notify();
+    })
+    .unwrap();
+    draw(&mut cx, h);
+    for paused in [true, false] {
+        click(&mut cx, h, 482., 22.);
+        view.update(&mut cx, |v, _, _| {
+            assert_eq!(v.live.controls.paused, paused)
+        })
+        .unwrap();
+    }
+    view.update(&mut cx, |v, _, cx| {
+        v.live.watch = true;
+        cx.notify();
+    })
+    .unwrap();
+    draw(&mut cx, h);
+    click(&mut cx, h, 482., 22.);
+    click(&mut cx, h, 370., 260.);
+    view.update(&mut cx, |v, _, _| {
+        assert!(!v.can_control() && !v.live.controls.paused)
+    })
+    .unwrap();
     assert!(events.is_empty());
 }
 
@@ -829,11 +964,14 @@ fn center_gallery() {
             ("hud-stopped", true, false, More),
             ("hud-wait", true, false, More),
             ("hud-video", true, false, More),
+            ("hud-compact", true, false, More),
             ("legacy", false, false, Display),
             ("preset", false, true, Display),
             ("fullscreen", true, false, Tools),
+            ("fullscreen-paused", true, false, Tools),
             ("fullscreen-menu", true, false, Tools),
             ("phone", true, false, Tools),
+            ("phone-paused", true, false, Tools),
             ("phone-tools", true, false, Tools),
             ("phone-quality", true, false, Quality),
             ("phone-relay", true, false, More),
@@ -878,8 +1016,11 @@ fn center_gallery() {
                         let stats = &mut v.live.stats;
                         stats.elapsed = 46;
                         stats.avc = mode != "hud-stopped";
-                        if mode == "hud-video" {
+                        if matches!(mode, "hud-video" | "hud-compact") {
                             stats.path = crate::live::MediaPath::Lan;
+                            stats.rtt_ms = Some(12);
+                            stats.kbps = 4100.;
+                            stats.loss = Some(0.);
                             stats.received_fps = 30.;
                             stats.fps = 29.;
                             #[cfg(windows)]
@@ -898,14 +1039,17 @@ fn center_gallery() {
                     v.live.controls.section = Some(section);
                     v.live.tools = true;
                     v.live.source_size = (modern && !phone).then_some((1920, 1080));
-                    v.live.controls.menu = !hud && mode != "fullscreen" && mode != "phone";
+                    v.live.controls.paused = mode.ends_with("-paused");
+                    v.live.controls.menu =
+                        !hud && mode != "fullscreen" && mode != "phone" && !v.live.controls.paused;
                     v.live.controls.diagnostics = hud;
+                    v.live.controls.diagnostics_collapsed = mode == "hud-compact";
                     v.live.controls.preset = preset;
                     let page = if phone {
                         image::RgbaImage::from_pixel(720, 1280, image::Rgba([91, 64, 39, 255]))
                     } else {
                         let (w, h) = if modern { (1920, 1080) } else { (1600, 900) };
-                        image::RgbaImage::new(w, h)
+                        image::RgbaImage::from_pixel(w, h, image::Rgba([103, 77, 43, 255]))
                     };
                     v.live.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(page)])));
                     cx.notify();

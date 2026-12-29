@@ -42,6 +42,8 @@ pub(crate) struct Controls {
     preset: bool,
     copied: bool,
     diagnostics: bool,
+    diagnostics_collapsed: bool,
+    dismissed_at: Option<Point<Pixels>>,
     stats_copied: bool,
     scale: Scale,
     pan: Point<f32>,
@@ -78,6 +80,13 @@ enum Scale {
 }
 
 impl Controls {
+    fn remember_dismissal(&mut self, event: &ClickEvent) {
+        self.dismissed_at = match event {
+            ClickEvent::Mouse(click) => Some(click.down.position),
+            _ => None,
+        };
+    }
+
     fn reset_motion(&mut self) {
         self.pending = None;
         self.flush = None;
@@ -374,6 +383,15 @@ impl Desktop {
         }
     }
 
+    fn toggle_input_pause(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.live.viewing() && self.live.input_permitted() {
+            self.live.controls.paused = !self.live.controls.paused;
+            // Release any held keys and restore viewport focus even when the
+            // action came directly from a toolbar instead of the menu.
+            self.show_center(false, w, cx);
+        }
+    }
+
     pub(crate) fn show_center(&mut self, show: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.release_live_input();
         self.live.controls.menu = show;
@@ -548,6 +566,15 @@ impl Desktop {
                             cx.listener(move |v, event: &MouseDownEvent, window, cx| {
                                 window.focus(&v.focus, cx);
                                 window.prevent_default();
+                                // Closing a local overlay exposes the remote image. Only
+                                // swallow a continuation of that click, never a fresh one.
+                                if let Some(origin) = v.live.controls.dismissed_at.take()
+                                    && button == MouseButton::Left
+                                    && event.click_count > 1
+                                    && (event.position - origin).magnitude() <= 12.
+                                {
+                                    return;
+                                }
                                 v.live_button(event.position, code, true, event.modifiers);
                             }),
                         )

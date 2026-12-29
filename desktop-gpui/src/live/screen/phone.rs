@@ -103,7 +103,10 @@ impl Desktop {
             return None;
         }
         let mut top = (view.height - px(178.)) / 2.;
-        if self.live.controls.diagnostics && left + px(272.) > view.width {
+        if self.live.controls.diagnostics
+            && !self.live.controls.diagnostics_collapsed
+            && left + px(272.) > view.width
+        {
             top = top.min(view.height - px(408.));
             if top < px(16.) {
                 return None;
