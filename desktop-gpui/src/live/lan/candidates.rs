@@ -39,6 +39,7 @@ struct Interface {
     ip: Ipv4Addr,
     mask: u32,
     rank: u8,
+    index: Option<u32>,
 }
 
 impl Interface {
@@ -49,6 +50,7 @@ impl Interface {
             ip,
             mask: u32::MAX << 22,
             rank: 3,
+            index: None,
         })
     }
 
@@ -91,7 +93,12 @@ impl Interface {
         // Windows can list a host route before the actual subnet mask.
         // if-addrs exposes OnLinkPrefixLength directly on each address.
         let mask = u32::MAX << (32 - prefix);
-        Some(Self { ip, mask, rank })
+        Some(Self {
+            ip,
+            mask,
+            rank,
+            index: None,
+        })
     }
 
     fn network(self) -> u32 {
@@ -192,7 +199,9 @@ impl Interfaces {
                     // A route's source IP cannot distinguish two adapters.
                     ambiguous.insert(entry.ip);
                 }
-                if let Some(iface) = Interface::new(entry.ip, entry.prefixlen, &interface.name) {
+                if let Some(mut iface) = Interface::new(entry.ip, entry.prefixlen, &interface.name)
+                {
+                    iface.index = interface.index;
                     available.push(iface);
                 } else if tailnet && is_tailnet(entry.ip) {
                     let has_tailnet_v6 = adapters.iter().any(|other| {
@@ -276,9 +285,33 @@ impl Interfaces {
             )
         });
         let mut networks = HashSet::new();
-        let (mut unique, aliases): (Vec<_>, Vec<_>) = interfaces
-            .into_iter()
-            .partition(|iface| networks.insert((iface.network(), iface.mask)));
+        let mut unique = Vec::new();
+        let mut aliases = Vec::new();
+        let mut alternate_lans = Vec::new();
+        let mut adapters = HashSet::new();
+        for iface in interfaces {
+            // Before the viewer knows the peer, two independent NICs on
+            // the same subnet are useful alternatives. A second address
+            // on one NIC should still wait behind distinct networks.
+            let distinct_lan = peers.is_empty()
+                && iface.rank == 0
+                && iface
+                    .index
+                    .is_some_and(|index| index != 0 && adapters.insert(index));
+            if networks.insert((iface.network(), iface.mask)) {
+                unique.push(iface);
+            } else if distinct_lan {
+                alternate_lans.push(iface);
+            } else {
+                aliases.push(iface);
+            }
+        }
+        if !alternate_lans.is_empty() {
+            // Only the initial offer is reordered. For the host, retain
+            // the actual source route ranking of the viewer's candidates.
+            let before_virtual = unique.partition_point(|iface| iface.rank < 2);
+            unique.splice(before_virtual..before_virtual, alternate_lans);
+        }
         unique.extend(aliases);
         // Reserve one signalling slot without taking the LAN's head start.
         if let Some(i) = unique.iter().position(|iface| is_tailnet(iface.ip))
@@ -617,6 +650,46 @@ mod tests {
             own: HashSet::from([lan.ip, neighbor.ip]),
         };
         assert_eq!(mixed.ranked(&accepted, &[lan.ip])[0].ip, neighbor.ip);
+    }
+
+    #[test]
+    fn independent_wired_and_wifi_sources_precede_virtual_networks_but_not_distinct_lans() {
+        let local = |name: &str, ip: &str, index| {
+            let mut entry = adapter(name, ip);
+            entry.index = Some(index);
+            let if_addrs::IfAddr::V4(v4) = &mut entry.addr else {
+                unreachable!()
+            };
+            v4.prefixlen = 24;
+            v4.netmask = Ipv4Addr::new(255, 255, 255, 0);
+            entry
+        };
+        let adapters = [
+            local("Ethernet", "192.168.1.2", 2),
+            local("Ethernet", "192.168.1.3", 2),
+            local("Wi-Fi", "192.168.1.4", 8),
+            local("Ethernet 2", "192.168.2.7", 9),
+            local("vEthernet", "172.22.0.3", 10),
+            local("docker0", "172.23.0.2", 11),
+            adapter("Tailscale", "100.66.0.20"),
+        ];
+        let interfaces = Interfaces::from_adapters(true, &adapters).unwrap();
+        let offers: Vec<_> = interfaces
+            .ranked(&[], &[])
+            .iter()
+            .take(MAX_ADDRS)
+            .map(|iface| iface.ip.to_string())
+            .collect();
+        assert_eq!(
+            offers,
+            ["192.168.1.2", "192.168.2.7", "192.168.1.4", "100.66.0.20"]
+        );
+        let neighbor = "192.168.1.100:51000".parse().unwrap();
+        let preferred = "192.168.1.4".parse().unwrap();
+        assert_eq!(
+            interfaces.ranked(&[neighbor], &[preferred])[0].ip,
+            preferred
+        );
     }
 
     #[test]

@@ -41,6 +41,9 @@ async fn authenticate(
     Ok(Channel { conn, tx, rx })
 }
 
+const STAGGER: Duration = Duration::from_millis(12);
+const LAN_HEAD_START: Duration = Duration::from_millis(60);
+
 // Round-robin adapters within each group. A routed peer on the first
 // adapter must not get a head start over a neighbor on another adapter.
 pub(super) fn schedule(paths: &[Path]) -> Vec<(&Path, SocketAddrV4, Duration)> {
@@ -54,7 +57,9 @@ pub(super) fn schedule(paths: &[Path]) -> Vec<(&Path, SocketAddrV4, Duration)> {
     let mut delay = Duration::ZERO;
     for group in [Group::OnLink, Group::Routed, Group::Tailnet] {
         if group == Group::Tailnet && !plan.is_empty() {
-            delay += Duration::from_millis(40);
+            // The previous insertion already added one stagger. Keep the
+            // full private-network head start even with faster local races.
+            delay += LAN_HEAD_START - STAGGER;
         }
         for index in 0..MAX_ADDRS {
             for path in paths {
@@ -68,7 +73,7 @@ pub(super) fn schedule(paths: &[Path]) -> Vec<(&Path, SocketAddrV4, Duration)> {
                     && candidates::is_tailnet(*addr.ip()) == (group == Group::Tailnet)
                 {
                     plan.push((path, addr, delay));
-                    delay += Duration::from_millis(20);
+                    delay += STAGGER;
                 }
             }
         }
@@ -76,9 +81,15 @@ pub(super) fn schedule(paths: &[Path]) -> Vec<(&Path, SocketAddrV4, Duration)> {
     plan
 }
 
-// Give the original direction the first chance and allow the viewer time
-// to install its listener after receiving the host's certificate over WSS.
-const REVERSE_DELAY: Duration = Duration::from_millis(200);
+// A reverse handshake can unblock an asymmetric LAN. Give overlay peers
+// more time for their signalling round trip and listener installation.
+fn start_after(viewer: bool, tailnet: bool, delay: Duration) -> Duration {
+    match (viewer, tailnet) {
+        (true, _) => delay,
+        (false, false) => delay + Duration::from_millis(100),
+        (false, true) => delay + Duration::from_millis(200),
+    }
+}
 
 pub(super) async fn connect(
     paths: &[Path],
@@ -92,11 +103,12 @@ pub(super) async fn connect(
     }
     for (path, addr, delay) in schedule(paths) {
         let mut config = config.clone();
-        if candidates::is_tailnet(*addr.ip()) {
+        let tailnet = candidates::is_tailnet(*addr.ip());
+        if tailnet {
             config.transport_config(settings(viewer, true));
         }
+        let delay = start_after(viewer, tailnet, delay);
         attempts.push(Either::Right(async move {
-            let delay = if viewer { delay } else { delay + REVERSE_DELAY };
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
@@ -161,4 +173,18 @@ async fn accept_path(path: &Path, cert: &CertificateDer<'static>, viewer: bool) 
         }
     }
     Err(failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reverse_lan_starts_earlier_but_tailnet_keeps_its_listener_grace() {
+        let delay = Duration::from_millis(24);
+        assert_eq!(start_after(true, false, delay), delay);
+        assert_eq!(start_after(true, true, delay), delay);
+        assert_eq!(start_after(false, false, delay).as_millis(), 124);
+        assert_eq!(start_after(false, true, delay).as_millis(), 224);
+    }
 }

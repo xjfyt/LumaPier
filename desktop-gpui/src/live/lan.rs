@@ -28,6 +28,9 @@ const ALPN: &[u8] = b"lumapier-desktop/1";
 const LIMIT: usize = 1024 * 1024 + 36;
 const MAX_ADDRS: usize = 4;
 const WAIT: Duration = Duration::from_secs(1);
+const NEGOTIATION_LIMIT: Duration = Duration::from_secs(4);
+const PRIVATE_HANDSHAKE: Duration = Duration::from_millis(1800);
+const ROUTED_HANDSHAKE: Duration = Duration::from_millis(1350);
 pub(super) const UNAVAILABLE: &str = "直连握手或身份验证失败";
 pub(super) const NO_ADAPTER: &str = "无可用私网网卡";
 pub(super) const NO_MATCH: &str = "没有可用的局域网或 Tailscale 路径";
@@ -106,6 +109,11 @@ fn settings(viewer: bool, tailnet: bool) -> Arc<quinn::TransportConfig> {
 
     if tailnet {
         transport.initial_mtu(1200).mtu_discovery_config(None);
+    } else {
+        // A lost Initial, including a reverse attempt arriving before the
+        // WSS offer, should get another chance within the private LAN budget.
+        // Only the estimate before the first measured RTT is affected.
+        transport.initial_rtt(Duration::from_millis(80));
     }
     Arc::new(transport)
 }
@@ -202,24 +210,36 @@ async fn negotiate<'a>(
     }
 }
 
+fn handshake_deadline(matched: &Matched, now: Instant, total: Instant) -> Instant {
+    if matched.routed_only {
+        total.min(now + ROUTED_HANDSHAKE)
+    } else if matched.paths.iter().any(|path| {
+        path.peers
+            .iter()
+            .any(|addr| candidates::is_tailnet(*addr.ip()))
+    }) {
+        // An overlay can have a long RTT even on a private-looking address.
+        // Only actual matched peers qualify, not an idle local VPN adapter.
+        total
+    } else {
+        total.min(now + PRIVATE_HANDSHAKE)
+    }
+}
+
 async fn start(
     viewer: bool,
     tailnet: bool,
     local: &mpsc::Sender<Notice>,
     remote: oneshot::Receiver<(String, Vec<String>)>,
 ) -> Result<Channel> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + NEGOTIATION_LIMIT;
     let (role, matched, id, peer) =
         tokio::time::timeout_at(deadline, negotiate(viewer, tailnet, local, remote))
             .await
             .map_err(|_| NO_OFFER)??;
-    // Nearby VLANs can be isolated. Allow a reverse attempt and a retry,
-    // without delaying the first relay frame for the full QUIC idle timeout.
-    let deadline = if matched.routed_only {
-        deadline.min(Instant::now() + Duration::from_millis(1350))
-    } else {
-        deadline
-    };
+    // Do not delay the first relay frame for the QUIC idle timeout on
+    // isolated private networks. Certificate exchange shares the same clock.
+    let deadline = handshake_deadline(&matched, Instant::now(), deadline);
     tokio::time::timeout_at(deadline, connect(role, matched.paths, id, &peer))
         .await
         .map_err(|_| TIMEOUT)?
@@ -414,9 +434,77 @@ pub(super) mod tests {
             .collect();
         assert_eq!(
             starts,
-            [(wired, 0), (wifi, 20), (routed, 40), (tailnet, 100)]
+            [(wired, 0), (wifi, 12), (routed, 24), (tailnet, 84)]
         );
         assert_eq!(race::schedule(&paths[..1])[0].2, Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn full_offer_staggers_all_pairs_and_preserves_the_tailnet_fallback() {
+        let private = |count: usize| Path {
+            endpoint: bound().0,
+            peers: (1..=count)
+                .map(|n| SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, n as u8), 51000))
+                .collect(),
+            on_link_count: count,
+        };
+        let max: Vec<_> = (0..MAX_ADDRS).map(|_| private(MAX_ADDRS)).collect();
+        let plan = race::schedule(&max);
+        assert_eq!(plan.len(), 16);
+        assert_eq!(plan.last().unwrap().2.as_millis(), 180);
+        for (i, (path, addr, delay)) in plan.iter().enumerate() {
+            assert!(std::ptr::eq(*path, &max[i % MAX_ADDRS]));
+            assert_eq!(usize::from(addr.ip().octets()[3]), 1 + i / MAX_ADDRS);
+            assert_eq!(delay.as_millis(), 12 * i as u128);
+        }
+        let tail = "100.66.0.1:51001".parse().unwrap();
+        let mixed = [
+            private(3),
+            private(3),
+            private(3),
+            Path {
+                endpoint: bound().0,
+                peers: vec![tail],
+                on_link_count: 1,
+            },
+        ];
+        let plan = race::schedule(&mixed);
+        assert_eq!(plan.len(), 10);
+        assert_eq!(plan[9].1, tail);
+        assert_eq!(plan[9].2.as_millis(), 156);
+        assert_eq!((plan[9].2 - plan[8].2).as_millis(), 60);
+    }
+
+    #[tokio::test]
+    async fn private_only_fallback_is_bounded_and_never_renews_the_offer_deadline() {
+        let mut matched = Matched {
+            paths: vec![Path {
+                endpoint: bound().0,
+                peers: vec!["192.168.1.2:51001".parse().unwrap()],
+                on_link_count: 1,
+            }],
+            routed_only: false,
+        };
+        let now = Instant::now();
+        let end = now + NEGOTIATION_LIMIT;
+        let elapsed = |m: &Matched| (handshake_deadline(m, now, end) - now).as_millis();
+        assert_eq!(elapsed(&matched), 1800);
+        assert_eq!(
+            handshake_deadline(&matched, now + Duration::from_secs(3), end),
+            end
+        );
+        matched.paths[0].on_link_count = 0;
+        matched.routed_only = true;
+        assert_eq!(elapsed(&matched), 1350);
+        matched.routed_only = false;
+        matched.paths.push(Path {
+            endpoint: bound().0,
+            peers: vec!["100.66.0.1:51001".parse().unwrap()],
+            on_link_count: 1,
+        });
+        assert_eq!(elapsed(&matched), 4000);
+        matched.paths.remove(0);
+        assert_eq!(elapsed(&matched), 4000);
     }
 
     // Loopback enters below address validation; the production matcher never
@@ -540,6 +628,15 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn host_can_initiate_without_reversing_the_desktop_stream() {
+        reverse_only(Duration::ZERO).await;
+    }
+
+    #[tokio::test]
+    async fn reverse_lan_recovers_when_the_offer_reaches_the_viewer_after_initial_dial() {
+        reverse_only(Duration::from_millis(230)).await;
+    }
+
+    async fn reverse_only(offer_delay: Duration) {
         let (host, host_addr) = bound();
         let (viewer, viewer_addr) = bound();
         let host_id = Identity::create().unwrap();
@@ -560,7 +657,7 @@ pub(super) mod tests {
             peers: vec![host_addr],
             on_link_count: 1,
         }];
-        timeout(Duration::from_secs(2), async {
+        timeout(PRIVATE_HANDSHAKE, async {
             let (a, b) = tokio::join!(
                 connect(
                     Role::Host(&notices, proposal),
@@ -572,6 +669,11 @@ pub(super) mod tests {
                     assert!(matches!(rx.recv().await, Some(Notice::Candidates { .. })));
                     // Reject new connections at the host while retaining its advertised socket.
                     host.set_server_config(None);
+                    if !offer_delay.is_zero() {
+                        // Simulate a delayed WSS offer with the viewer's
+                        // advertised UDP port bound but no listener yet.
+                        tokio::time::sleep(offer_delay).await;
+                    }
                     connect(Role::Viewer, viewer_paths, viewer_id, &host_cert).await
                 }
             );
