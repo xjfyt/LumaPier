@@ -267,12 +267,19 @@ impl Settings {
         HOMES[self.home_index].1
     }
 
+    pub(super) fn shortcuts_enabled(&self) -> bool {
+        self.shortcuts
+    }
+
+    pub(super) fn accepts_shortcut(&self, event: &KeyDownEvent) -> bool {
+        self.shortcuts
+            && !event.is_held
+            && !event.prefer_character_input
+            && event.keystroke.modifiers == Modifiers::secondary_key()
+    }
+
     pub(super) fn handle_key(&self, event: &KeyDownEvent) -> Option<Page> {
-        if !self.shortcuts
-            || event.is_held
-            || event.prefer_character_input
-            || event.keystroke.modifiers != Modifiers::secondary_key()
-        {
+        if !self.accepts_shortcut(event) {
             return None;
         }
         let [digit @ b'1'..=b'9'] = event.keystroke.key.as_bytes() else {
@@ -711,7 +718,7 @@ impl Desktop {
         let enable = self.preference_toggle(
             cx,
             "启用快捷键",
-            "仅在 LumaPier 主窗口内切换页面，不拦截系统按键",
+            "仅在主窗口内切换页面和搜索设备，不拦截系统按键",
             |s| &mut s.shortcuts,
             s.shortcuts,
         );

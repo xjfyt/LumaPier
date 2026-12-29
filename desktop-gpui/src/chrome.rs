@@ -910,6 +910,42 @@ mod click_tests {
     }
 
     #[test]
+    fn find_shortcut_focuses_search_without_launching_or_changing_tabs() {
+        for page in [Page::Directory, Page::Favorites] {
+            let (mut cx, h, app) = device_list_window(740., page);
+            cx.update_window(h, |_, w, cx| {
+                let focus = app.read(cx).focus.clone();
+                w.focus(&focus, cx);
+            })
+            .unwrap();
+            draw(&mut cx, h);
+            press(&mut cx, h, "ctrl-f");
+            cx.update_window(h, |_, w, cx| {
+                app.update(cx, |v, cx| {
+                    v.search
+                        .update(cx, |input, cx| input.set_value("123 4", w, cx));
+                });
+            })
+            .unwrap();
+            draw(&mut cx, h);
+            press(&mut cx, h, "ctrl-f");
+            press(&mut cx, h, "enter");
+            cx.update(|cx| {
+                let view = app.read(cx);
+                assert_eq!(view.search.read(cx).value().as_str(), "123 4");
+                assert!(view.page == page);
+                assert_eq!(view.directory.selected.as_deref(), Some("2234567890"));
+            });
+            press(&mut cx, h, "escape");
+            cx.update(|cx| {
+                let view = app.read(cx);
+                assert!(view.search.read(cx).value().is_empty());
+                assert!(view.page == page);
+            });
+        }
+    }
+
+    #[test]
     fn escape_closes_compact_directory_search_without_resetting_online_filter() {
         let (mut cx, h, app) = desktop_window(740., 560.);
         cx.update(|cx| {

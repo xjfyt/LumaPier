@@ -561,6 +561,15 @@ impl Render for Desktop {
                 if v.chrome.menu_open() {
                     return;
                 }
+                if matches!(v.page, Page::Directory | Page::Favorites)
+                    && event.keystroke.key == "f"
+                    && v.settings.accepts_shortcut(event)
+                    && !v.awaiting_directory()
+                {
+                    v.focus_directory_search(w, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" {
                     match v.page {
                         Page::Settings => v.close_settings(w, cx),

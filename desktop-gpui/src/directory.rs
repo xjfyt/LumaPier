@@ -178,6 +178,7 @@ impl Row {
 pub(super) struct DirectoryView {
     guide: Guide,
     collapsed: [[bool; 3]; 2],
+    filtered_collapsed: [[bool; 3]; 2],
     searching: bool,
     scroll: [VirtualListScrollHandle; 2],
 }
@@ -187,10 +188,24 @@ impl Default for DirectoryView {
         Self {
             guide: Guide::Intro,
             collapsed: [[false; 3]; 2],
+            filtered_collapsed: [[false; 3]; 2],
             searching: false,
             scroll: std::array::from_fn(|_| VirtualListScrollHandle::new()),
         }
     }
+}
+
+// Keep the original query for literal labels such as "2026-12".
+pub(super) fn id_fragment(q: &str) -> Option<String> {
+    if !q.contains([' ', '-'])
+        || !q
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b' ' | b'-'))
+    {
+        return None;
+    }
+    let digits = q.replace([' ', '-'], "");
+    (1..=10).contains(&digits.len()).then_some(digits)
 }
 
 impl DirectoryView {
@@ -205,23 +220,14 @@ impl DirectoryView {
         if visibility.pending && directory.devices.is_empty() {
             return vec![Row::Empty];
         }
-        let mut q = query.trim().to_lowercase();
-        // Search also accepts the 3-3-4 display form used by Remote Assistance.
-        if q.len() == 12
-            && matches!(q.as_bytes()[3], b' ' | b'-')
-            && matches!(q.as_bytes()[7], b' ' | b'-')
-        {
-            let id = q.replace([' ', '-'], "");
-            if account::valid_id(&id) {
-                q = id;
-            }
-        }
+        let q = query.trim().to_lowercase();
         let mut groups: [Vec<Row>; 3] = Default::default();
         if !favorites
             && (!visibility.only_online || visibility.local_online)
-            && [local_name, account::local_platform(), "本机"]
-                .iter()
-                .any(|value| value.to_lowercase().contains(&q))
+            && (id_fragment(&q).is_some_and(|id| local_name.contains(&id))
+                || [local_name, account::local_platform(), "本机"]
+                    .iter()
+                    .any(|value| value.to_lowercase().contains(&q)))
         {
             groups[Group::Computer as usize].push(Row::Local);
         }
@@ -245,7 +251,7 @@ impl DirectoryView {
         for (group, mut matches) in Group::ORDER.into_iter().zip(groups) {
             if !matches.is_empty() {
                 rows.push(Row::Group(group, matches.len()));
-                if !self.collapsed[usize::from(favorites)][group as usize] {
+                if !self.is_collapsed(usize::from(favorites), group as usize, !q.is_empty()) {
                     rows.append(&mut matches);
                 }
             }
@@ -260,9 +266,17 @@ impl DirectoryView {
         rows
     }
 
+    fn is_collapsed(&self, tab: usize, index: usize, filtered: bool) -> bool {
+        if filtered {
+            self.filtered_collapsed[tab][index]
+        } else {
+            self.collapsed[tab][index]
+        }
+    }
+
     pub(super) fn reset_scroll(&mut self) {
-        // A new search should reveal matches hidden by a previously collapsed section.
-        self.collapsed = [[false; 3]; 2];
+        // Reveal fresh matches without losing the user's normal grouping.
+        self.filtered_collapsed = [[false; 3]; 2];
         for handle in &self.scroll {
             handle.set_offset(point(px(0.), px(0.)));
         }
@@ -285,6 +299,12 @@ impl Desktop {
         self.listing.reset_scroll();
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
         window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn focus_directory_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.listing.searching = true;
+        self.search.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
 
@@ -349,14 +369,18 @@ impl Desktop {
                     .rounded(px(8.))
                     .icon(if search { Glyph::Close } else { Glyph::Search })
                     .accessibility_label(search_label)
-                    .tooltip(search_label)
+                    .tooltip(if search || !self.settings.shortcuts_enabled() {
+                        search_label
+                    } else if cfg!(target_os = "macos") {
+                        "搜索设备  ⌘F"
+                    } else {
+                        "搜索设备  Ctrl+F"
+                    })
                     .on_click(cx.listener(move |v, _, w, cx| {
                         if search {
                             v.close_directory_search(w, cx);
                         } else {
-                            v.listing.searching = true;
-                            v.search.update(cx, |s, cx| s.focus(w, cx));
-                            cx.notify();
+                            v.focus_directory_search(w, cx);
                         }
                     })),
             )
@@ -482,7 +506,8 @@ impl Desktop {
     fn directory_section(&self, group: Group, count: usize, cx: &Context<Self>) -> Div {
         let tab = usize::from(self.page == Page::Favorites);
         let index = group as usize;
-        let closed = self.listing.collapsed[tab][index];
+        let filtered = !self.search.read(cx).value().trim().is_empty();
+        let closed = self.listing.is_collapsed(tab, index, filtered);
         div().child(
             h_flex()
                 .id(("directory-section", index))
@@ -510,7 +535,11 @@ impl Desktop {
                 .child(ui::title(group.label()).text_size(px(16.)))
                 .child(hint(count.to_string()).font_weight(FontWeight::MEDIUM))
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    v.listing.collapsed[tab][index] = !closed;
+                    if filtered {
+                        v.listing.filtered_collapsed[tab][index] = !closed;
+                    } else {
+                        v.listing.collapsed[tab][index] = !closed;
+                    }
                     cx.notify();
                 })),
         )
@@ -1052,7 +1081,13 @@ mod tests {
             "macOS",
             Some(true),
         )]);
-        for query in ["123 456 7890", "123-456-7890", "Lab-Mac-Book"] {
+        for query in [
+            "123 456 7890",
+            "123-456-7890",
+            "123 4",
+            "456-78",
+            "Lab-Mac-Book",
+        ] {
             assert_eq!(
                 view.rows(&devices, "本机", query, false, ALL),
                 [Row::Group(Group::Computer, 1), Row::Remote(0)]
@@ -1061,6 +1096,52 @@ mod tests {
         assert_eq!(
             view.rows(&devices, "本机 9876543210", "987 654 3210", false, ALL),
             [Row::Group(Group::Computer, 1), Row::Local]
+        );
+        assert_eq!(
+            view.rows(&devices, "本机", "Lab-123", false, ALL),
+            [Row::Empty]
+        );
+        devices.devices[0].name = "2026-12".into();
+        assert_eq!(devices.matching("2026-12", false), [0]);
+    }
+
+    #[test]
+    fn temporary_search_groups_leave_both_directory_tabs_unchanged() {
+        let mut view = DirectoryView::default();
+        view.collapsed[0][0] = true;
+        view.collapsed[1][1] = true;
+        let before = view.collapsed;
+        let devices = directory();
+        view.reset_scroll();
+        assert!(
+            view.rows(&devices, "本机", "实验", false, ALL)
+                .contains(&Row::Remote(3))
+        );
+        assert!(
+            view.rows(&devices, "本机", "平板", true, ALL)
+                .contains(&Row::Remote(0))
+        );
+        view.filtered_collapsed[0][0] = true;
+        assert!(
+            !view
+                .rows(&devices, "本机", "实验", false, ALL)
+                .contains(&Row::Remote(3))
+        );
+        view.reset_scroll();
+        assert!(
+            view.rows(&devices, "本机", "Linux", false, ALL)
+                .contains(&Row::Remote(3))
+        );
+        assert_eq!(view.collapsed, before);
+        assert!(
+            !view
+                .rows(&devices, "本机", "", false, ALL)
+                .contains(&Row::Remote(3))
+        );
+        assert!(
+            !view
+                .rows(&devices, "本机", "", true, ALL)
+                .contains(&Row::Remote(0))
         );
     }
 

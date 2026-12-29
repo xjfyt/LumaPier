@@ -194,12 +194,14 @@ impl Directory {
 
     fn matching(&self, query: &str, favorites: bool) -> Vec<usize> {
         let q = query.trim().to_lowercase();
+        let grouped = directory::id_fragment(&q);
         self.devices
             .iter()
             .enumerate()
             .filter(|(_, d)| {
                 (!favorites || self.star(d))
                     && (q.is_empty()
+                        || grouped.as_ref().is_some_and(|id| d.id.contains(id))
                         || [&d.name, &d.alias, &d.platform, &d.id]
                             .iter()
                             .any(|v| v.to_lowercase().contains(&q)))
