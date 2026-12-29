@@ -558,8 +558,9 @@ class _ViewerSessionState extends State<ViewerSession> {
     if (!_canControl || _paused) {
       return '双指捏合缩放，放大后拖动画面。当前不会向电脑发送键鼠输入。';
     }
-    final gestures =
-        _touchpad ? '单指滑动移动指针，轻点单击。长按至指针变色后，松开右击，滑动拖拽。' : '轻点单击，单指拖动，长按右击。';
+    final gestures = _touchpad
+        ? '单指滑动移动指针，轻点单击，双指轻点在指针处右击。长按至指针变色后，松开右击，滑动拖拽。'
+        : '轻点单击，单指拖动。双指轻点在两指中间右击，也可长按右击。';
     return '$gestures原始比例下双指上下滑动可滚动页面，捏合缩放，放大后双指平移。';
   }
 

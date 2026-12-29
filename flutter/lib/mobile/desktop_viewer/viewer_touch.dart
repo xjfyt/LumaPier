@@ -38,6 +38,8 @@ class _ViewerTouchState extends State<ViewerTouch> with WidgetsBindingObserver {
   _Gesture _gesture = _Gesture.ignore;
   Timer? _hold;
   int? _pairFrame;
+  Duration? _touchStart;
+  ({int first, Offset a, Offset b, Offset target, Duration start})? _pairTap;
   bool _foreground = true;
   late int _generation;
   Size _viewport = Size.zero;
@@ -97,6 +99,7 @@ class _ViewerTouchState extends State<ViewerTouch> with WidgetsBindingObserver {
   }
 
   void _checkTransform() {
+    _pairTap = null;
     if (_points.length == 1 && _gesture != _Gesture.pan) _cancel();
     if (widget.touchpad && !_picture.isEmpty) {
       _cursor.value = (_shiftCursor(Offset.zero), false);
@@ -124,6 +127,8 @@ class _ViewerTouchState extends State<ViewerTouch> with WidgetsBindingObserver {
 
   void _cancel([DesktopViewerService? previous]) {
     _hold?.cancel();
+    _touchStart = null;
+    _pairTap = null;
     if (_cursor.value.$2) _cursor.value = (_cursor.value.$1, false);
     if (_pairFrame != null) {
       WidgetsBinding.instance.cancelFrameCallbackWithId(_pairFrame!);
@@ -192,19 +197,36 @@ class _ViewerTouchState extends State<ViewerTouch> with WidgetsBindingObserver {
 
   void _down(PointerDownEvent event) {
     if (!_foreground || _picture.isEmpty) return;
+    final touch = event.kind == PointerDeviceKind.touch &&
+        event.buttons == kPrimaryButton;
+    final start = _gesture == _Gesture.tap ? _touchStart : null;
     _points[event.pointer] = event.localPosition;
     _cancel();
     if (_points.length > 2) return;
     _scale = widget.transform.value.getMaxScaleOnAxis();
     if (_points.length == 2) {
       final a = _points.values.first, b = _points.values.last;
+      final firstOrigin = start == null ? a : _origin;
       _distance = math.max(1.0, (a - b).distance);
       _origin = (a + b) / 2;
       _anchor = widget.transform.toScene(_origin);
-      _wheelTarget =
-          _control && _scale == 1 && _target(a) != null && _target(b) != null
-              ? _target(_origin)
-              : null;
+      final validPair = _control && _target(a) != null && _target(b) != null;
+      _wheelTarget = validPair && _scale == 1 ? _target(_origin) : null;
+      if (validPair &&
+          touch &&
+          start != null &&
+          event.timeStamp - start <= kHoverTapTimeout) {
+        final target = _target((firstOrigin + b) / 2);
+        if (target != null) {
+          _pairTap = (
+            first: _points.keys.first,
+            a: firstOrigin,
+            b: b,
+            target: target,
+            start: start
+          );
+        }
+      }
       _wheel = 0;
       _gesture = _Gesture.pair;
       return;
@@ -217,6 +239,7 @@ class _ViewerTouchState extends State<ViewerTouch> with WidgetsBindingObserver {
     }
     final point = _target(_origin);
     if (point == null || event.buttons != kPrimaryButton) return;
+    if (touch) _touchStart = event.timeStamp;
     _gesture = _Gesture.tap;
     _hold = Timer(kLongPressTimeout, () {
       if (_gesture != _Gesture.tap) return;
@@ -230,10 +253,24 @@ class _ViewerTouchState extends State<ViewerTouch> with WidgetsBindingObserver {
     });
   }
 
+  // Check each finger, including its final position. A swipe that returns
+  // to its origin between frames must not become a context click.
+  void _checkPairTap(PointerEvent event) {
+    final tap = _pairTap;
+    if (tap == null) return;
+    final origin = event.pointer == tap.first ? tap.a : tap.b;
+    if ((event.localPosition - origin).distance >= kTouchSlop / 2 ||
+        event.timeStamp - tap.start > kDoubleTapTimeout ||
+        _target(event.localPosition) == null) {
+      _pairTap = null;
+    }
+  }
+
   void _move(PointerMoveEvent event) {
     if (!_points.containsKey(event.pointer)) return;
     final local = event.localPosition;
     _points[event.pointer] = local;
+    _checkPairTap(event);
     if (_gesture == _Gesture.ignore) return;
     if (_points.length == 2) {
       // Read both fingers together. The first of two simultaneous scroll
@@ -244,6 +281,7 @@ class _ViewerTouchState extends State<ViewerTouch> with WidgetsBindingObserver {
       });
       return;
     }
+    if (_gesture == _Gesture.pair) return; // Only the last finger is down.
     if (_gesture == _Gesture.pan) {
       if (_scale > 1) _place(local, _scale);
       return;
@@ -326,9 +364,21 @@ class _ViewerTouchState extends State<ViewerTouch> with WidgetsBindingObserver {
 
   void _up(PointerUpEvent event) {
     if (!_points.containsKey(event.pointer)) return;
-    if (_pairFrame != null) _pairMove();
+    if (_pairFrame != null) {
+      WidgetsBinding.instance.cancelFrameCallbackWithId(_pairFrame!);
+      _pairFrame = null;
+      _pairMove();
+    }
+    _checkPairTap(event);
     _points.remove(event.pointer);
     final gesture = _gesture;
+    final tap = _pairTap;
+    if (gesture == _Gesture.pair && tap != null && _control) {
+      if (_points.isNotEmpty) return;
+      _click(tap.target, 1);
+      _cancel();
+      return;
+    }
     final at = _target(event.localPosition);
     if (_control && at != null) {
       if (gesture == _Gesture.tap || gesture == _Gesture.hold) {

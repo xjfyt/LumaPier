@@ -213,8 +213,10 @@ void main() {
     await tester.pumpWidget(session());
     await tester.tap(find.byTooltip('操作方式'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('双指轻点在两指中间右击'), findsOneWidget);
     await tester.tap(find.text('触控板'));
     await tester.pumpAndSettle();
+    expect(find.textContaining('双指轻点在指针处右击'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭详情'));
     await tester.pumpAndSettle();
     expect(find.text('触控板 · 站点中转'), findsOneWidget);
@@ -245,6 +247,108 @@ void main() {
     await hold.up();
     await tester.tapAt(const Offset(200, 190));
     expect(desktop.events, isEmpty);
+  });
+
+  testWidgets(
+      'two fingers click only after both lift at the midpoint or cursor',
+      (tester) async {
+    for (final touchpad in [false, true]) {
+      await tester.pumpWidget(canvas(touchpad: touchpad));
+      if (touchpad) {
+        final pointer = await tester.startGesture(const Offset(20, 160));
+        await pointer.moveBy(const Offset(36, 16));
+        await pointer.up();
+      }
+      final target = touchpad
+          ? desktop.positions.last
+          : const Offset(150 / 399.5, 80 / 199.5);
+      desktop.events.clear();
+      desktop.positions.clear();
+      final a = await tester.startGesture(const Offset(100, 160));
+      final b = await tester.startGesture(const Offset(200, 200));
+      await a.moveBy(const Offset(1, 1));
+      await (touchpad ? a : b).up();
+      await tester.pump();
+      expect(desktop.events, isEmpty);
+      await (touchpad ? b : a).up(timeStamp: const Duration(milliseconds: 170));
+      expect(desktop.events, ['1 down', '1 up']);
+      expect(desktop.positions, [target, target]);
+    }
+  });
+
+  testWidgets('zoomed two-finger tap uses the transformed desktop',
+      (tester) async {
+    await tester.pumpWidget(canvas());
+    transform.value = Matrix4.identity()
+      ..translate(-100.0, -200.0)
+      ..scale(2.0);
+    await tester.pump();
+    final a = await tester.startGesture(const Offset(80, 150));
+    final b = await tester.startGesture(const Offset(120, 170));
+    await a.up();
+    await b.up();
+    expect(desktop.events, ['1 down', '1 up']);
+    expect(desktop.positions.first, const Offset(200 / 799.5, 160 / 399.5));
+  });
+
+  testWidgets('two-finger context clicks cannot outlive a cancelled gesture',
+      (tester) async {
+    for (final scenario in [
+      'cancel',
+      'withdraw',
+      'pause',
+      'third',
+      'replace',
+      'bar',
+      'drift',
+      'timeout',
+      'half-scroll',
+      'move-back',
+      'view-only',
+      'refit'
+    ]) {
+      await tester.pumpWidget(canvas(enabled: scenario != 'view-only'));
+      final a = await tester.startGesture(const Offset(120, 160));
+      final b =
+          await tester.startGesture(Offset(220, scenario == 'bar' ? 80 : 160));
+      if (scenario == 'third') {
+        final extra = await tester.startGesture(const Offset(160, 210));
+        await extra.up();
+      }
+      if (scenario == 'half-scroll') {
+        await a.moveBy(const Offset(0, 20));
+        await b.moveBy(const Offset(0, 20));
+      }
+      if (scenario == 'move-back') {
+        await b.moveBy(const Offset(12, 0));
+        await b.moveBy(const Offset(-12, 0));
+      }
+      if (scenario == 'cancel') {
+        await a.cancel();
+      } else {
+        await a.up();
+      }
+      switch (scenario) {
+        case 'withdraw':
+          desktop.allow(false);
+          desktop.allow(true);
+        case 'pause':
+          await tester.pumpWidget(canvas(enabled: false));
+          await tester.pumpWidget(canvas());
+        case 'replace':
+          final extra = await tester.startGesture(const Offset(140, 160));
+          await extra.up();
+        case 'drift':
+          await b.moveBy(const Offset(14, 5));
+        case 'refit':
+          await tester.pumpWidget(canvas(width: 500));
+      }
+      await b.up(
+          timeStamp: Duration(milliseconds: scenario == 'timeout' ? 400 : 90));
+      await tester.pump();
+      expect(desktop.events, isEmpty, reason: scenario);
+      expect(tester.takeException(), isNull, reason: scenario);
+    }
   });
 
   testWidgets('two-finger scroll and local zoom stay separate from clicks',
