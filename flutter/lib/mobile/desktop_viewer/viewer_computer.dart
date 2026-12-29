@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -235,7 +237,7 @@ class ViewerComputer extends StatelessWidget {
             Text('ID  $_id',
                 textDirection: TextDirection.ltr,
                 style: TextStyle(color: colors.muted)),
-            _CopyId(id: device.id),
+            CopyViewerId(id: device.id),
           ]),
           Divider(color: colors.divider),
           if (notice != null)
@@ -262,24 +264,37 @@ class ViewerComputer extends StatelessWidget {
   }
 }
 
-class _CopyId extends StatefulWidget {
-  const _CopyId({required this.id});
+class CopyViewerId extends StatefulWidget {
+  const CopyViewerId({super.key, required this.id});
   final String id;
 
   @override
-  State<_CopyId> createState() => _CopyIdState();
+  State<CopyViewerId> createState() => _CopyIdState();
 }
 
-class _CopyIdState extends State<_CopyId> {
+class _CopyIdState extends State<CopyViewerId> {
   String _label = '复制 ID';
+  Timer? _reset;
+
+  @override
+  void dispose() {
+    _reset?.cancel();
+    super.dispose();
+  }
 
   Future<void> _copy() async {
+    final id = widget.id;
+    var result = '已复制';
     try {
-      await Clipboard.setData(ClipboardData(text: widget.id));
-      if (mounted) setState(() => _label = '已复制');
+      await Clipboard.setData(ClipboardData(text: id));
     } on PlatformException {
-      if (mounted) setState(() => _label = '复制失败');
+      result = '复制失败';
     }
+    if (!mounted || widget.id != id) return;
+    _reset?.cancel();
+    setState(() => _label = result);
+    _reset = Timer(
+        const Duration(seconds: 2), () => setState(() => _label = '复制 ID'));
   }
 
   @override
@@ -288,5 +303,5 @@ class _CopyIdState extends State<_CopyId> {
       style: TextButton.styleFrom(
           foregroundColor: MobilePalette.of(context).primary),
       icon: const Icon(Icons.copy_rounded, size: 16),
-      label: Text(_label));
+      label: Semantics(liveRegion: true, child: Text(_label)));
 }

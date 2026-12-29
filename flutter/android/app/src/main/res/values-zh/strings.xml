@@ -1,4 +1,5 @@
 <resources>
+    <string name="accessibility_service_description">允许对方在已授权的 LumaPier 控制会话中点击、滑动和操作手机导航键。仅观看无需开启此服务。</string>
     <string name="host_sharing">屏幕共享</string>
     <string name="host_watching">电脑正在观看你的屏幕</string>
     <string name="host_controlling">电脑可观看并控制你的手机</string>

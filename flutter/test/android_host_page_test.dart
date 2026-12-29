@@ -78,6 +78,34 @@ void main() {
     expect(find.text('100 000 0001'), findsOneWidget);
   }
 
+  testWidgets('copying the local ID is explicit and unavailable for callers',
+      (tester) async {
+    final writes = <String>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        writes.add(call.arguments['text']);
+      }
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await open(tester);
+    expect(writes, isEmpty);
+    await tester.tap(find.text('复制 ID'));
+    await tester.pumpAndSettle();
+    expect(writes, ['1000000001']);
+    expect(find.text('已复制'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('复制 ID'), findsOneWidget);
+    service.invite(control: true);
+    await tester.pumpAndSettle();
+    expect(find.text('复制 ID'), findsNothing);
+    expect(find.textContaining('LumaPier Input'), findsOneWidget);
+    expect(service.sent, isNot(contains('accept')));
+  });
+
   for (final (modern, seconds) in [(true, 6), (true, 45), (false, 6)]) {
     testWidgets('permission after 30 s, dialog ${seconds}s, modern=$modern',
         (tester) async {

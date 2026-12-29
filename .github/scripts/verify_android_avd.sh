@@ -105,7 +105,7 @@ no_control_service() {
     device shell '
         services=$(dumpsys activity services com.carriez.flutter_hbb) || exit 1
         test -n "$services" || exit 1
-        echo "$services" | grep -Eq "\\.(MainService|InputService|FloatingWindowService)" && exit 1
+        echo "$services" | grep -Eq "\\.(MainService|InputService|FloatingWindowService|AndroidHostService)" && exit 1
         exit 0
     ' >/dev/null
 }

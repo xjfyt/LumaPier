@@ -4,6 +4,7 @@
     <string name="host_watching">A computer is viewing your screen</string>
     <string name="host_controlling">A computer can view and control your phone</string>
     <string name="host_stop">Stop sharing</string>
-    <string name="accessibility_service_description">Allow other devices to control your phone using virtual touch, when RustDesk screen sharing is established</string>
+    <string name="input_service_name" translatable="false">LumaPier Input</string>
+    <string name="accessibility_service_description">Allow remote taps, swipes and navigation on this phone during an authorized LumaPier control session. Viewing only does not require this service.</string>
     <string name="foreground_service_special_use_subtype">Keeps the RustDesk remote desktop host available for authorized unattended connections and foreground notifications without starting screen capture before user approval.</string>
 </resources>

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../widgets/mobile_palette.dart';
 import '../desktop_viewer_service.dart';
+import '../viewer_computer.dart';
 import 'android_host_session.dart';
 
 class AndroidHostPage extends StatefulWidget {
@@ -180,7 +181,13 @@ class _AndroidHostPageState extends State<AndroidHostPage>
               ),
               if (id != null) ...[
                 const SizedBox(height: 18),
-                Text(waiting ? '本机 ID' : '同账号电脑', style: muted),
+                if (waiting)
+                  Row(children: [
+                    Expanded(child: Text('本机 ID', style: muted)),
+                    CopyViewerId(id: id),
+                  ])
+                else
+                  Text('同账号电脑', style: muted),
                 if (peer != null)
                   Text(peer,
                       maxLines: 2,
@@ -192,7 +199,7 @@ class _AndroidHostPageState extends State<AndroidHostPage>
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   child: Text(
-                    '${id.substring(0, 3)} ${id.substring(3, 6)} ${id.substring(6)}',
+                    viewerDeviceNumber(id),
                     textDirection: TextDirection.ltr,
                     style: TextStyle(
                         color: colors.ink,
@@ -212,7 +219,7 @@ class _AndroidHostPageState extends State<AndroidHostPage>
         const SizedBox(height: 18),
         if (needsSettings) ...[
           Text(
-            '控制手机需 Android 7 或更高版本，并启用「RustDesk Input」。'
+            '控制手机需 Android 7 或更高版本，并启用「LumaPier Input」。'
             '打开设置会结束本次${offered ? '请求' : '等待'}。返回后请重新开启连接，再从电脑发起请求。',
             style: muted,
           ),
