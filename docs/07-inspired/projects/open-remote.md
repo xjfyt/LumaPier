@@ -1,0 +1,30 @@
+# OpenRemote 的设备界面、会话操作与发送预算
+
+> **状态** — CURRENT · 客户端开发版源码对照<br>
+> **对应代码** — [桌面样式](../../../desktop-gpui/src/ui.rs) · [手机导航](../../../flutter/lib/mobile/pages/home_page.dart) · [关键帧实验](../../../desktop-gpui/src/live/avc/motion/idr.rs)<br>
+> **维护提示** — 更换参考版本、修改页面布局、观看权限或编码器切换条件时复核。<br>
+> **最后验证** — 2026-12-29（本地源码，未运行 OpenRemote）
+
+## 一、参考版本和范围
+
+核对 [OpenRemote 0.5.0+125](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/pubspec.yaml)（提交 `cde297effcdcad1f51556e9c8cffcb93df3fd3d2`）。[NOTICE](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/NOTICE) 标明原创部分采用 GPL-3.0-only 并附署名条款，第三方材料另有许可。本次只参考布局、操作反馈和发送预算思路，沿用 LumaPier 的图标、封面和传输协议，未引入对方源码或素材。
+
+## 二、界面与会话改造
+
+| OpenRemote 参考 | 2026-12-29 客户端改动与差异 |
+| --- | --- |
+| [色板与间距](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/packages/openremote_ui/lib/src/foundation/tokens.dart)、[设备封面](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/packages/openremote_ui/lib/src/components/device.dart#L83)、[设置页签](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/dialogs/settings_dialog.dart#L65) | GPUI 使用浅色色板。[桌面封面](../../../desktop-gpui/src/detail/cover.rs)按内宽取 16∶6.6，连接操作覆盖整张可用封面。[设置](../../../desktop-gpui/src/settings.rs)最大宽度 620 个逻辑像素，页签与滚动正文分开。 |
+| [协助编号编辑](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/assist.dart#L665) | 参考端按三组三位显示。[本机与远端协助](../../../desktop-gpui/src/workspace/assist.rs)保留十位 ID，按 3–3–4 分组。粘贴后检查编号，由用户选择观看或控制。 |
+| [连接恢复提示](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/session/reconnect.dart#L210) | [连接状态](../../../desktop-gpui/src/live/connection.rs)区分等待确认、选路和首图。断线后自动恢复在线登记，符合条件的本人设备可手动重拨，原会话授权不自动恢复。 |
+| [全屏入口](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/session/floating_ball.dart)、[传输摘要](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/file_transfer/transfer_status_bar.dart#L143) | [全屏把手](../../../desktop-gpui/src/live/screen/handle.rs)可拖至窗口边缘。[文件面板](../../../desktop-gpui/src/transfer/panel.rs)区分队列总进度与当前文件的速度和剩余时间估计，仍逐个文件确认。 |
+| [手机导航](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/shell.dart#L458)、[会话面板](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/phone_session_panels.dart) | 支持发起连接时，手机提供「我的设备」「远程协助」「我的」。[原有会话操作](../../../flutter/lib/mobile/widgets/session_controls.dart)与[新版桌面观看](../../../flutter/lib/mobile/desktop_viewer/desktop_viewer_page.dart)分开，后者只提供本地缩放、复位和退出。 |
+
+Android、iOS 的[观看服务](../../../flutter/lib/mobile/desktop_viewer/desktop_viewer_service.dart)单独登录，核对站点返回的观看身份、会话号和同账号标记。手机仅可观看本人支持 v2 协议的 Windows 电脑，经 WSS 接收整帧 JPEG。断线或转入后台清除画面，重新观看需再发邀请。权限与兼容范围见[服务端接口约定](https://github.com/xjfyt/LumaPierServer/blob/main/docs/10-developer-api/01-contract.md)。
+
+## 三、弱网实验与验证边界
+
+OpenRemote 的[发送器](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/internal/agent/sender_pacer.go#L367)按速率和时限估算可发送字节，为恢复画面单独分配预算。LumaPier 的[后台提速实验](../../../desktop-gpui/src/live/avc/motion.rs)默认关闭。仅在 Windows 测试构建、自动画质与带宽、中转且旧编码器仍能输出时，`guard` 可根据近期交付速度推迟切换到首张关键帧过大的候选编码器。首帧和缺帧修复沿用原路径。
+
+[离线复算与复验方法](../../08-progress/07-desktop-lab.md)区分历史限速记录与新策略测试。新策略的双机弱网收益、手机真机观看和跨平台同条件像素对齐仍待验证。
+
+[返回文档中心](../../README.md)
