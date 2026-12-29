@@ -162,10 +162,14 @@ class AndroidHostSession extends ChangeNotifier {
               .hasMatch(name) ||
           data['same'] != true ||
           data['mobile'] != true ||
+          (data['mobile_lan'] == true && !_lanSupported) ||
           data['display'] == true ||
           data['watch'] is! bool) {
         throw invalidResponse;
       }
+      // ready describes the socket. Only the offer identifies the agreed
+      // path for this invitation. A later change requires a new invitation.
+      _lanSupported = data['mobile_lan'] == true;
       _sid = sid;
       peerId = id;
       peerName = name.trim();
@@ -189,7 +193,7 @@ class AndroidHostSession extends ChangeNotifier {
           data['display'] == true ||
           data['avc'] == true ||
           data['regions'] == true ||
-          (data['mobile_lan'] == true && !_lanSupported)) {
+          (data['mobile_lan'] == true) != _lanSupported) {
         throw invalidResponse;
       }
       _deadline?.cancel();

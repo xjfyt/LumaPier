@@ -30,11 +30,12 @@ class _Viewer extends DesktopViewerService {
         ...data,
       }));
 
-  void invite({bool watch = false, bool same = true}) {
+  void invite({bool watch = false, bool same = true, bool lan = false}) {
     signal('ready', {'id': localId, 'android_host': true, 'mobile_lan': true});
     signal('offer', {
       'same': same,
       'mobile': true,
+      if (lan) 'mobile_lan': true,
       'id': '0000000002',
       'name': 'Studio',
       'watch': watch,
@@ -155,9 +156,20 @@ void main() {
     expect(viewer.events.isClosed, isTrue);
   });
 
+  for (final direct in [true, false]) {
+    test('started must match the mobile LAN offer ($direct)', () async {
+      viewer.invite(lan: direct);
+      await host.accept();
+      viewer.started(lan: !direct);
+      expect(host.phase, AndroidHostPhase.stopped);
+      expect(calls.last.method, 'stop');
+      expect(viewer.frames, isEmpty);
+    });
+  }
+
   test('LAN negotiation pauses both directions, relay validates control input',
       () async {
-    viewer.invite();
+    viewer.invite(lan: true);
     await host.accept();
     viewer.started(lan: true);
     viewer.signal('input', {'event': _tap});

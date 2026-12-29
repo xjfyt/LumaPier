@@ -248,7 +248,7 @@ Windows 硬件编码线程晚醒时，可取回已经就绪的普通帧。两个
 |---|---|
 | Windows GPUI | `cargo test --locked` 通过 372 项，`--features office-observer` 通过 378 项，分别忽略 13 项。另跑 27 项会话、工具栏和三尺寸图库检查，含 GPU 渲染。测试集有重合。 |
 | 媒体与互通 | 共享媒体库 11 项通过。`dart_mobile_loopback` 启动 Dart 端，走真实回环 TLS 验证两个方向的大帧、释放输入和回退。临时互通夹具另测证书、会话确认与一次性凭据不符。 |
-| Flutter 3.24.5 | 使用已有桥文件、缓存依赖及 CI 框架补丁的隔离副本。`flutter test --no-pub --concurrency=1` 通过 365 项，3 项平台条件跳过。`dart analyze lib test` 无错误或警告，有 298 条提示。425 个文件比对一致。 |
+| Flutter 3.24.5 | 使用已有桥文件、缓存依赖及 CI 框架补丁的隔离副本。`flutter test --no-pub --concurrency=1` 通过 367 项，包含 Android 接听时直连标记双向不一致的拒绝测试，3 项平台条件跳过。`dart analyze lib test` 无错误或警告，有 298 条提示。425 个文件比对一致。 |
 | Android | 隔离 API 36 资源链接、Java、Kotlin、JUnit 4 项和 D8 检查通过。Flutter 发布前端及 ARM64、ARMv7、x86-64 的 AOT 编译通过。未运行完整 Gradle 打包。 |
 | 配套站点 | 通过临时 PostgreSQL 与 HTTPS/WSS 的授权和撤销验证。使用模拟 Windows TLS 主机和实际 Dart 连接端，解码合成 1920×1080 JPEG，切断直连后同一会话恢复中转并解码 1280×720 JPEG。Android 接听使用模拟平台通道。 |
 
