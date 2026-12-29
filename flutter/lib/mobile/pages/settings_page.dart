@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
+import '../../common/app_identity.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 import '../../consts.dart';
@@ -20,22 +21,176 @@ import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
 import '../../models/shortcut_model.dart';
 import '../widgets/dialog.dart';
+import '../widgets/mobile_palette.dart';
+import '../widgets/profile_overview.dart';
 import 'home_page.dart';
 import 'mobile_keyboard_shortcuts_page.dart';
 import 'scan_page.dart';
 
+bool get _serverSettingsVisible =>
+    !bind.isDisableSettings() &&
+    bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y' &&
+    bind.mainGetBuildinOption(key: kOptionHideServerSetting) != 'Y';
+
 class SettingsPage extends StatefulWidget implements PageShape {
   @override
-  final title = translate("Settings");
+  final title = translate('Me');
 
   @override
-  final icon = Icon(Icons.settings);
+  final icon = const Icon(Icons.person_outline_rounded);
 
   @override
-  final appBarActions = bind.isDisableSettings() ? [] : [ScanButton()];
+  final appBarActions = <Widget>[if (_serverSettingsVisible) ScanButton()];
 
   @override
-  State<SettingsPage> createState() => _SettingsState();
+  State<SettingsPage> createState() => _ProfileState();
+}
+
+class _ProfileState extends State<SettingsPage> {
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _open(Widget page) async {
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => page));
+    _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = MobilePalette.of(context);
+    final brand = clientDisplayName(appName);
+    final scan =
+        widget.appBarActions.isEmpty ? null : widget.appBarActions.first;
+    final groups = [
+      [
+        if (scan != null)
+          ProfileAction(
+            Icons.dns_outlined,
+            translate('ID/Relay Server'),
+            () => showServerSettings(gFFI.dialogManager, (callback) {
+              if (mounted) setState(callback);
+            }),
+          ),
+        if (!bind.isIncomingOnly())
+          ProfileAction(
+            Icons.desktop_windows_outlined,
+            translate('Display Settings'),
+            () => _open(const _DisplayPage()),
+          ),
+        if (!bind.isDisableSettings() && !bind.isIncomingOnly())
+          ProfileAction(
+            Icons.keyboard_outlined,
+            translate('Keyboard shortcuts'),
+            () => _open(const MobileKeyboardShortcutsPage()),
+            value: translate(ShortcutModel.isEnabled() ? 'On' : 'Off'),
+          ),
+      ],
+      [
+        ProfileAction(
+          Icons.contrast_rounded,
+          translate('Theme'),
+          () => showThemeSettings(gFFI.dialogManager, onChanged: _refresh),
+          value: translate(switch (MyTheme.getThemeModePreference()) {
+            ThemeMode.light => 'Light',
+            ThemeMode.dark => 'Dark',
+            ThemeMode.system => 'Follow System',
+          }),
+        ),
+        ProfileAction(Icons.translate_rounded, translate('Language'),
+            () => showLanguageSettings(gFFI.dialogManager)),
+        ProfileAction(Icons.settings_outlined, translate('Settings'),
+            () => _open(const _SettingsDetail())),
+      ],
+    ];
+
+    if (bind.isDisableAccount()) {
+      return ProfileOverview(
+        name: brand,
+        subtitle: '${translate('Version')} $version',
+        groups: groups,
+        scan: scan,
+      );
+    }
+    return Obx(() {
+      final user = gFFI.userModel;
+      final loggedIn = user.userName.value.isNotEmpty;
+      return ProfileOverview(
+        name: loggedIn ? user.accountLabelWithHandle : translate('Login'),
+        subtitle:
+            loggedIn ? translate('Logout') : '$brand · ${translate('Account')}',
+        avatar: loggedIn
+            ? buildAvatarWidget(
+                avatar: bind.mainResolveAvatarUrl(avatar: user.avatar.value),
+                size: 64,
+                fallback:
+                    Icon(Icons.person_rounded, size: 38, color: colors.primary),
+              )
+            : null,
+        onAccount: () {
+          if (user.userName.value.isEmpty) {
+            loginDialog();
+          } else {
+            logOutConfirmDialog();
+          }
+        },
+        groups: groups,
+        scan: scan,
+      );
+    });
+  }
+}
+
+// Only the full settings route needs to observe Android permissions.
+class _SettingsDetail extends StatefulWidget {
+  const _SettingsDetail();
+
+  @override
+  State<_SettingsDetail> createState() => _SettingsState();
+}
+
+Widget _settingsScreen(BuildContext context, String title,
+    List<AbstractSettingsSection> sections) {
+  final colors = MobilePalette.of(context);
+  final theme = SettingsThemeData(
+    settingsListBackground: colors.background,
+    settingsSectionBackground: colors.surface,
+    titleTextColor: colors.muted,
+    settingsTileTextColor: colors.ink,
+    leadingIconsColor: colors.ink,
+    trailingTextColor: colors.muted,
+    tileDescriptionTextColor: colors.muted,
+    dividerColor: colors.divider,
+    tileHighlightColor: colors.subtle,
+  );
+  return Scaffold(
+    backgroundColor: colors.background,
+    appBar: AppBar(
+      title: Text(title),
+      centerTitle: true,
+      foregroundColor: colors.ink,
+      backgroundColor: colors.background,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      toolbarHeight: 44,
+      titleTextStyle: TextStyle(
+          color: colors.ink, fontWeight: FontWeight.w500, fontSize: 17),
+    ),
+    body: SafeArea(
+      top: false,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: SettingsList(
+            lightTheme: theme,
+            darkTheme: theme,
+            sections: sections,
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 const url = 'https://rustdesk.com/';
@@ -68,7 +223,8 @@ KeepScreenOn optionToKeepScreenOn(String value) {
   }
 }
 
-class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
+class _SettingsState extends State<_SettingsDetail>
+    with WidgetsBindingObserver {
   final _hasIgnoreBattery =
       false; //androidVersion >= 26; // remove because not work on every device
   var _ignoreBatteryOpt = false;
@@ -163,6 +319,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
       var update = false;
 
       if (_hasIgnoreBattery) {
@@ -238,7 +395,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         _isUsingPublicServer = isUsingPublicServer;
       }
 
-      if (update) {
+      if (update && mounted) {
         setState(() {});
       }
     });
@@ -252,11 +409,11 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (isAndroid && state == AppLifecycleState.resumed) {
       () async {
         final ibs = await checkAndUpdateIgnoreBatteryStatus();
         final sob = await checkAndUpdateStartOnBoot();
-        if (ibs || sob) {
+        if (mounted && (ibs || sob)) {
           setState(() {});
         }
       }();
@@ -733,8 +890,10 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final disabledSettings = bind.isDisableSettings();
     final hideSecuritySettings =
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) == 'Y';
-    final settings = SettingsList(
-      sections: [
+    return _settingsScreen(
+      context,
+      translate('Settings'),
+      [
         customClientSection,
         if (!bind.isDisableAccount())
           SettingsSection(
@@ -773,7 +932,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 onPressed: (context) {
                   showServerSettings(gFFI.dialogManager, (callback) async {
                     _isUsingPublicServer = await bind.mainIsUsingPublicServer();
-                    setState(callback);
+                    if (mounted) setState(callback);
                   });
                 }),
           if (!_hideNetwork && !_hideProxy)
@@ -901,7 +1060,9 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
               title: Text(translate('Language')),
               leading: Icon(Icons.translate),
               onPressed: (context) {
-                showLanguageSettings(gFFI.dialogManager);
+                showLanguageSettings(gFFI.dialogManager, onChanged: () {
+                  if (mounted) setState(() {});
+                });
               }),
           SettingsTile(
             title: Text(translate(
@@ -1106,7 +1267,6 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         ),
       ],
     );
-    return settings;
   }
 
   Future<bool> canStartOnBoot() async {
@@ -1138,7 +1298,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
   }
 }
 
-void showLanguageSettings(OverlayDialogManager dialogManager) async {
+void showLanguageSettings(OverlayDialogManager dialogManager,
+    {VoidCallback? onChanged}) async {
   try {
     final langs = json.decode(await bind.mainGetLangs()) as List<dynamic>;
     var lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
@@ -1150,6 +1311,7 @@ void showLanguageSettings(OverlayDialogManager dialogManager) async {
           });
           await bind.mainSetLocalOption(key: kCommConfKeyLang, value: v);
           HomePage.homeKey.currentState?.refreshPages();
+          onChanged?.call();
           Future.delayed(Duration(milliseconds: 200), close);
         }
       }
@@ -1176,7 +1338,8 @@ void showLanguageSettings(OverlayDialogManager dialogManager) async {
   }
 }
 
-void showThemeSettings(OverlayDialogManager dialogManager) async {
+void showThemeSettings(OverlayDialogManager dialogManager,
+    {VoidCallback? onChanged}) async {
   var themeMode = MyTheme.getThemeModePreference();
 
   dialogManager.show((setState, close, context) {
@@ -1185,7 +1348,7 @@ void showThemeSettings(OverlayDialogManager dialogManager) async {
         setState(() {
           themeMode = v;
         });
-        MyTheme.changeDarkMode(themeMode);
+        MyTheme.changeDarkMode(themeMode).then((_) => onChanged?.call());
         Future.delayed(Duration(milliseconds: 200), close);
       }
     }
@@ -1232,6 +1395,8 @@ class ScanButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return IconButton(
+      tooltip: 'QR · ${translate('ID/Relay Server')}',
+      color: MobilePalette.of(context).ink,
       icon: Icon(Icons.qr_code_scanner),
       onPressed: () {
         Navigator.push(
@@ -1267,15 +1432,10 @@ class __DisplayPageState extends State<_DisplayPage> {
       if (h265) _RadioEntry('H265', 'h265')
     ];
     RxBool showCustomImageQuality = false.obs;
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-            onPressed: () => Navigator.pop(context),
-            icon: Icon(Icons.arrow_back_ios)),
-        title: Text(translate('Display Settings')),
-        centerTitle: true,
-      ),
-      body: SettingsList(sections: [
+    return _settingsScreen(
+      context,
+      translate('Display Settings'),
+      [
         SettingsSection(
           tiles: [
             _getPopupDialogRadioEntry(
@@ -1338,7 +1498,7 @@ class __DisplayPageState extends State<_DisplayPage> {
           tiles:
               otherDefaultSettings().map((e) => otherRow(e.$1, e.$2)).toList(),
         ),
-      ]),
+      ],
     );
   }
 
@@ -1355,7 +1515,7 @@ class __DisplayPageState extends State<_DisplayPage> {
                 key,
                 b ? 'Y' : defaultOptionNo,
               );
-              setState(() {});
+              if (mounted) setState(() {});
             },
     );
   }
