@@ -3,18 +3,29 @@ use super::{
     *,
 };
 use gpui_kit::component::{
-    Disableable, IconName as Glyph, Sizable,
+    Disableable, Sizable,
     button::{Button, ButtonVariants},
 };
+use gpui_kit_assets::IconName as Glyph;
 
-fn row(label: &'static str) -> Div {
+fn metric(label: &'static str, value: impl Into<SharedString>) -> Div {
     h_flex()
-        .justify_between()
-        .child(div().font_weight(FontWeight::MEDIUM).child(label))
+        .items_start()
+        .gap_2()
+        .child(div().flex_none().text_color(rgb(MUTED)).child(label))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .text_right()
+                .font_weight(FontWeight::MEDIUM)
+                .child(value.into()),
+        )
 }
 
 impl Desktop {
-    pub(super) fn zoom_tools(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn zoom_tools(&self, fullscreen: bool, cx: &Context<Self>) -> Div {
         let scale = self.live.controls.scale;
         let current = match scale {
             Scale::Fit | Scale::Stretch => 0,
@@ -54,6 +65,17 @@ impl Desktop {
                     .py_1()
                     .gap_2()
                     .occlude()
+                    .when(fullscreen, |tools| {
+                        tools
+                            .child(div().text_size(px(12.)).text_color(rgb(0xc3d4ec)).child(
+                                if self.live.watch {
+                                    "仅观看"
+                                } else {
+                                    "控制已暂停"
+                                },
+                            ))
+                            .child(div().h(px(15.)).w(px(1.)).bg(rgba(0xffffff44)))
+                    })
                     .child(
                         tool("zoom-out", "−")
                             .accessibility_label("缩小")
@@ -147,7 +169,7 @@ impl Desktop {
         };
         v_flex()
             .gap_2()
-            .child(row("实际接收画面").child(self.frame_size_label()))
+            .child(metric("实际接收画面", self.frame_size_label()))
             .child(
                 div()
                     .rounded_md()
@@ -208,8 +230,63 @@ pub(super) enum Section {
 }
 use Section::*;
 
-const MENU: f32 = 278.;
+const MENU: f32 = 260.;
+const FLYOUT: f32 = 330.;
+const GAP: f32 = 2.;
+const EDGE: f32 = 8.;
 const ROW: f32 = 32.;
+const DANGER: u32 = 0xd63c44;
+
+// The minimal asset bundle does not ship every named outline icon.
+// Keep all six section icons available in the standalone client.
+const QUALITY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g stroke="black" stroke-width="1.8" stroke-linecap="round" fill="none"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></g></svg>"#;
+const WINDOW: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g stroke="black" stroke-width="1.8" stroke-linecap="round" fill="none"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M7 6.5h.1m3 0h.1"/></g></svg>"#;
+const BANDWIDTH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g stroke="black" stroke-width="1.8" stroke-linecap="round" fill="none"><path d="M4.5 18a9 9 0 1 1 15 0M13 13l4-4M5 13h1m1-5 1 1m4-3v1m6 6h1"/><circle cx="12" cy="14" r="1.6"/></g></svg>"#;
+const TOOLS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20.5 6.6a6 6 0 0 1-7.4 7.7l-6 6a2.5 2.5 0 0 1-3.5-3.5l6-6a6 6 0 0 1 7.7-7.4l-3.9 3.9.7 2.5 2.5.7z" stroke="black" stroke-width="1.8" stroke-linejoin="round" fill="none"/></svg>"#;
+const MORE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g stroke="black" stroke-width="1.8" fill="none"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></g></svg>"#;
+
+struct MenuLayout {
+    right: f32,
+    top: f32,
+    available: f32,
+    width: f32,
+    single: bool,
+}
+
+impl MenuLayout {
+    fn new(width: f32, height: f32, bar: f32, anchor: f32) -> Self {
+        // First move the pair away from the caption buttons. If even that
+        // would clip a column, navigate within a single panel instead.
+        let inner = (width - 2. * EDGE).max(0.);
+        let single = inner < MENU + GAP + FLYOUT;
+        let width = if single { FLYOUT.min(inner) } else { MENU };
+        let footprint = if single { width } else { MENU + GAP + FLYOUT };
+        let top = if bar == 0. { 58. } else { 4. };
+        Self {
+            right: anchor.min(EDGE + inner - footprint).max(EDGE),
+            top,
+            available: (height - bar - top - EDGE).max(0.),
+            width,
+            single,
+        }
+    }
+
+    fn offset(&self, section: Section) -> f32 {
+        if self.single {
+            return 0.;
+        }
+        let (preferred, space): (f32, f32) = match section {
+            Display => return 0.,
+            Quality => (9., 510.),
+            Sizing => (9. + 2. * ROW, 285.),
+            Bandwidth => (9. + 3. * ROW, 380.),
+            Tools => (9. + 4. * ROW, 2. * ROW + 10.),
+            More => (9. + 5. * ROW, 450.),
+        };
+        preferred.min((self.available - space).max(0.))
+    }
+}
+
 fn separator() -> Div {
     div()
         .flex_none()
@@ -222,6 +299,7 @@ fn note(text: impl Into<SharedString>) -> Div {
     div()
         .px_3()
         .py_1()
+        .whitespace_normal()
         .text_size(px(12.))
         .line_height(px(18.))
         .text_color(rgb(MUTED))
@@ -229,19 +307,22 @@ fn note(text: impl Into<SharedString>) -> Div {
 }
 fn item(
     id: impl Into<ElementId>,
+    highlight: u32,
     cx: &Context<Desktop>,
     action: impl Fn(&mut Desktop, &mut Window, &mut Context<Desktop>) + 'static,
 ) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .group("control-item")
         .h(px(ROW))
         .flex_none()
         .w_full()
-        .px(px(11.))
-        .gap(px(12.))
-        .rounded(px(4.))
+        .px(px(8.))
+        .gap(px(8.))
+        .rounded(px(6.))
         .cursor_pointer()
-        .hover(|r| r.bg(rgb(0xeef1f4)))
+        .hover(|r| r.bg(rgb(highlight)).text_color(white()))
+        .active(|r| r.opacity(0.85))
         .on_click(cx.listener(move |v, _, w, cx| action(v, w, cx)))
 }
 fn label(text: impl Into<SharedString>) -> Div {
@@ -254,13 +335,20 @@ fn option(
     cx: &Context<Desktop>,
     action: impl Fn(&mut Desktop, &mut Window, &mut Context<Desktop>) + 'static,
 ) -> Stateful<Div> {
-    item(id, cx, action)
-        .child(h_flex().w(px(16.)).justify_center().when(selected, |d| {
-            d.child(div().size(px(6.)).rounded_full().bg(rgb(0x2276ee)))
+    item(id, crate::ui::BLUE, cx, action)
+        .gap_0()
+        .child(h_flex().w(px(20.)).flex_none().when(selected, |d| {
+            d.child(menu_glyph(Glyph::Check, 16., crate::ui::BLUE))
         }))
         .child(label(title))
 }
-fn panel(id: &'static str, right: f32, top: f32, max_height: Pixels) -> Stateful<Div> {
+fn panel(
+    id: impl Into<ElementId>,
+    right: f32,
+    top: f32,
+    width: f32,
+    max_height: f32,
+) -> Stateful<Div> {
     v_flex()
         .id(id)
         .absolute()
@@ -268,19 +356,32 @@ fn panel(id: &'static str, right: f32, top: f32, max_height: Pixels) -> Stateful
         .top(px(top))
         .occlude()
         .overflow_y_scroll()
-        .w(px(MENU))
-        .max_h(max_height)
+        .w(px(width))
+        .max_h(px(max_height))
         .p(px(4.))
         .text_size(px(14.))
-        .text_color(rgb(0x171c25))
-        .rounded(px(7.))
-        .bg(rgb(0xfdfdfe))
+        .text_color(rgb(INK))
+        .rounded(px(10.))
+        .bg(rgba(0xfafbfdf7))
         .shadow_lg()
         .border_1()
         .border_color(rgb(0xe1e4e9))
 }
+fn menu_glyph(name: Glyph, size: f32, color: u32) -> impl IntoElement {
+    svg()
+        .path(name.path())
+        .size(px(size))
+        .flex_none()
+        .text_color(rgb(color))
+        .group_hover("control-item", |i| i.text_color(white()))
+}
 fn icon(data: &'static [u8], color: u32) -> impl IntoElement {
-    svg().data(data).size(px(16.)).text_color(rgb(color))
+    svg()
+        .data(data)
+        .size(px(17.))
+        .flex_none()
+        .text_color(rgb(color))
+        .group_hover("control-item", |i| i.text_color(white()))
 }
 fn set_profile(v: &mut Desktop, p: Profile, cx: &mut Context<Desktop>) {
     if v.live.controls.menu && (v.live.modern || v.live.controls.preset) && p != v.live.profile {
@@ -368,6 +469,9 @@ impl Desktop {
                 loss(s)
             ),
         ];
+        if let Some(summary) = l.startup_summary() {
+            lines.push(summary);
+        }
         if let Some(status) = s.video_status() {
             lines.push(format!("视频状态　{status}"));
         }
@@ -494,13 +598,17 @@ impl Desktop {
                             },
                         )
                         .when(mbps > 0, |r| {
-                            r.child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(
-                                if selected && p.mbps != mbps {
-                                    "自定义".into()
-                                } else {
-                                    format!("{mbps} Mbps")
-                                },
-                            ))
+                            r.child(
+                                div()
+                                    .text_color(rgb(MUTED))
+                                    .group_hover("control-item", |d| d.text_color(white()))
+                                    .text_size(px(12.))
+                                    .child(if selected && p.mbps != mbps {
+                                        "自定义".into()
+                                    } else {
+                                        format!("{mbps} Mbps")
+                                    }),
+                            )
                         })
                     }),
                 )
@@ -525,10 +633,10 @@ impl Desktop {
                 }))
                 .child(separator())
                 .child(
-                    item("live-reset", cx, |v, _, cx| {
+                    item("live-reset", crate::ui::BLUE, cx, |v, _, cx| {
                         set_profile(v, Profile::default(), cx)
                     })
-                    .child(crate::ui::glyph(Glyph::RefreshCw, INK))
+                    .child(menu_glyph(Glyph::RefreshCw, 17., INK))
                     .child("恢复默认画质"),
                 )
                 .child(note(self.profile_hint(p))),
@@ -557,9 +665,9 @@ impl Desktop {
                     let zoom = c.prepaint.report(cx).1;
                     match c.scale {
                         Scale::Pixels(100) => {
-                            format!("当前显示 {zoom}。画面超出窗口时，拖动左下角导航框可移动视野。")
+                            format!("当前显示 {zoom}。拖动左下角导航框可移动视野。")
                         }
-                        _ => format!("当前显示 {zoom}。选“实际大小”可按 1:1 查看收到的画面。"),
+                        _ => format!("当前显示 {zoom}。选择“实际大小”可按 1:1 查看。"),
                     }
                 })),
             Bandwidth if !live.atlas => body.child(note(
@@ -621,16 +729,42 @@ impl Desktop {
                 )),
             More => body
                 .child(
-                    div().p_3().child(
+                    item("copy-diagnostics", crate::ui::BLUE, cx, |v, _, cx| {
+                        let text = v.diagnostics_summary(cx);
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        v.live.controls.stats_copied = true;
+                        cx.notify();
+                    })
+                    .child(menu_glyph(
+                        if c.stats_copied {
+                            Glyph::Check
+                        } else {
+                            Glyph::Copy
+                        },
+                        17.,
+                        INK,
+                    ))
+                    .child(if c.stats_copied {
+                        "已复制连接信息"
+                    } else {
+                        "复制连接信息"
+                    }),
+                )
+                .child(separator())
+                .when_some(live.startup_summary(), |b, summary| {
+                    b.child(note(summary)).child(separator())
+                })
+                .child(
+                    div().px_2().py_1().child(
                         v_flex()
-                            .gap(px(5.))
+                            .gap(px(6.))
                             .text_size(px(13.))
                             .line_height(px(18.))
                             .children({
                                 let (prepaint, zoom) = c.prepaint.report(cx);
                                 [
                                     ("连接方式", route(stats).to_owned()),
-                                    ("画面", self.frame_summary()),
+                                    ("实收画面", self.frame_summary()),
                                     ("接收帧率", format!("{:.0} fps", stats.received_fps)),
                                     ("解码帧率", format!("{:.0} fps", stats.fps)),
                                     ("窗口预绘", format!("{prepaint} fps")),
@@ -648,137 +782,135 @@ impl Desktop {
                                     ("本端丢包率", loss(stats)),
                                 ]
                                 .into_iter()
-                                .map(|(k, v)| row(k).child(v))
+                                .map(|(k, v)| metric(k, v))
                             })
                             .when_some(stats.video_status(), |b, status| {
-                                b.child(row("视频状态").child(status))
+                                b.child(metric("视频状态", status))
                             })
                             .when_some(stats.region_pct, |b, n| {
-                                b.child(row("局部帧占比").child(format!("{n}%")))
+                                b.child(metric("局部帧占比", format!("{n}%")))
                             })
                             .when_some(self.quiet_note(), |b, text| {
-                                b.child(div().text_color(rgb(MUTED)).child(text))
+                                b.child(
+                                    div().whitespace_normal().text_color(rgb(MUTED)).child(text),
+                                )
                             }),
                     ),
                 )
                 .when(stats.path == crate::live::MediaPath::Tailnet, |b| {
-                    b.child(note(
-                        "画面通过 Tailscale 传输。底层可能直连或经 Tailscale 中继。",
-                    ))
+                    b.child(note("Tailscale 可能通过直连或中继传输画面。"))
                 })
                 .when_some(stats.safe_relay_reason(), |b, text| {
                     b.child(note(format!("中转原因　{text}")))
-                })
-                .child(separator())
-                .child(
-                    item("copy-diagnostics", cx, |v, _, cx| {
-                        let text = v.diagnostics_summary(cx);
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        v.live.controls.stats_copied = true;
-                        cx.notify();
-                    })
-                    .child(crate::ui::glyph(Glyph::Copy, INK))
-                    .child(if c.stats_copied {
-                        "已复制连接信息"
-                    } else {
-                        "复制连接信息"
-                    }),
-                ),
+                }),
         }
     }
 
     pub(super) fn center_panel(&self, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let c = &self.live.controls;
         let full = w.is_fullscreen();
-        let right = if cfg!(target_os = "macos") || (full && !cfg!(windows)) {
-            8.
+        let bar = super::toolbar_height(w, self.live.image.is_some());
+        let anchor = if cfg!(target_os = "macos") || bar == 0. || (full && !cfg!(windows)) {
+            EDGE
         } else {
             110.
         };
-        let available = (w.viewport_size().height - px(BAR + 8.)).max(px(80.));
-        let root = panel("center-menu", right, 0., available)
-            .children(
-                [
-                    (Display, "显示屏 1", Glyph::LayoutDashboard),
-                    (Quality, "画质", Glyph::Eye),
-                    (Sizing, "窗口", Glyph::LayoutDashboard),
-                    (Bandwidth, "带宽", Glyph::Network),
-                    (Tools, "工具", Glyph::Settings),
-                    (More, "更多", Glyph::Info),
-                ]
-                .into_iter()
-                .map(|(section, name, g)| {
-                    v_flex()
-                        .flex_none()
-                        .child(
-                            item(("menu", section as usize), cx, move |v, _, cx| {
+        let viewport = w.viewport_size();
+        let layout = MenuLayout::new(viewport.width.into(), viewport.height.into(), bar, anchor);
+        let root = panel(
+            "center-menu",
+            layout.right,
+            layout.top,
+            layout.width,
+            layout.available,
+        )
+        .children(
+            [
+                (Display, "主屏 · 传输分辨率", toolbar::SCREEN),
+                (Quality, "画质", QUALITY),
+                (Sizing, "窗口", WINDOW),
+                (Bandwidth, "带宽", BANDWIDTH),
+                (Tools, "工具", TOOLS),
+                (More, "更多", MORE),
+            ]
+            .into_iter()
+            .map(|(section, name, g)| {
+                let selected = c.section == Some(section);
+                v_flex()
+                    .flex_none()
+                    .child(
+                        item(
+                            ("menu", section as usize),
+                            crate::ui::BLUE,
+                            cx,
+                            move |v, _, cx| {
                                 v.live.controls.hover = None;
                                 v.live.controls.section = Some(section);
                                 cx.notify();
-                            })
-                            .on_hover(cx.listener(move |v, entered: &bool, _, cx| {
+                            },
+                        )
+                        .when(!layout.single, |r| {
+                            r.on_hover(cx.listener(move |v, entered: &bool, _, cx| {
                                 v.hover_section(section, *entered, cx)
                             }))
-                            .when(c.section == Some(section), |r| r.bg(rgb(0xeff2f5)))
-                            .child(if section == Display {
-                                icon(toolbar::SCREEN, INK).into_any_element()
-                            } else {
-                                crate::ui::glyph(g, INK).into_any_element()
-                            })
-                            .child(label(if section == Display {
-                                format!("{name}（{}）", self.frame_size_label())
-                            } else {
-                                name.to_owned()
-                            }))
-                            .child(crate::ui::glyph(Glyph::ChevronRight, MUTED)),
-                        )
-                        .when(section == Display, |b| b.child(separator()))
-                }),
-            )
-            .child(separator())
-            .child(
-                item("live-fullscreen", cx, |v, w, cx| {
-                    v.show_center(false, w, cx);
-                    w.toggle_fullscreen();
-                })
-                .child(icon(
-                    if full {
-                        toolbar::RESTORE
-                    } else {
-                        toolbar::FULL
-                    },
-                    INK,
-                ))
-                .child(label(if full { "退出全屏" } else { "全屏" }))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(MUTED))
-                        .child("Ctrl+Alt+F"),
-                ),
-            )
-            .child(separator())
-            .child(
-                item("live-disconnect", cx, |v, w, cx| {
-                    v.stop_live(cx);
-                    if !cfg!(windows) && w.is_fullscreen() {
-                        w.toggle_fullscreen();
-                    }
-                })
-                .text_color(rgb(0xd63c44))
-                .child(icon(toolbar::END, 0xd63c44))
-                .child(if self.live.watch {
-                    "退出观看"
+                        })
+                        .when(selected, |r| r.bg(rgb(crate::ui::BLUE)).text_color(white()))
+                        .child(icon(g, if selected { 0xffffff } else { INK }))
+                        .child(label(name))
+                        .child(menu_glyph(
+                            Glyph::ChevronRight,
+                            18.,
+                            if selected { 0xffffff } else { MUTED },
+                        )),
+                    )
+                    .when(section == Display, |b| b.child(separator()))
+            }),
+        )
+        .child(separator())
+        .child(
+            item("live-fullscreen", crate::ui::BLUE, cx, |v, w, cx| {
+                v.show_center(false, w, cx);
+                w.toggle_fullscreen();
+            })
+            .child(icon(
+                if full {
+                    toolbar::RESTORE
                 } else {
-                    "退出远控"
-                }),
-            );
+                    toolbar::FULL
+                },
+                INK,
+            ))
+            .child(label(if full { "退出全屏" } else { "全屏" }))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .group_hover("control-item", |d| d.text_color(white()))
+                    .child("Ctrl+Alt+F"),
+            ),
+        )
+        .child(separator())
+        .child(
+            item("live-disconnect", DANGER, cx, |v, w, cx| {
+                v.stop_live(cx);
+                if !cfg!(windows) && w.is_fullscreen() {
+                    w.toggle_fullscreen();
+                }
+            })
+            .text_color(rgb(DANGER))
+            .child(icon(toolbar::END, DANGER))
+            .child(if self.live.watch {
+                "退出观看"
+            } else {
+                "退出远控"
+            }),
+        );
         let root = if self.settings.reduce_motion {
             root.into_any_element()
         } else {
             root.with_animation(
                 "control-center-enter",
-                crate::ui::entrance(115),
+                crate::ui::entrance(120),
                 |card, t| card.opacity(0.60 + 0.40 * t),
             )
             .into_any_element()
@@ -797,23 +929,69 @@ impl Desktop {
                     v.show_center(false, w, cx);
                 }),
             ))
-            .child(root)
+            .when(!layout.single || c.section.is_none(), |overlay| {
+                overlay.child(root)
+            })
             .when_some(c.section, |overlay, s| {
-                let top = match s {
-                    Display => 0.,
-                    Quality => 9.,
-                    More => (f32::from(available) - 392.).clamp(0., 169.),
-                    _ => 9. + s as usize as f32 * ROW,
+                let offset = layout.offset(s);
+                let right = if layout.single {
+                    layout.right
+                } else {
+                    layout.right + MENU + GAP
                 };
                 overlay.child(
                     panel(
-                        "center-submenu",
-                        right + MENU - 1.,
-                        top,
-                        available - px(top),
+                        ("center-submenu", s as usize),
+                        right,
+                        layout.top + offset,
+                        if layout.single { layout.width } else { FLYOUT },
+                        layout.available - offset,
                     )
+                    .when(layout.single, |b| {
+                        b.child(
+                            item("control-back", crate::ui::BLUE, cx, |v, _, cx| {
+                                v.live.controls.section = None;
+                                v.live.controls.hover = None;
+                                cx.notify();
+                            })
+                            .child(menu_glyph(Glyph::ChevronLeft, 17., INK))
+                            .child("返回控制中心"),
+                        )
+                        .child(separator())
+                    })
                     .child(self.flyout(s, cx)),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EDGE, FLYOUT, GAP, MenuLayout, More, Tools};
+
+    #[test]
+    fn menu_fits_the_stage_below_the_bar_or_floating_handle() {
+        for (bar, anchor, top) in [(46., 110., 4.), (0., 8., 58.)] {
+            let layout = MenuLayout::new(740., 560., bar, anchor);
+            assert!(!layout.single);
+            assert_eq!(
+                (layout.right, layout.top, layout.width),
+                (anchor, top, 260.)
+            );
+            assert_eq!(bar + layout.top + layout.available, 552.);
+            assert!(740. - layout.right - layout.width - GAP - FLYOUT >= EDGE);
+        }
+    }
+
+    #[test]
+    fn narrow_menu_keeps_the_edges_clear_and_switches_to_one_page() {
+        let pair = MenuLayout::new(608., 420., 46., 110.);
+        assert!(!pair.single);
+        assert_eq!(pair.right, 8.);
+        assert_eq!(pair.offset(More), 0.);
+        let single = MenuLayout::new(320., 420., 46., 110.);
+        assert!(single.single);
+        assert_eq!((single.width, single.right), (304., 8.));
+        assert_eq!(single.offset(Tools), 0.);
     }
 }

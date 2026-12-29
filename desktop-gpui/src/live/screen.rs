@@ -2,6 +2,7 @@
 //! letterboxing, window decoration and DPI changes. Black bars are not targets.
 #[cfg(all(test, windows))]
 mod click_tests;
+mod handle;
 mod panel;
 #[cfg(all(test, windows))]
 mod pointer_tests;
@@ -33,6 +34,7 @@ pub(crate) struct Controls {
     #[cfg(all(windows, target_arch = "x86_64"))]
     refresh: super::fit::Refresh,
     menu: bool,
+    handle: handle::Handle,
     section: Option<panel::Section>,
     hover: Option<(panel::Section, Task<()>)>,
     paused: bool,
@@ -54,7 +56,17 @@ pub(crate) struct Controls {
     flush: Option<Task<()>>,
 }
 
-const BAR: f32 = 40.;
+const BAR: f32 = 46.;
+
+// Keep the standard window controls available while connecting. Once a
+// fullscreen picture arrives, rendering and input share the entire viewport.
+fn toolbar_height(w: &Window, has_image: bool) -> f32 {
+    if w.is_fullscreen() && has_image {
+        0.
+    } else {
+        BAR
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Scale {
@@ -135,6 +147,7 @@ impl Desktop {
             && !self.live.watch
             && !self.live.controls.paused
             && !self.live.controls.menu
+            && !self.live.controls.handle.dragging()
             && self.live.image.is_some()
     }
 
@@ -142,6 +155,7 @@ impl Desktop {
         let controls = &mut self.live.controls;
         let held = !controls.keys.is_empty() || controls.buttons.contains(&true);
         controls.grab = None;
+        controls.handle.cancel();
         controls.adjusting = false;
         controls.keys.clear();
         controls.buttons.fill(false);
@@ -361,10 +375,11 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let controls = &self.live.controls;
+        let bar = toolbar_height(w, self.live.image.is_some());
         #[cfg(all(windows, target_arch = "x86_64"))]
         controls
             .refresh
-            .update(&self.live, w, BAR, controls.scale == Scale::Fit, cx);
+            .update(&self.live, w, bar, controls.scale == Scale::Fit, cx);
         let mut stage = div()
             .relative()
             .flex_1()
@@ -387,7 +402,7 @@ impl Desktop {
             #[cfg(all(windows, target_arch = "x86_64"))]
             let fitted = if scale == Scale::Fit
                 && let Some(small) = &self.live.fitted
-                && let Some(rect) = super::fit::placement(w, BAR, dimensions, small)
+                && let Some(rect) = super::fit::placement(w, bar, dimensions, small)
             {
                 picture = img(small.clone())
                     .absolute()
@@ -403,7 +418,7 @@ impl Desktop {
                 let factor = f32::from(percent) / (100. * w.scale_factor());
                 let view = size(
                     w.viewport_size().width,
-                    (w.viewport_size().height - px(BAR)).max(px(1.)),
+                    (w.viewport_size().height - px(bar)).max(px(1.)),
                 );
                 let source = size(
                     px(dimensions.width.0 as f32 * factor),
@@ -520,11 +535,25 @@ impl Desktop {
                 }
             }
         } else {
-            stage = stage.child(if self.live.stats.negotiating {
-                "正在尝试局域网直连…"
+            let waiting = h_flex()
+                .gap(px(9.))
+                .px_4()
+                .py_3()
+                .rounded(px(10.))
+                .bg(rgba(0xffffff0e))
+                .text_size(px(13.))
+                .child(img(self.logo.clone()).size(px(18.)))
+                .child(self.live.startup_label());
+            stage = if self.settings.reduce_motion {
+                stage.child(waiting)
             } else {
-                "正在等待对方的桌面画面…"
-            });
+                // Don't flash a progress message on quick connections.
+                stage.child(waiting.with_animation(
+                    "session-startup",
+                    Animation::new(Duration::from_millis(500)),
+                    |view, t| view.opacity(((t - 0.6) / 0.4).clamp(0., 1.)),
+                ))
+            };
         }
 
         let canvas = div()
@@ -538,7 +567,7 @@ impl Desktop {
             .children(navigator)
             .when(
                 (self.live.watch || controls.paused) && !controls.menu && self.live.image.is_some(),
-                |c| c.child(self.zoom_tools(cx)),
+                |c| c.child(self.zoom_tools(bar == 0., cx)),
             )
             .when(controls.diagnostics && !controls.menu, |c| {
                 c.child(self.stats_overlay(cx))
@@ -565,11 +594,12 @@ impl Desktop {
                         ),
                 )
             })
+            .when(bar == 0., |c| c.child(self.fullscreen_handle(w, cx)))
             .when(controls.menu, |c| c.child(self.center_panel(w, cx)));
         v_flex()
             .size_full()
             .min_h_0()
-            .child(self.session_bar(w, cx))
+            .when(bar > 0., |v| v.child(self.session_bar(w, cx)))
             .child(canvas)
     }
 

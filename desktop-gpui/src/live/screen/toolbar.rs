@@ -4,11 +4,16 @@ use super::*;
 #[cfg(not(windows))]
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use std::sync::LazyLock;
+
+// Keep latency, elapsed time and frame counts stationary as digits change.
+static TABULAR: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(vec![("tnum".into(), 1)].into()));
 
 pub(super) const SCREEN:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g stroke="black" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" fill="none"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="M12 17v3m-5 0h10"/></g></svg>"#;
 pub(super) const FULL:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6" stroke="black" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" fill="none"/></svg>"#;
 pub(super) const RESTORE:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 4v6H4m10-6v6h6M4 14h6v6m4 0v-6h6" stroke="black" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" fill="none"/></svg>"#;
-const CENTER:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="black" stroke-width="1.75"><rect x="3" y="3" width="18" height="7" rx="3.5"/><rect x="3" y="14" width="18" height="7" rx="3.5"/></g><circle cx="7" cy="6.5" r="1.5"/><circle cx="17" cy="17.5" r="1.5"/></svg>"#;
+pub(super) const CENTER:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="none" stroke="black" stroke-width="1.75"><rect x="3" y="3" width="18" height="7" rx="3.5"/><rect x="3" y="14" width="18" height="7" rx="3.5"/></g><circle cx="7" cy="6.5" r="1.5"/><circle cx="17" cy="17.5" r="1.5"/></svg>"#;
 pub(super) const END:&[u8]=br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M14 7V4H4v16h10v-3M9 12h12m-4-4 4 4-4 4" stroke="black" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" fill="none"/></svg>"#;
 
 pub(super) fn route(stats: &Stats) -> &'static str {
@@ -74,7 +79,7 @@ impl Desktop {
     pub(super) fn session_bar(&self, w: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
         let fullscreen = w.is_fullscreen();
         let width = w.viewport_size().width;
-        let narrow = width < px(885.);
+        let narrow = width < px(760.);
         let mode = if self.live.watch {
             "仅观看"
         } else if self.live.controls.paused {
@@ -90,7 +95,8 @@ impl Desktop {
         };
         let menu = self.live.controls.menu;
         let diag = self.live.controls.diagnostics;
-        let name_width = if narrow { 98. } else { 172. };
+        let fixed = if narrow { 450. } else { 650. };
+        let name_width = (f32::from(width) - fixed).clamp(48., 160.);
         let identity = h_flex()
             .h_full()
             .min_w_0()
@@ -108,17 +114,21 @@ impl Desktop {
             .child(
                 h_flex()
                     .flex_none()
-                    .mt(px(5.))
-                    .h(px(BAR - 5.))
+                    .h(px(32.))
                     .px_3()
-                    .gap_2()
-                    .rounded_t_lg()
-                    .bg(white())
+                    .gap(px(7.))
+                    .rounded(px(8.))
+                    .bg(rgba(0xffffffe6))
+                    .font_weight(FontWeight::MEDIUM)
                     .child(svg().data(SCREEN).size(px(16.)).text_color(rgb(INK)))
-                    .child(if !narrow && self.live.image.is_some() {
-                        format!("显示屏 1（{}）", self.frame_size_label())
-                    } else {
-                        "显示屏 1".into()
+                    .child("主屏")
+                    .when(!narrow && self.live.image.is_some(), |row| {
+                        row.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child(self.frame_size_label()),
+                        )
                     })
                     .when(self.live.watch || self.live.controls.paused, |row| {
                         row.child(
@@ -132,18 +142,19 @@ impl Desktop {
             .child(
                 Button::new("live-info")
                     .ghost()
-                    .h(px(29.))
+                    .h(px(30.))
                     .px_2()
                     .gap(px(6.))
-                    .rounded_md()
+                    .rounded(px(8.))
                     .accessibility_label("显示或隐藏实时连接信息")
                     .when(diag, |b| b.bg(rgba(0xffffff8c)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(bars(stats))
-                    .when(!narrow, |b| {
+                    .when(width >= px(820.), |b| {
                         b.child(
                             div()
                                 .text_size(px(12.))
+                                .font_features(TABULAR.clone())
                                 .text_color(rgb(MUTED))
                                 .child(format!("{} · {latency}", route(stats))),
                         )
@@ -151,6 +162,7 @@ impl Desktop {
                     .child(
                         div()
                             .text_size(px(12.))
+                            .font_features(TABULAR.clone())
                             .text_color(rgb(0x34506b))
                             .child(elapsed(stats.elapsed)),
                     )
@@ -169,15 +181,16 @@ impl Desktop {
                 Button::new("live-center")
                     .ghost()
                     .h(px(30.))
-                    .px_2()
+                    .px(px(12.))
                     .gap(px(6.))
-                    .rounded_md()
+                    .rounded(px(10.))
                     .accessibility_label("控制中心")
-                    .when(menu, |b| b.bg(rgb(0xdde3e9)))
-                    .child(svg().data(CENTER).size(px(17.)).text_color(rgb(INK)))
+                    .when(menu, |b| b.bg(rgb(0xdfe7f1)))
+                    .child(svg().data(CENTER).size(px(16.)).text_color(rgb(INK)))
                     .child(
                         div()
                             .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(INK))
                             .child("控制中心"),
                     )
@@ -194,7 +207,7 @@ impl Desktop {
                 .flex_none()
                 .h(px(BAR))
                 .pl(px(14.))
-                .bg(rgb(0xeaf0f6))
+                .bg(rgb(0xf1f3f6))
                 .border_b_1()
                 .border_color(rgb(0xdbe4ec))
                 .text_size(px(13.))
@@ -216,7 +229,7 @@ impl Desktop {
         #[cfg(not(windows))]
         TitleBar::new()
             .h(px(BAR))
-            .bg(rgb(0xeaf0f6))
+            .bg(rgb(0xf1f3f6))
             .border_color(rgb(0xdbe4ec))
             .text_size(px(13.))
             .text_color(rgb(INK))
@@ -270,21 +283,33 @@ impl Desktop {
         let stats = &self.live.stats;
         let (prepaint, zoom) = self.live.controls.prepaint.report(cx);
         let reason = stats.safe_relay_reason();
+        let rtt = if self.live.modern {
+            latency(stats)
+        } else {
+            "不支持".into()
+        };
+        let delayed = self.live.modern && stats.rtt_ms.is_some_and(|ms| ms > 120);
+        let drops = stats.loss.is_some_and(|pct| pct >= 3.);
         v_flex()
             .absolute()
             .occlude()
-            .bottom_3()
-            .right_3()
-            .rounded_lg()
-            .bg(rgba(0x101822ca))
-            .text_size(px(12.))
-            .line_height(px(16.))
+            .bottom(px(12.))
+            .right(px(12.))
+            .rounded(px(6.))
+            .bg(rgba(0x101822d9))
+            .text_size(px(11.))
+            .font_features(TABULAR.clone())
+            .line_height(px(15.))
             .text_color(white())
-            .px_3()
-            .py_2()
-            .gap(px(1.))
-            .w(px(if reason.is_some() { 192. } else { 168. }))
-            .child(h_flex().gap_2().child(bars(stats)).child(route(stats)))
+            .px(px(8.))
+            .py(px(6.))
+            .w(px(if reason.is_some() { 184. } else { 164. }))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(h_flex().gap(px(5.)).child(bars(stats)).child(route(stats)))
+                    .child(elapsed(stats.elapsed)),
+            )
             .when_some(reason, |overlay, text| {
                 overlay.child(div().text_color(rgb(0xffdfa3)).child(text))
             })
@@ -310,29 +335,30 @@ impl Desktop {
             })
             .children(
                 [
-                    ("时长", elapsed(stats.elapsed)),
-                    ("接收帧率", format!("{:.0} fps", stats.received_fps)),
-                    ("解码帧率", format!("{:.0} fps", stats.fps)),
-                    ("窗口预绘", format!("{prepaint} fps")),
-                    ("缩放", zoom),
-                    ("码率", bitrate(stats.kbps)),
                     (
-                        "往返",
-                        if self.live.modern {
-                            latency(stats)
-                        } else {
-                            "不支持".into()
-                        },
+                        "接收 / 解码",
+                        format!("{:.0} / {:.0} fps", stats.received_fps, stats.fps),
+                        false,
                     ),
-                    ("解码用时", decode_time(stats)),
-                    ("丢包", loss(stats)),
+                    ("预绘 / 缩放", format!("{prepaint} fps / {zoom}"), false),
+                    ("码率", bitrate(stats.kbps), false),
+                    ("解码用时", decode_time(stats), false),
+                    ("往返延迟", rtt, delayed),
+                    ("丢包率", loss(stats), drops),
                 ]
                 .into_iter()
-                .map(|(label, value)| {
+                .map(|(label, value, warning)| {
                     h_flex()
                         .justify_between()
                         .child(div().text_color(rgb(0xc0cee0)).child(label))
-                        .child(value)
+                        .child(
+                            div()
+                                .when(warning, |v| {
+                                    v.text_color(rgb(0xffcf83))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .child(value),
+                        )
                 }),
             )
     }

@@ -112,6 +112,108 @@ fn native_size_distinguishes_final_physical_pixels_after_dpi_changes() {
 }
 
 #[test]
+fn fullscreen_handle_opens_locally_and_restores_the_whole_viewport() {
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+        Arc::new(gpui_kit_assets::Assets),
+    );
+    cx.allow_parking();
+    cx.update(gpui_kit::init);
+    cx.update(crate::ui::apply_theme);
+    let (link, events) = test_link();
+    let view = cx
+        .open_window(size(px(920.), px(680.)), |w, cx| {
+            cx.new(|cx| {
+                let mut v = Desktop::new(w, cx);
+                v.active = true;
+                v.settings.reduce_motion = true;
+                v.live.phase = Phase::Viewing;
+                v.live.sid = "fullscreen".into();
+                v.live.link = Some(link);
+                v.live.controls.scale = Scale::Stretch;
+                v.live.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(
+                    image::RgbaImage::new(640, 360),
+                )])));
+                w.toggle_fullscreen();
+                v
+            })
+        })
+        .unwrap();
+    let h = view.into();
+    draw(&mut cx, h);
+    view.update(&mut cx, |v, w, _| {
+        let bounds = v.live.controls.bounds.get();
+        assert_eq!(bounds.origin, point(px(0.), px(0.)));
+        assert_eq!(bounds.size, w.viewport_size());
+    })
+    .unwrap();
+    click(&mut cx, h, 780., 8.);
+    view.update(&mut cx, |v, _, _| assert!(v.live.controls.menu))
+        .unwrap();
+    click(&mut cx, h, 80., 120.);
+    view.update(&mut cx, |v, _, _| assert!(!v.live.controls.menu))
+        .unwrap();
+    assert!(events.is_empty());
+    // A drag across the remote image docks on the left without generating
+    // a remote drag or opening the menu on button-up.
+    let button = MouseButton::Left;
+    let position = point(px(6.), px(280.));
+    for event in [
+        MouseMoveEvent {
+            position: point(px(780.), px(8.)),
+            pressed_button: None,
+            modifiers: Default::default(),
+        }
+        .to_platform_input(),
+        MouseDownEvent {
+            position: point(px(780.), px(8.)),
+            button,
+            click_count: 1,
+            first_mouse: false,
+            modifiers: Default::default(),
+        }
+        .to_platform_input(),
+        MouseMoveEvent {
+            position,
+            pressed_button: Some(button),
+            modifiers: Default::default(),
+        }
+        .to_platform_input(),
+        MouseUpEvent {
+            position,
+            button,
+            click_count: 1,
+            modifiers: Default::default(),
+        }
+        .to_platform_input(),
+    ] {
+        cx.update_window(h, |_, w, cx| {
+            w.dispatch_event(event, cx);
+        })
+        .unwrap();
+        draw(&mut cx, h);
+    }
+    view.update(&mut cx, |v, _, _| {
+        assert!(!v.live.controls.menu);
+        assert!(!v.live.controls.handle.dragging());
+    })
+    .unwrap();
+    click(&mut cx, h, 6., 280.);
+    view.update(&mut cx, |v, _, _| assert!(v.live.controls.menu))
+        .unwrap();
+    click(&mut cx, h, 80., 120.);
+    assert!(events.is_empty());
+    click(&mut cx, h, 460., 0.);
+    let mut seen = vec![];
+    while let Ok(Outbound::Input { event, .. }) = events.try_recv() {
+        if let crate::live::Input::Button { y, down, .. } = event {
+            seen.push((y, down));
+        }
+    }
+    assert_eq!(seen, [(0, true), (0, false)]);
+}
+
+#[test]
 fn fullscreen_viewer_restores_window_on_disconnect_or_close() {
     let mut cx = HeadlessAppContext::with_asset_source(
         Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
@@ -341,8 +443,8 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
     });
     click(&mut cx, h, 760., 20.);
     cx.update(|cx| assert!(app.read(cx).live.controls.menu));
-    click(&mut cx, h, 630., 230.);
-    click(&mut cx, h, 340., 514.);
+    click(&mut cx, h, 630., 240.);
+    click(&mut cx, h, 340., 240.);
     cx.update(|cx| {
         let copied = cx.read_from_clipboard().unwrap().text().unwrap();
         assert!(copied.contains("中转原因　原因未知"));
@@ -358,8 +460,8 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
             assert!(!copied.contains(private));
         }
     });
-    click(&mut cx, h, 630., 61.);
-    for (y, value) in [(180., 1440), (212., 1080), (308., 540)] {
+    click(&mut cx, h, 630., 71.);
+    for (y, value) in [(190., 1440), (222., 1080), (318., 540)] {
         click(&mut cx, h, 340., y);
         let Outbound::Signal(msg) = actions.try_recv().unwrap() else {
             panic!()
@@ -369,28 +471,28 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
         assert_eq!(msg["height"], value);
         assert_eq!(msg["auto"], true);
     }
-    click(&mut cx, h, 630., 102.);
-    click(&mut cx, h, 340., 102.);
+    click(&mut cx, h, 630., 112.);
+    click(&mut cx, h, 340., 112.);
     let Outbound::Signal(msg) = actions.try_recv().unwrap() else {
         panic!()
     };
     assert_eq!(msg["quality"], 95);
     assert_eq!(msg["mbps"], 30);
     assert_eq!(msg["auto"], false);
-    click(&mut cx, h, 340., 271.);
+    click(&mut cx, h, 340., 281.);
     let Outbound::Signal(msg) = actions.try_recv().unwrap() else {
         panic!()
     };
     assert_eq!(msg["fps"], 60);
-    click(&mut cx, h, 630., 165.);
-    click(&mut cx, h, 340., 255.);
+    click(&mut cx, h, 630., 175.);
+    click(&mut cx, h, 340., 265.);
     let Outbound::Signal(msg) = actions.try_recv().unwrap() else {
         panic!()
     };
     assert_eq!(msg["mbps"], 2);
     assert_eq!(msg["fps"], 60);
-    click(&mut cx, h, 630., 102.);
-    click(&mut cx, h, 340., 472.);
+    click(&mut cx, h, 630., 112.);
+    click(&mut cx, h, 340., 482.);
     let Outbound::Signal(msg) = actions.try_recv().unwrap() else {
         panic!()
     };
@@ -398,17 +500,17 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
     assert_eq!(msg["height"], 1080);
     assert_eq!(msg["auto"], true);
     for paused in [true, false] {
-        click(&mut cx, h, 630., 198.);
-        click(&mut cx, h, 340., 198.);
+        click(&mut cx, h, 630., 208.);
+        click(&mut cx, h, 340., 208.);
         cx.update(|cx| assert_eq!(app.read(cx).live.controls.paused, paused));
         if paused {
-            click(&mut cx, h, 460., 360.);
+            click(&mut cx, h, 460., 363.);
             assert!(actions.is_empty());
         }
         click(&mut cx, h, 760., 20.);
     }
-    click(&mut cx, h, 630., 134.);
-    click(&mut cx, h, 340., 198.);
+    click(&mut cx, h, 630., 144.);
+    click(&mut cx, h, 340., 208.);
     cx.update(|cx| {
         let v = app.read(cx);
         assert!(v.live.controls.scale == Scale::Pixels(125));
@@ -418,7 +520,7 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
     click(&mut cx, h, 50., 300.);
     cx.update(|cx| assert!(!app.read(cx).live.controls.menu));
     assert!(actions.is_empty());
-    click(&mut cx, h, 460., 360.);
+    click(&mut cx, h, 460., 363.);
     let mut buttons = Vec::new();
     while let Ok(Outbound::Input { event, .. }) = actions.try_recv() {
         if let crate::live::Input::Button { x, y, down, .. } = event {
@@ -440,7 +542,7 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
     for (label, x, y) in [
         ("HUD", 860., 610.),
         ("notice", 460., 65.),
-        ("viewport", 460., 360.),
+        ("viewport", 460., 363.),
     ] {
         click(&mut cx, h, x, y);
         if label == "viewport" {
@@ -467,10 +569,10 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
     });
     draw(&mut cx, h);
     click(&mut cx, h, 760., 20.);
-    click(&mut cx, h, 630., 61.);
-    click(&mut cx, h, 330., 222.);
+    click(&mut cx, h, 630., 71.);
+    click(&mut cx, h, 330., 195.);
     cx.update(|cx| assert!(app.read(cx).live.controls.preset));
-    click(&mut cx, h, 330., 282.);
+    click(&mut cx, h, 330., 292.);
     let data = crate::settings::read_config(&path).unwrap();
     assert_eq!(data["profile"]["height"], 540);
     std::fs::remove_file(path).unwrap();
@@ -539,7 +641,7 @@ fn control_center_updates_the_live_session_without_forwarding_clicks() {
     let image = cx.update(|cx| app.read(cx).live.image.clone().unwrap());
     cx.update_window(h, |_, w, _| assert!(w.has_image_atlas_entry(&image)))
         .unwrap();
-    click(&mut cx, h, 630., 311.);
+    click(&mut cx, h, 630., 321.);
     cx.update_window(h, |_, w, _| assert!(!w.has_image_atlas_entry(&image)))
         .unwrap();
     let Outbound::Signal(end) = actions.try_recv().unwrap() else {
@@ -630,9 +732,14 @@ fn center_gallery() {
             ("hud-video", true, false, More),
             ("legacy", false, false, Display),
             ("preset", false, true, Display),
+            ("fullscreen", true, false, Tools),
+            ("fullscreen-menu", true, false, Tools),
         ] {
             handle
-                .update(&mut cx, |v, _, cx| {
+                .update(&mut cx, |v, w, cx| {
+                    if mode.starts_with("fullscreen") != w.is_fullscreen() {
+                        w.toggle_fullscreen();
+                    }
                     v.settings.reduce_motion = true;
                     v.active = true;
                     v.live.phase = Phase::Viewing;
@@ -668,7 +775,7 @@ fn center_gallery() {
                     v.live.controls.section = Some(section);
                     v.live.tools = true;
                     v.live.source_size = modern.then_some((1920, 1080));
-                    v.live.controls.menu = !hud;
+                    v.live.controls.menu = !hud && mode != "fullscreen";
                     v.live.controls.diagnostics = hud;
                     v.live.controls.preset = preset;
                     let (w, h) = if modern { (1920, 1080) } else { (1600, 900) };
@@ -800,14 +907,14 @@ fn fit_clicks_follow_the_rendered_edges_not_the_fractional_letterbox() {
     cx.allow_parking();
     cx.update(gpui_kit::init);
     cx.update(crate::ui::apply_theme);
-    // 920×680 fits 16:9 at y=101.25..618.75, painted on rows 101..=618.
-    // One extra row changes the painted edges to 102..=618.
+    // With the 46-pixel toolbar, 920×680 fits 16:9 at y=104.25..621.75,
+    // painted on rows 104..=621. One extra row shifts the top to 105.
     for (height, wide, dpi, first, end) in [
-        (680., true, 1., 101., 619.),
-        (681., true, 1., 102., 619.),
-        (680., false, 1., 33., 887.),
-        (681., false, 1., 33., 887.),
-        (738., true, 1.25, 163., 809.),
+        (680., true, 1., 104., 622.),
+        (681., true, 1., 105., 622.),
+        (680., false, 1., 37., 883.),
+        (681., false, 1., 37., 883.),
+        (738., true, 1.25, 166., 813.),
     ] {
         let (link, events) = test_link();
         let (w, h) = if wide { (1920, 1080) } else { (1280, 960) };
