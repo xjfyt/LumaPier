@@ -139,7 +139,7 @@ fn rolling_desktop_hybrid_roundtrip() {
             for i in 0..180 {
                 let frame = Arc::new(scroll(&page, i));
                 let tick = Instant::now();
-                tx.send_blocking((frame.clone(), 72, Some((w, h)), p, false))
+                tx.send_blocking((frame.clone(), 72, Some((w, h)), p, FrameKind::Live))
                     .unwrap();
                 let Outbound::Frame(packet) = packets.recv_blocking().unwrap() else {
                     panic!()
@@ -180,15 +180,27 @@ fn rolling_desktop_hybrid_roundtrip() {
             }
             if enable {
                 assert!(n > 80, "only {n} H264 pictures");
-                tx.send_blocking((Arc::new(scroll(&page, 179)), 72, Some((w, h)), p, true))
-                    .unwrap();
+                tx.send_blocking((
+                    Arc::new(scroll(&page, 179)),
+                    72,
+                    Some((w, h)),
+                    p,
+                    FrameKind::Still,
+                ))
+                .unwrap();
                 let Outbound::Frame(still) = packets.recv_blocking().unwrap() else {
                     panic!()
                 };
                 assert!(jpeg.decode(&still[36..], true, true).unwrap().is_some());
                 flow.avc.store(false, Ordering::Release);
-                tx.send_blocking((Arc::new(scroll(&page, 180)), 72, Some((w, h)), p, false))
-                    .unwrap();
+                tx.send_blocking((
+                    Arc::new(scroll(&page, 180)),
+                    72,
+                    Some((w, h)),
+                    p,
+                    FrameKind::Live,
+                ))
+                .unwrap();
                 let Outbound::Frame(packet) = packets.recv_blocking().unwrap() else {
                     panic!()
                 };
@@ -322,7 +334,7 @@ fn rolling_desktop_paced() {
                 }
                 let i = (now.duration_since(begin).as_secs_f64() * 60.) as u32;
                 let frame = Arc::new(scroll(&page, i));
-                tx.force_send((frame, quality, Some((1920, 1080)), p, false))
+                tx.force_send((frame, quality, Some((1920, 1080)), p, FrameKind::Live))
                     .unwrap();
                 next = (next + interval).max(now);
             }

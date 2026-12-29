@@ -132,6 +132,7 @@ pub(super) enum Update {
     Stats(String, Stats),
     RelayPressure(String, RelayPressure, Instant),
     Message(Signal),
+    MobilePreview(String),
     Path(String, MediaPath),
     InputReset(String, u64),
     Image(String, Arc<RenderImage>, Option<(u32, u32)>),
@@ -243,6 +244,7 @@ pub(super) enum Outbound {
         event: Input,
     },
     Frame(Vec<u8>),
+    Preview(Vec<u8>),
     Chunk(Vec<u8>),
 }
 
@@ -398,18 +400,23 @@ where
             let send = timeout(LIMIT, writer.send(message));
             tokio::pin!(send);
             loop {
-                tokio::select! {
+                let reply = tokio::select! {
                     biased;
                     sent=&mut send=>{
                         sent.map_err(|_|LOST)?.map_err(|_|LOST)?;
                         break;
                     }
                     packet=reader.next(),if binary=>{
-                        if let Some(reply)=route.incoming(packet.ok_or(LOST)?.map_err(|_|LOST)?)?{
-                            if replies.len()>=16 {return Err(LOST.into());}
-                            replies.push_back(reply);
-                        }
+                        route.incoming(packet.ok_or(LOST)?.map_err(|_|LOST)?)?
                     }
+                    // A slow preview upload must not hold up LAN activation.
+                    event=route.next_media(),if binary && route.negotiating_mobile_host()=>event?,
+                };
+                if let Some(reply) = reply {
+                    if replies.len() >= 16 {
+                        return Err(LOST.into());
+                    }
+                    replies.push_back(reply);
                 }
             }
         }

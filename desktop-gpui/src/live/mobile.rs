@@ -144,7 +144,10 @@ impl Desktop {
                 div()
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(format!("{action}{permission}")),
-            );
+            )
+            .when(incoming && live.mobile.mobile_lan, |details| {
+                details.child("直连未就绪时，画面可经站点中转。")
+            });
         let selected = live.displays.first().cloned();
         if let Some(display) = &selected {
             let sid = live.sid.clone();

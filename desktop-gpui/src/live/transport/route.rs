@@ -947,6 +947,11 @@ impl<'a> Route<'a> {
             .and_then(|a| a.direct.as_ref())
             .is_none_or(|d| d.pending_input.is_none())
     }
+    pub(super) fn negotiating_mobile_host(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.mobile.mobile_lan && a.stats.negotiating && a.decoder.is_none())
+    }
     // A gap may be detected only after the last packet has left the socket.
     // Wake the pump even on an otherwise idle connection.
     pub(super) async fn next_media(&mut self) -> Reply {
@@ -999,6 +1004,11 @@ impl<'a> Route<'a> {
                     let Some(nonce) = nonce.take() else {
                         return a.fallback(self.sink, true);
                     };
+                    // The pump writes this offer before accepting any queued
+                    // preview, including a stationary screen's only picture.
+                    if a.decoder.is_none() {
+                        self.sink.try_send(Update::MobilePreview(a.sid.clone()))?;
+                    }
                     return Ok(Some(Message::text(
                         json!({"type":"mobile_lan","sid":a.sid,"cert":cert,"addrs":addrs,"nonce":nonce}).to_string(),
                     )));
@@ -1145,6 +1155,22 @@ impl<'a> Route<'a> {
                 } else {
                     Err(INVALID.into())
                 }
+            }
+            Outbound::Preview(bytes) => {
+                // Only between the candidate offer and the peer's WSS
+                // confirmation. Never turn a late preview into a live frame.
+                if self.negotiating_mobile_host()
+                    && let Some(a) = &self.active
+                    && matches!(
+                        a.direct.as_ref().and_then(|d| d.peer.as_ref()),
+                        Some(Peer::Mobile { nonce: None, .. })
+                    )
+                    && bytes.starts_with(a.sid.as_bytes())
+                    && bytes.get(36..38) == Some(&[0xff, 0xd8])
+                {
+                    return Ok(Some(Message::binary(bytes)));
+                }
+                Ok(None)
             }
             Outbound::Frame(bytes) => {
                 let Some(a) = &mut self.active else {
@@ -1615,6 +1641,8 @@ mod tests {
         a.stats.path = MediaPath::Relay;
         let (connected, mut confirmed) = oneshot::channel();
         let d = a.direct.as_mut().unwrap();
+        let (notices, events) = mpsc::channel(1);
+        d.events = events;
         d.active = false;
         d.peer = Some(Peer::Mobile {
             nonce: Some("test-proof".into()),
@@ -1624,6 +1652,10 @@ mod tests {
         let input = json!({"type":"input","sid":sid,"event":Input::Move{x:32,y:50}});
         receive(&mut route, ack.clone());
         receive(&mut route, input.clone());
+        let image = still(&sid, 32, None);
+        let frame = || Outbound::Frame(image.clone());
+        let preview = || Outbound::Preview(image.clone());
+        assert!(matches!(route.outgoing(preview()), Ok(None)));
         let offer = route
             .on_lan(Some(Notice::Candidates {
                 cert: "test-pin".into(),
@@ -1634,6 +1666,18 @@ mod tests {
         let offer: serde_json::Value = serde_json::from_str(offer.to_text().unwrap()).unwrap();
         assert_eq!(offer["type"], "mobile_lan");
         assert_eq!(offer["nonce"], "test-proof");
+        assert!(matches!(updates.control.try_recv(), Ok(Update::MobilePreview(id)) if id == sid));
+        // Only preview JPEGs, never live frames or patches, may use WSS here.
+        assert!(matches!(route.outgoing(frame()), Ok(None)));
+        assert!(matches!(
+            route.outgoing(Outbound::Preview(format!("{sid}LPR1").into_bytes())),
+            Ok(None)
+        ));
+        assert!(matches!(
+            route.outgoing(preview()),
+            Ok(Some(Message::Binary(bytes))) if bytes[..] == image
+        ));
+        assert!(packets.is_empty());
         receive(&mut route, json!({"type":"mobile_connected","sid":"wrong"}));
         assert!(matches!(
             confirmed.try_recv(),
@@ -1642,9 +1686,15 @@ mod tests {
         assert!(updates.control.is_empty());
         receive(&mut route, ack);
         assert!(confirmed.try_recv().is_ok());
-        route
-            .on_lan(Some(Notice::Connected(MediaPath::Lan)))
-            .unwrap();
+        assert!(matches!(route.outgoing(preview()), Ok(None)));
+        assert!(notices.try_send(Notice::Connected(MediaPath::Lan)).is_ok());
+        assert!(route.negotiating_mobile_host());
+        assert!(matches!(route.next_media().now_or_never(), Some(Ok(None))));
+        assert!(!route.negotiating_mobile_host());
+        assert!(matches!(route.outgoing(preview()), Ok(None)));
+        assert!(packets.is_empty());
+        assert!(matches!(route.outgoing(frame()), Ok(None)));
+        assert_eq!(packets.try_recv().unwrap(), image);
         while updates.control.try_recv().is_ok() {}
         receive(&mut route, input.clone());
         receive(&mut route, json!({"type":"text","sid":sid,"text":"文字"}));
@@ -1664,6 +1714,11 @@ mod tests {
         ));
         receive(&mut route, json!({"type":"relay","sid":sid}));
         assert!(packets.is_closed());
+        assert!(matches!(route.outgoing(preview()), Ok(None)));
+        assert!(matches!(
+            route.outgoing(frame()),
+            Ok(Some(Message::Binary(_)))
+        ));
         while updates.control.try_recv().is_ok() {}
         route.on_lan(Some(direct())).unwrap();
         receive(
@@ -1671,6 +1726,8 @@ mod tests {
             json!({"type":"ended","sid":sid,"reason":"closed"}),
         );
         receive(&mut route, input);
+        assert!(matches!(route.outgoing(frame()), Ok(None)));
+        assert!(matches!(route.outgoing(preview()), Ok(None)));
         assert!(matches!(
             updates.control.try_recv(),
             Ok(Update::Message(Signal::Ended { .. }))
@@ -1751,7 +1808,7 @@ mod tests {
         a.direct.as_mut().unwrap().active = false;
         a.stats.negotiating = true;
         a.stats.path = MediaPath::Relay;
-        let frame = || Outbound::Frame(format!("{sid}still").into_bytes());
+        let frame = || Outbound::Frame(still(&sid, 32, None));
         assert!(route.outgoing(frame()).unwrap().is_none());
         assert!(packets.is_empty());
         let reply = route

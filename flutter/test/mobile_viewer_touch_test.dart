@@ -1,12 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/desktop_viewer_service.dart';
+import 'package:flutter_hbb/mobile/desktop_viewer/viewer_session.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/viewer_touch.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 class _Desktop extends DesktopViewerService {
   final events = <String>[];
   final positions = <Offset>[];
   bool _allowed = true;
+
+  @override
+  bool get controlRequested => true;
+  @override
+  bool negotiating = false;
+  @override
+  bool get previewing => negotiating && frame != null;
 
   @override
   bool get controlling => _allowed;
@@ -49,6 +58,7 @@ void main() {
 
   Widget canvas(
           {bool enabled = true,
+          bool touchpad = false,
           Size source = const Size(1920, 960),
           double width = 400}) =>
       MediaQuery(
@@ -63,6 +73,7 @@ void main() {
               sourceSize: source,
               transform: transform,
               enabled: enabled,
+              touchpad: touchpad,
               child: const ColoredBox(color: Colors.black),
             ),
           ),
@@ -156,6 +167,84 @@ void main() {
           ['0 down', 'move', interrupt == 'up' ? '0 up' : 'release'],
           reason: interrupt);
     }
+  });
+
+  testWidgets('touchpad moves without pressing and clicks at the local pointer',
+      (tester) async {
+    await tester.pumpWidget(canvas(touchpad: true));
+    final swipe = await tester.startGesture(const Offset(20, 150));
+    await swipe.moveBy(const Offset(40, 20));
+    await swipe.up();
+    expect(desktop.events, ['move']);
+    final point = desktop.positions.single;
+    expect(point.dx, closeTo(.6, .001));
+    expect(point.dy, closeTo(.6, .001));
+    await tester.tapAt(const Offset(360, 240));
+    final hold = await tester.startGesture(const Offset(120, 200));
+    await tester.pump(const Duration(milliseconds: 550));
+    await hold.up();
+    expect(desktop.events, ['move', '0 down', '0 up', '1 down', '1 up']);
+    expect(desktop.positions, everyElement(point));
+
+    // Pan to the far right, taking the old click target off screen.
+    transform.value = Matrix4.identity()
+      ..translate(-1200.0, -600.0)
+      ..scale(4.0);
+    await tester.pump();
+    await tester.tapAt(const Offset(360, 240));
+    expect(desktop.positions.last.dx, closeTo(1200 / 1599.5, 1e-8));
+  });
+
+  testWidgets('preview has no input tools until the control path is ready',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    desktop.phase = ViewerPhase.watching;
+    desktop.negotiating = true;
+    desktop.latestFrame.value = img.encodeJpg(img.Image(width: 16, height: 8));
+    Widget session() => MaterialApp(home: ViewerSession(service: desktop));
+    await tester.pumpWidget(session());
+    expect(find.text('中转预览 · 尝试直连'), findsOneWidget);
+    expect(find.byTooltip('操作方式'), findsNothing);
+    expect(find.byTooltip('键盘与快捷键'), findsNothing);
+    desktop.negotiating = false;
+    await tester.pumpWidget(session());
+    await tester.tap(find.byTooltip('操作方式'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('触控板'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('关闭详情'));
+    await tester.pumpAndSettle();
+    expect(find.text('触控板 · 站点中转'), findsOneWidget);
+    await tester.tap(find.byTooltip('暂停操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('操作已暂停 · 站点中转'), findsOneWidget);
+    expect(
+        tester.widget<ViewerTouch>(find.byType(ViewerTouch)).enabled, isFalse);
+  });
+
+  testWidgets(
+      'touchpad drag releases on mode change and cannot outlive control',
+      (tester) async {
+    await tester.pumpWidget(canvas(touchpad: true));
+    final drag = await tester.startGesture(const Offset(20, 150));
+    await tester.pump(const Duration(milliseconds: 550));
+    await drag.moveBy(const Offset(30, 0));
+    expect(desktop.events, ['0 down', 'move']);
+    expect(desktop.positions.first, const Offset(.5, .5));
+    await tester.pumpWidget(canvas());
+    await drag.up();
+    expect(desktop.events.last, 'release');
+    desktop.events.clear();
+    await tester.pumpWidget(canvas(touchpad: true));
+    final hold = await tester.startGesture(const Offset(120, 200));
+    desktop.allow(false);
+    await tester.pump(const Duration(milliseconds: 550));
+    await hold.up();
+    await tester.tapAt(const Offset(200, 190));
+    expect(desktop.events, isEmpty);
   });
 
   testWidgets('two-finger scroll and local zoom stay separate from clicks',

@@ -26,6 +26,7 @@ const PENDING: u8 = 0;
 const RELAY: u8 = 1;
 const DIRECT: u8 = 2;
 const TAILNET: u8 = 3;
+const MOBILE_PREVIEW: u8 = 4;
 
 #[derive(Default)]
 struct Flow {
@@ -131,6 +132,17 @@ impl Grant {
         // Concurrent slider changes supersede old requests. A closed grant
         // has no future recipient and must never start another session.
         if self.settings.force_send(profile).is_ok() {
+            self.wake();
+        }
+    }
+
+    pub(super) fn preview(&self) {
+        if self
+            .flow
+            .path
+            .compare_exchange(PENDING, MOBILE_PREVIEW, Order::AcqRel, Order::Acquire)
+            .is_ok()
+        {
             self.wake();
         }
     }
@@ -307,6 +319,9 @@ fn stream(
     #[cfg(windows)] display: Option<Selection>,
 ) -> Result<(), String> {
     let watch = flow.watch;
+    // Give the direct handshake a head start, counting any display setup
+    // against the grace period. Only an accepted mobile grant can preview.
+    let preview_after = Instant::now() + Duration::from_millis(180);
     let mut profile = encoder::bounded(Profile::default(), modern);
     if rx.is_closed() || out.is_closed() {
         return Ok(());
@@ -370,10 +385,12 @@ fn stream(
                 }
                 if let Ok(new) = updates.try_recv() {
                     profile = encoder::bounded(new, modern);
-                    previous = None;
-                    adaptive = Default::default();
-                    next = Instant::now();
-                    last_activity = next;
+                    if path != MOBILE_PREVIEW {
+                        previous = None;
+                        adaptive = Default::default();
+                        next = Instant::now();
+                        last_activity = next;
+                    }
                 }
                 let now = Instant::now();
                 let selected = flow.path.load(Order::Acquire);
@@ -386,7 +403,11 @@ fn stream(
                 if path != selected {
                     path = selected;
                     previous = None;
-                    next = now;
+                    next = if path == MOBILE_PREVIEW {
+                        now.max(preview_after)
+                    } else {
+                        now
+                    };
                     adaptive = Default::default();
                 }
                 if now < next {
@@ -396,7 +417,14 @@ fn stream(
 
                 // Avoid producing another full frame when the network is
                 // already carrying a backlog. Input is still serviced above.
-                let profile = if extended {
+                let profile = if path == MOBILE_PREVIEW {
+                    Profile {
+                        height: 540,
+                        fps: 2,
+                        quality: profile.quality.min(55),
+                        ..profile
+                    }
+                } else if extended {
                     encoder::for_mobile_display(profile, path == DIRECT)
                 } else {
                     encoder::for_path(profile, path == DIRECT)
@@ -492,7 +520,13 @@ fn stream(
                         },
                         source,
                         profile,
-                        still,
+                        if path == MOBILE_PREVIEW {
+                            encoder::FrameKind::Preview
+                        } else if still {
+                            encoder::FrameKind::Still
+                        } else {
+                            encoder::FrameKind::Live
+                        },
                     ),
                 ) {
                     break;

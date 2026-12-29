@@ -29,21 +29,37 @@ class _ViewerSessionState extends State<ViewerSession> {
   _Sheet? _sheet;
   bool _collapsed = false;
   bool _paused = false;
+  bool _touchpad = false;
+  int _displayedRoute = 0;
 
   DesktopViewerService get service => widget.service;
+  bool get _previewing =>
+      service.previewing || _displayedRoute != service.pictureRoute;
   bool get _canControl =>
       service.controlling &&
       service.controlRequested &&
+      !_previewing &&
       !service.displayRequested;
   bool get _ready =>
       service.phase == ViewerPhase.watching && service.frame != null;
   String get _mode {
+    if (_previewing) {
+      if (service.displayRequested) {
+        return service.negotiating ? '副屏中转预览' : '副屏预览';
+      }
+      return service.negotiating ? '中转预览' : '仅预览';
+    }
     if (service.displayRequested) return '无线副屏';
     if (!_canControl) return '仅观看';
-    return _paused ? '操作已暂停' : '远程操作';
+    if (_paused) return '操作已暂停';
+    return _touchpad ? '触控板' : '远程操作';
   }
 
-  String get _path => service.direct ? '局域网直连' : '站点中转';
+  String get _path {
+    if (service.negotiating) return '尝试直连';
+    if (_previewing) return service.direct ? '切换至直连' : '切换至中转';
+    return service.direct ? '局域网直连' : '站点中转';
+  }
 
   @override
   void didChangeDependencies() {
@@ -110,6 +126,9 @@ class _ViewerSessionState extends State<ViewerSession> {
                 child: ViewerPicture(
                   service: service,
                   transform: _zoom,
+                  touchpad: _touchpad,
+                  onRouteDisplayed: (route) =>
+                      setState(() => _displayedRoute = route),
                   inputEnabled: _canControl &&
                       !_paused &&
                       _sheet == null &&
@@ -117,7 +136,7 @@ class _ViewerSessionState extends State<ViewerSession> {
                 ),
               ),
               if (_sheet == null) ...[
-                if (!_collapsed)
+                if (!_collapsed || _previewing)
                   Align(
                     alignment: Alignment.topLeft,
                     child: Padding(
@@ -182,6 +201,7 @@ class _ViewerSessionState extends State<ViewerSession> {
     final message = switch (service.phase) {
       ViewerPhase.connecting => '正在连接电脑…',
       ViewerPhase.waiting => '等待电脑同意$request…',
+      ViewerPhase.watching when service.negotiating => '电脑已同意，正在尝试局域网直连…',
       _ => '正在接收首帧…',
     };
     return Center(
@@ -198,8 +218,16 @@ class _ViewerSessionState extends State<ViewerSession> {
           const SizedBox(height: 10),
           Semantics(
               liveRegion: true,
-              child:
-                  Text(message, style: const TextStyle(color: Colors.white70))),
+              child: Text(message,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white70))),
+          if (service.phase == ViewerPhase.waiting || service.negotiating)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('优先直连，连接时可能经站点预览。',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white60, fontSize: 13)),
+            ),
           const SizedBox(height: 24),
           Tooltip(
             message: '取消连接',
@@ -248,11 +276,17 @@ class _ViewerSessionState extends State<ViewerSession> {
             padding: const EdgeInsets.symmetric(horizontal: 14),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
               Icon(
-                  service.direct
-                      ? Icons.wifi_rounded
-                      : Icons.cloud_queue_rounded,
+                  _previewing
+                      ? Icons.sync_rounded
+                      : service.direct
+                          ? Icons.wifi_rounded
+                          : Icons.cloud_queue_rounded,
                   size: 18,
-                  color: service.direct ? const Color(0xff76eab1) : _blue),
+                  color: _previewing
+                      ? const Color(0xffffcf84)
+                      : service.direct
+                          ? const Color(0xff76eab1)
+                          : _blue),
               const SizedBox(width: 8),
               Flexible(
                   child: Text('$_mode · $_path',
@@ -280,6 +314,16 @@ class _ViewerSessionState extends State<ViewerSession> {
           direction: axis,
           mainAxisSize: MainAxisSize.min,
           children: [
+            IconButton(
+              tooltip: _collapsed ? '展开工具栏' : '收起工具栏',
+              color: _blue,
+              icon: Icon(_collapsed
+                  ? Icons.more_horiz_rounded
+                  : side
+                      ? Icons.chevron_right_rounded
+                      : Icons.expand_more_rounded),
+              onPressed: () => setState(() => _collapsed = !_collapsed),
+            ),
             if (!_collapsed) ...[
               if (_canControl) ...[
                 IconButton(
@@ -288,6 +332,15 @@ class _ViewerSessionState extends State<ViewerSession> {
                   icon: Icon(
                       _paused ? Icons.play_arrow_rounded : Icons.pause_rounded),
                   onPressed: () => setState(() => _paused = !_paused),
+                ),
+                IconButton(
+                  tooltip: '操作方式',
+                  color: _touchpad ? const Color(0xff76eab1) : _blue,
+                  disabledColor: Colors.white30,
+                  icon: Icon(_touchpad
+                      ? Icons.mouse_outlined
+                      : Icons.touch_app_outlined),
+                  onPressed: _paused ? null : () => _open(_Sheet.details),
                 ),
                 IconButton(
                   tooltip: '键盘与快捷键',
@@ -303,10 +356,17 @@ class _ViewerSessionState extends State<ViewerSession> {
                 icon: const Icon(Icons.fit_screen_rounded),
                 onPressed: () => _zoom.value = Matrix4.identity(),
               ),
+              Padding(
+                padding: const EdgeInsets.all(4),
+                child: ColoredBox(
+                  color: _edge,
+                  child: SizedBox(width: side ? 22 : 1, height: side ? 1 : 22),
+                ),
+              ),
               IconButton(
                 tooltip: service.displayRequested
                     ? '结束副屏'
-                    : _canControl
+                    : service.controlRequested
                         ? '结束操作'
                         : '结束观看',
                 color: const Color(0xffffaaaa),
@@ -314,27 +374,58 @@ class _ViewerSessionState extends State<ViewerSession> {
                 onPressed: _close,
               ),
             ],
-            IconButton(
-              tooltip: _collapsed ? '展开工具栏' : '收起工具栏',
-              color: _blue,
-              icon: Icon(_collapsed
-                  ? Icons.more_horiz_rounded
-                  : side
-                      ? Icons.chevron_right_rounded
-                      : Icons.expand_more_rounded),
-              onPressed: () => setState(() => _collapsed = !_collapsed),
-            ),
           ],
         ),
       ),
     );
   }
 
+  Widget _inputMode(bool touchpad) {
+    final selected = _touchpad == touchpad;
+    return Expanded(
+      child: Semantics(
+        selected: selected,
+        child: TextButton(
+          onPressed: () => setState(() => _touchpad = touchpad),
+          style: TextButton.styleFrom(
+            foregroundColor: selected ? Colors.white : _blue,
+            backgroundColor:
+                selected ? const Color(0xff286be0) : Colors.transparent,
+            minimumSize: const Size(48, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Icon(touchpad ? Icons.mouse_outlined : Icons.touch_app_outlined,
+                size: 18),
+            const SizedBox(width: 6),
+            Flexible(child: Text(touchpad ? '触控板' : '屏幕触控')),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  String get _hint {
+    if (_previewing && service.controlRequested) {
+      return service.negotiating
+          ? '当前通过站点预览，连接就绪并收到新画面后即可操作电脑。'
+          : '连接切换期间仅可预览，收到新画面后才能操作电脑。';
+    }
+    if (!_canControl || _paused) {
+      return '双指捏合缩放，放大后拖动画面。当前不会向电脑发送键鼠输入。';
+    }
+    final gestures =
+        _touchpad ? '单指滑动移动指针，轻点单击。长按至指针变色后，松开右击，滑动拖拽。' : '轻点单击，单指拖动，长按右击。';
+    return '$gestures原始比例下双指上下滑动可滚动页面，捏合缩放，放大后双指平移。';
+  }
+
   Widget _details() => Material(
         color: _panel,
         borderRadius: BorderRadius.circular(20),
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 8, 12, 20),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
           child:
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
@@ -356,11 +447,18 @@ class _ViewerSessionState extends State<ViewerSession> {
               Text(reason,
                   style: const TextStyle(color: Colors.white70, height: 1.6)),
             const Divider(height: 28, color: _edge),
-            Text(
-                _canControl && !_paused
-                    ? '轻点单击，单指拖动，长按右击。原始比例下双指上下滑动可滚动页面，捏合缩放，放大后双指平移。'
-                    : '双指捏合缩放，放大后拖动画面。当前不会向电脑发送键鼠输入。',
-                style: const TextStyle(color: _light, height: 1.6)),
+            if (_canControl && !_paused) ...[
+              Container(
+                padding: const EdgeInsets.all(3),
+                decoration: BoxDecoration(
+                  color: Colors.white10,
+                  borderRadius: BorderRadius.circular(15),
+                ),
+                child: Row(children: [_inputMode(false), _inputMode(true)]),
+              ),
+              const SizedBox(height: 12),
+            ],
+            Text(_hint, style: const TextStyle(color: _light, height: 1.6)),
           ]),
         ),
       );

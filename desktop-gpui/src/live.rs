@@ -620,6 +620,11 @@ impl Desktop {
             {
                 self.deliver_input(Input::Text { text }, cx);
             }
+            Update::MobilePreview(sid) if sid == self.live.sid && self.live.mobile.mobile_lan => {
+                if let Some(host) = &self.live.sharing {
+                    host.preview();
+                }
+            }
             Update::Path(sid, path) if sid == self.live.sid => {
                 if let Some(host) = &self.live.sharing {
                     host.path(path);

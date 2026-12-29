@@ -100,13 +100,20 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
       controlRequested &&
       phase == ViewerPhase.watching &&
       frame != null &&
-      !_negotiating &&
+      !previewing &&
       _sid != null &&
       _link != null &&
       !_disposed;
   MobileLan? _lan;
   bool _lanSupported = false;
   bool _negotiating = false;
+  bool get negotiating => _negotiating;
+  bool _awaitingRouteFrame = false;
+  int _pictureRoute = 0;
+  // Advances with the first valid JPEG on a new path, never with a notice
+  // alone. The canvas can still be displaying the previous path while decoding.
+  int get pictureRoute => _pictureRoute;
+  bool get previewing => frame != null && (_negotiating || _awaitingRouteFrame);
   bool _direct = false;
   bool get direct => _direct;
   String? _routeReason;
@@ -408,7 +415,8 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
           if (data is String) {
             if (data.length > 4096) throw invalidResponse;
             _signal(jsonDecode(data) as Map<String, dynamic>);
-          } else if (!_negotiating && !_direct) {
+          } else if (!_direct) {
+            // An approved relay preview is read-only during LAN negotiation.
             _picture(data as List<int>);
           }
         } catch (_) {
@@ -619,7 +627,9 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
           _direct = connected;
           _routeReason = reason;
           _resetInput();
-          latestFrame.value = null;
+          // Keep this session's last picture until the selected path delivers.
+          // Never use its coordinates for input on a different connection.
+          _awaitingRouteFrame = true;
           if (!connected) {
             // Relay is final for this SID. Delayed callbacks from the old
             // transport must never re-enable its input, pictures or profile.
@@ -643,6 +653,7 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
       _lan = null;
       link.close();
       _negotiating = false;
+      _awaitingRouteFrame = true;
       _routeReason = '无法建立直连，已切换到中转';
       try {
         _send({'type': 'relay', 'sid': sid});
@@ -667,10 +678,12 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
       invalidPicture();
       return;
     }
-    final first = frame == null;
+    final first = frame == null || _awaitingRouteFrame;
+    if (_awaitingRouteFrame && frame != null) _pictureRoute++;
+    _awaitingRouteFrame = false;
     latestFrame.value = jpeg;
     if (first) {
-      _deadline?.cancel();
+      if (!_negotiating) _deadline?.cancel();
       notifyListeners();
     }
   }
@@ -699,7 +712,8 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
     _lan?.close();
     _lan = null;
     _mode = _Mode.watch;
-    _lanSupported = _direct = _negotiating = false;
+    _lanSupported = _direct = _negotiating = _awaitingRouteFrame = false;
+    _pictureRoute = 0;
     _routeReason = null;
     _deadline?.cancel();
     _heartbeat?.cancel();

@@ -14,7 +14,14 @@ use std::{
 
 const MAX_JPEG: usize = 1024 * 1024;
 const DETAIL_QUALITY: u8 = 85;
-type Frame = (Arc<RgbImage>, u8, Option<(u32, u32)>, Profile, bool);
+// A preview remains read-only even if the route changes during encoding.
+#[derive(Clone, Copy)]
+pub(super) enum FrameKind {
+    Live,
+    Still,
+    Preview,
+}
+type Frame = (Arc<RgbImage>, u8, Option<(u32, u32)>, Profile, FrameKind);
 
 pub(super) fn bounded(p: Profile, modern: bool) -> Profile {
     if !modern {
@@ -162,7 +169,8 @@ pub(super) fn run(
     let mut updates = updates::Sender::default();
     #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
     let mut video = avc::Motion::default();
-    while let Ok((rgb, quality, source, profile, still)) = frames.recv_blocking() {
+    while let Ok((rgb, quality, source, profile, kind)) = frames.recv_blocking() {
+        let still = matches!(kind, FrameKind::Still);
         if input.is_closed() || out.is_closed() || frames.is_closed() {
             break;
         }
@@ -287,7 +295,12 @@ pub(super) fn run(
         }
         // A dropped final frame after a profile switch must not leave
         // a stationary viewer stuck on the previous dimensions.
-        match out.try_send(Outbound::Frame(packet)) {
+        let message = if matches!(kind, FrameKind::Preview) {
+            Outbound::Preview(packet)
+        } else {
+            Outbound::Frame(packet)
+        };
+        match out.try_send(message) {
             Ok(()) => {
                 let mut rate = flow.rate.lock().unwrap_or_else(|e| e.into_inner());
                 if predictive {
@@ -690,7 +703,13 @@ mod tests {
         let mut pressure = Pressure::default();
         let p = Profile::default();
         let start = Instant::now();
-        let frame = (Arc::new(RgbImage::new(2, 2)), p.quality, None, p, false);
+        let frame = (
+            Arc::new(RgbImage::new(2, 2)),
+            p.quality,
+            None,
+            p,
+            FrameKind::Live,
+        );
         for i in 0..120 {
             let now = start + Duration::from_millis(i * 50);
             assert!(pressure.submit(&tx, frame.clone()));
@@ -937,7 +956,7 @@ mod tests {
             74,
             None,
             Profile::default(),
-            false,
+            FrameKind::Live,
         ))
         .unwrap();
         std::thread::scope(|scope| {
@@ -964,7 +983,7 @@ mod tests {
             74,
             None,
             Profile::default(),
-            false,
+            FrameKind::Live,
         ))
         .unwrap();
         input.close();

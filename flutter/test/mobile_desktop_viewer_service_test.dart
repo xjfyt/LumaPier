@@ -3,8 +3,11 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/material.dart' show ListenableBuilder, MaterialApp;
 import 'package:flutter_hbb/mobile/desktop_viewer/desktop_viewer_service.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/mobile_lan.dart';
+import 'package:flutter_hbb/mobile/desktop_viewer/viewer_session.dart';
+import 'package:flutter_hbb/mobile/desktop_viewer/viewer_touch.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/viewer_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -424,14 +427,28 @@ void main() {
     site.start(control: !display, display: display);
   }
 
-  test('LAN owns input and frames only until relay or revocation', () async {
+  test('a preview stays visible but read-only until the next route delivers',
+      () async {
     await startLan();
     site.frame();
-    expect(viewer.frame, isNull);
+    final preview = viewer.frame;
+    expect(viewer.negotiating, isTrue);
+    expect(viewer.previewing, isTrue);
+    viewer.key('shift', true);
+    expect(viewer.text('等待'), isFalse);
     route(true, null);
+    expect(viewer.negotiating, isFalse);
+    expect(viewer.previewing, isTrue);
+    expect(viewer.frame, same(preview));
+    expect(viewer.controlling, isFalse);
+    expect(lan.inputs, isEmpty);
+    expect(site.sent.where((m) => m['type'] == 'input'), isEmpty);
     final jpeg = img.encodeJpg(img.Image(width: 16, height: 8));
     final packet = Uint8List.fromList([...ascii.encode(_sid), ...jpeg]);
     arrive(packet);
+    final direct = viewer.frame;
+    expect(direct, jpeg);
+    expect(viewer.previewing, isFalse);
     expect(viewer.direct, isTrue);
     viewer.key('shift', true);
     expect(lan.inputs.single['event'],
@@ -441,10 +458,11 @@ void main() {
     expect(
         site.sent.where((m) => m['type'] == 'profile').single['height'], 720);
     site.signal({'type': 'relay', 'sid': _sid});
-    expect(viewer.frame, isNull);
+    expect(viewer.frame, same(direct));
+    expect(viewer.controlling, isFalse);
     expect(viewer.direct, isFalse);
     arrive(packet);
-    expect(viewer.frame, isNull);
+    expect(viewer.frame, same(direct));
     site.frame();
     viewer.key('shift', false);
     viewer.move(0, 1);
@@ -455,6 +473,42 @@ void main() {
     expect(viewer.direct, isFalse);
     expect(viewer.frame, isNull);
     expect(viewer.controlling, isFalse);
+  });
+
+  testWidgets(
+      'cutover keeps touch and keyboard locked until the new picture is shown',
+      (tester) async {
+    await startLan();
+    site.frame();
+    await tester.pumpWidget(MaterialApp(
+        home: ListenableBuilder(
+            listenable: viewer,
+            builder: (_, __) => ViewerSession(service: viewer))));
+    ViewerTouch canvas() =>
+        tester.widget<ViewerTouch>(find.byType(ViewerTouch));
+    Future<void> waitForWidth(double width) async {
+      final wait = Stopwatch()..start();
+      while (canvas().sourceSize.width != width && wait.elapsed.inSeconds < 5) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump();
+      }
+      expect(canvas().sourceSize.width, width);
+    }
+
+    await waitForWidth(32);
+    route(true, null);
+    final jpeg = img.encodeJpg(img.Image(width: 16, height: 8));
+    arrive(Uint8List.fromList([...ascii.encode(_sid), ...jpeg]));
+    await tester.pump();
+    expect(canvas().enabled, isFalse);
+    expect(find.byTooltip('键盘与快捷键'), findsNothing);
+    await waitForWidth(16);
+    await tester.pump();
+    expect(canvas().enabled, isTrue);
+    expect(find.byTooltip('键盘与快捷键'), findsOneWidget);
+    viewer.stop();
+    await tester.pump();
   });
 
   test('only a direct second display upgrades to 1080p once, then reverts',
@@ -484,18 +538,35 @@ void main() {
     expect((image.width, image.height), (1920, 1080));
     image.dispose();
     codec.dispose();
+    final direct = viewer.frame;
     site.signal({'type': 'relay', 'sid': _sid});
-    expect(viewer.frame, isNull);
+    expect(viewer.frame, same(direct));
     expect(profiles, hasLength(3));
     expect(profiles.last, profiles.first);
     route(true, null);
     arrive(packet);
-    expect(viewer.frame, isNull);
+    expect(viewer.frame, same(direct));
     expect(viewer.direct, isFalse);
     expect(profiles, hasLength(3));
     site.frame();
-    expect(viewer.frame, isNotNull);
+    expect(viewer.frame, isNot(same(direct)));
+    expect(viewer.previewing, isFalse);
     expect(viewer.controlling, isFalse);
+  });
+
+  testWidgets('a preview does not mask a missing first frame after fallback',
+      (tester) async {
+    await startLan(display: true);
+    await tester.pump(const Duration(milliseconds: 250));
+    site.frame();
+    final preview = viewer.frame;
+    expect(preview, isNotNull);
+    await tester.pump(const Duration(seconds: 4));
+    expect(site.sent.last['type'], 'relay');
+    expect(viewer.frame, same(preview));
+    await tester.pump(const Duration(seconds: 15));
+    expect(viewer.frame, isNull);
+    expect(viewer.error, contains('切换连接'));
   });
 
   test('a failed direct negotiation never raises the relay budget', () async {
