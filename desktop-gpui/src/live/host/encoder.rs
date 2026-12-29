@@ -884,7 +884,12 @@ mod tests {
 
     #[test]
     fn noisy_hd_and_qhd_keep_all_pixels_within_the_wire_budget() {
-        for (width, height, quality) in [(1920, 1080, 80), (1920, 1080, 95), (2560, 1440, 95)] {
+        for (width, height, quality) in [
+            (1920, 1080, 80),
+            (1080, 1920, 80),
+            (1920, 1080, 95),
+            (2560, 1440, 95),
+        ] {
             let sid = "00000000-0000-0000-0000-000000000001";
             let mut image = RgbImage::new(width, height);
             let mut state = 1u32;

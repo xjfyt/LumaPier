@@ -4,6 +4,17 @@ use ::windows::core::PCWSTR;
 
 const ERROR: &str = "无法读取已选副屏，请检查扩展模式和桌面锁定状态";
 
+fn output_size((w, h): (i32, i32), ceiling: (u32, u32)) -> (i32, i32) {
+    // The mobile profile describes a landscape box. Match its long edge to
+    // the leased output without rotating pixels or increasing the budget.
+    let bounds = if h > w {
+        (ceiling.1, ceiling.0)
+    } else {
+        ceiling
+    };
+    fit(w, h, bounds)
+}
+
 pub(super) fn frame(
     lease: &ScreenLease,
     surface: &mut Option<Surface>,
@@ -41,7 +52,7 @@ pub(super) fn frame(
         return Err(ERROR.into());
     }
 
-    let output = fit(size.0, size.1, ceiling);
+    let output = output_size(size, ceiling);
     if surface.as_ref().is_none_or(|s| s.size != output) {
         let mut next = Surface::capture(screen.dc, size, output).map_err(|_| ERROR)?;
         next.origin = origin;
@@ -63,6 +74,17 @@ pub(super) fn frame(
 mod tests {
     use super::*;
     use ::windows::Win32::Foundation::COLORREF;
+
+    #[test]
+    fn extension_fits_the_route_budget_in_the_selected_orientation() {
+        let direct = (1920, 1080);
+        let relay = (1280, 720);
+        assert_eq!(output_size((1080, 1920), direct), (1080, 1920));
+        assert_eq!(output_size((1080, 1920), relay), (720, 1280));
+        assert_eq!(output_size((1200, 1600), direct), (1080, 1440));
+        assert_eq!(output_size((480, 800), relay), (480, 800));
+        assert_eq!(output_size((3840, 2160), direct), (1920, 1080));
+    }
 
     #[test]
     fn named_output_blits_from_local_zero_and_reuses_unchanged_pixels() {
@@ -102,7 +124,7 @@ mod tests {
         assert_eq!(local_point((0, 0), origin, size), None);
         assert_eq!(local_point((-100, 840), origin, size), None);
         let (x, y) = local_point((-1020, 300), origin, size).unwrap();
-        let output = fit(size.0, size.1, (1280, 720));
+        let output = output_size(size, (1280, 720));
         assert_eq!(cursor_axis(x, 12, 48, size.0, output.0), (592, 32));
         assert_eq!(cursor_axis(y, 12, 48, size.1, output.1), (352, 32));
         assert_eq!(

@@ -131,7 +131,10 @@ impl Choice {
 }
 
 #[derive(IntoElement)]
-pub(super) struct DisplayMap;
+pub(super) struct DisplayMap {
+    #[cfg(windows)]
+    pub(super) outputs: Option<super::Outputs>,
+}
 impl RenderOnce for DisplayMap {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let screens = inventory(cx);
@@ -260,6 +263,10 @@ impl RenderOnce for DisplayMap {
             info = info.child(hint("系统未提供可用的显示区域"));
         }
         panel = panel.child(info);
+        #[cfg(windows)]
+        if let Some(outputs) = self.outputs {
+            panel = panel.child(hint(outputs.description(current.id, current.primary)));
+        }
         if overlapping {
             panel = panel.child(hint(
                 "逻辑区域重叠，可能使用了镜像或不同缩放比例。请按编号切换查看。",

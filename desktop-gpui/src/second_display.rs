@@ -66,6 +66,12 @@ impl std::fmt::Debug for Screen {
 }
 
 impl Screen {
+    // GPUI's Windows DisplayId uses HMONITOR, independent of DPI scaling.
+    #[cfg(windows)]
+    pub(crate) fn monitor_id(&self) -> u64 {
+        self.monitor as u64
+    }
+
     fn label(&self) -> String {
         format!("{} 号屏 · {} × {}", self.number, self.width, self.height)
     }
