@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
+import 'mobile_lan.dart';
+
 class ViewerFailure implements Exception {
   const ViewerFailure(this.message, {this.expired = false});
   final String message;
@@ -13,7 +15,7 @@ class ViewerFailure implements Exception {
 }
 
 const invalidResponse = ViewerFailure('站点返回的信息不完整，请确认服务端版本');
-const _unsupported = ViewerFailure('当前站点未开放移动观看，请确认权限和服务端版本');
+const _unsupported = ViewerFailure('当前站点未开放移动连接，请确认权限和服务端版本');
 const _timeout = Duration(seconds: 15);
 
 Uri viewerSite(String input) {
@@ -33,10 +35,23 @@ Uri viewerSite(String input) {
 }
 
 class ViewerLink {
-  const ViewerLink(this.events, this.send, this.close);
+  const ViewerLink(this.events, this.send, this.close,
+      {Future<void> Function(Uint8List)? sendBinary})
+      : _sendBinary = sendBinary;
   final Stream<dynamic> events;
   final void Function(String) send;
   final Future<void> Function() close;
+  final Future<void> Function(Uint8List)? _sendBinary;
+
+  Future<void> sendBinary(Uint8List bytes) async {
+    final write = _sendBinary;
+    if (write == null ||
+        bytes.length <= 36 ||
+        bytes.length > 36 + 1024 * 1024) {
+      throw const ViewerFailure('本次连接不能发送此画面');
+    }
+    await write(bytes);
+  }
 }
 
 // The WebSocket upgrade is an authenticated GET. Disable redirects here just
@@ -63,10 +78,12 @@ class _UpgradeClient implements HttpClient {
 }
 
 class ViewerTransport {
+  bool get supportsMobileLan => MobileLan.supported;
+
   String get platform {
     if (Platform.isAndroid) return 'Android';
     if (Platform.isIOS) return 'iOS';
-    throw const ViewerFailure('请使用 Android 或 iOS 客户端观看');
+    throw const ViewerFailure('请使用 Android 或 iOS 客户端连接');
   }
 
   // Only the installation UUID persists. It is scoped to this site and
@@ -83,7 +100,7 @@ class ViewerTransport {
           .hasMatch(saved)) {
         return saved;
       }
-      throw const ViewerFailure('本机观看标识不可用，请检查应用存储');
+      throw const ViewerFailure('本机连接标识不可用，请检查应用存储');
     }
     final id = uuid.v4();
     await file.writeAsString(id, flush: true);
@@ -141,7 +158,14 @@ class ViewerTransport {
     return data;
   }
 
-  Future<ViewerLink> connect(Uri site, String bearer) async {
+  Future<ViewerLink> connect(Uri site, String bearer) =>
+      _openLink(site, bearer, host: false);
+
+  Future<ViewerLink> connectAndroidHost(Uri site, String bearer) =>
+      _openLink(site, bearer, host: true);
+
+  Future<ViewerLink> _openLink(Uri site, String bearer,
+      {required bool host}) async {
     final client = _client();
     try {
       final uri = site.replace(scheme: 'wss', path: '/api/desktop/live');
@@ -150,17 +174,52 @@ class ViewerTransport {
         headers: {
           HttpHeaders.authorizationHeader: 'Bearer $bearer',
           'x-lumapier-desktop': '2',
+          if (host) 'x-lumapier-android-host': '1',
+          if (!host) 'x-lumapier-mobile-control': '1',
+          if (!host) 'x-lumapier-display': '1',
+          if (supportsMobileLan) 'x-lumapier-mobile-lan': '1',
         },
         customClient: _UpgradeClient(client),
         compression: CompressionOptions.compressionOff,
       ).timeout(_timeout);
-      return ViewerLink(socket, socket.add, () async {
+      // WebSocket.addStream owns the sink until its Future completes. Keep
+      // only one Android frame in flight and serialize short control messages.
+      final pending = <String>[];
+      bool closed = false;
+      Future<void>? writing;
+      void send(String value) {
+        if (closed || pending.length >= 16) throw const ViewerFailure('连接不可用');
+        if (writing == null) {
+          socket.add(value);
+        } else {
+          pending.add(value);
+        }
+      }
+
+      Future<void> write(Uint8List frame) async {
+        if (closed || writing != null) throw const ViewerFailure('画面发送繁忙');
         try {
+          writing = socket.addStream(Stream.value(frame));
+          await writing!.timeout(const Duration(seconds: 5));
+          for (final value in pending) {
+            socket.add(value);
+          }
+        } finally {
+          pending.clear();
+          writing = null;
+        }
+      }
+
+      return ViewerLink(socket, send, () async {
+        if (closed) return;
+        closed = true;
+        try {
+          await writing?.timeout(const Duration(seconds: 2));
           await socket.close().timeout(const Duration(seconds: 2));
         } finally {
           client.close(force: true);
         }
-      });
+      }, sendBinary: host ? write : null);
     } catch (_) {
       client.close(force: true);
       rethrow;

@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_hbb/mobile/desktop_viewer/desktop_viewer_service.dart';
+import 'package:flutter_hbb/mobile/desktop_viewer/mobile_lan.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/viewer_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -14,7 +16,9 @@ const _sid = '00000000-0000-4000-8000-000000000003';
 
 class _Site extends ViewerTransport {
   @override
-  String get platform => 'iOS';
+  String platform = 'iOS';
+  @override
+  bool supportsMobileLan = false;
   @override
   Future<String> installation(Uri site) async => _sid;
 
@@ -95,21 +99,55 @@ class _Site extends ViewerTransport {
     });
   }
 
+  @override
+  Future<ViewerLink> connectAndroidHost(Uri site, String bearer) =>
+      connect(site, bearer);
+
   void signal(Map<String, Object> data) => events.add(jsonEncode(data));
 
-  void invite() {
-    signal({'type': 'ready', 'id': _local, 'viewer': true});
+  void invite({bool modern = false}) {
+    signal({
+      'type': 'ready',
+      'id': _local,
+      'viewer': true,
+      if (modern) 'mobile_control': true,
+      if (modern) 'display': true,
+      if (supportsMobileLan) 'mobile_lan': true
+    });
     signal({'type': 'waiting', 'sid': _sid});
   }
 
-  void start() {
-    invite();
-    signal({'type': 'started', 'sid': _sid, 'same': true, 'v': 2});
+  void start({bool control = false, bool display = false}) {
+    invite(modern: control || display);
+    signal({
+      'type': 'started',
+      'sid': _sid,
+      'same': true,
+      'v': 2,
+      if (control || display) 'mobile': true,
+      if (control) 'control': true,
+      if (display) 'display': true,
+      if (supportsMobileLan) 'mobile_lan': true
+    });
   }
 
   void frame({String sid = _sid}) {
     final bytes = img.encodeJpg(img.Image(width: 32, height: 20));
     events.add(Uint8List.fromList([...ascii.encode(sid), ...bytes]));
+  }
+}
+
+class _Direct extends MobileLan {
+  _Direct(
+      {required super.sid,
+      required super.sendSignal,
+      required super.onFrame,
+      required super.onRoute});
+  final inputs = <Map<String, Object>>[];
+  @override
+  bool input(Map<String, Object> message) {
+    inputs.add(message);
+    return true;
   }
 }
 
@@ -194,12 +232,301 @@ void main() {
     expect(viewer.frame, isNull);
     site.frame();
     expect(viewer.frame, isNotEmpty);
+    viewer.key('a', true);
+    viewer.move(.5, .5);
+    expect(viewer.text('你好'), isFalse);
     viewer.background();
     expect(viewer.frame, isNull);
     expect(viewer.target, isNull);
     expect(viewer.phase, ViewerPhase.directory);
     expect(site.closed, isTrue);
     expect(site.sent.map((m) => m['type']), ['call', 'profile', 'end']);
+  });
+
+  test('old servers cannot turn a control call into a watch', () async {
+    await login();
+    await viewer.control(viewer.devices.single);
+    site.signal({'type': 'ready', 'viewer': true, 'id': _local});
+    expect(site.sent, isEmpty);
+    expect(site.closed, isTrue);
+    expect(viewer.phase, ViewerPhase.directory);
+  });
+
+  test('a control call needs host consent for the exact mode', () async {
+    await login();
+    await viewer.control(viewer.devices.single);
+    site.invite(modern: true);
+    site.signal(
+        {'type': 'started', 'v': 2, 'same': true, 'mobile': true, 'sid': _sid});
+    expect(viewer.controlling, isFalse);
+    expect(site.sent.map((m) => m['type']), ['call', 'end']);
+  });
+
+  test('a display invite never falls back to viewing the primary screen',
+      () async {
+    await login();
+    await viewer.display(viewer.devices.single);
+    site.invite(modern: true);
+    site.signal(
+        {'type': 'started', 'v': 2, 'same': true, 'mobile': true, 'sid': _sid});
+    expect(viewer.phase, ViewerPhase.directory);
+    expect(site.sent.map((m) => m['type']), ['call', 'end']);
+  });
+
+  test('a missing display is not reported as a personal rejection', () async {
+    await login();
+    await viewer.display(viewer.devices.single);
+    site.invite(modern: true);
+    site.signal({'type': 'ended', 'sid': _sid, 'reason': 'declined'});
+    expect(viewer.phase, ViewerPhase.directory);
+    expect(viewer.error, contains('扩展屏'));
+    expect(site.sent, hasLength(1));
+  });
+
+  test('secondary display requests watch and cannot submit input', () async {
+    await login();
+    await viewer.display(viewer.devices.single);
+    site.start(display: true);
+    site.frame();
+    expect(viewer.displayRequested, isTrue);
+    expect(viewer.frame, isNotEmpty);
+    viewer.button(.5, .5, 0, true);
+    viewer.scroll(.5, .5, 1);
+    viewer.key('shift', true);
+    expect(viewer.text('测试'), isFalse);
+    expect(site.sent.first,
+        {'type': 'call', 'id': _remote, 'watch': true, 'display': true});
+    expect(site.sent.map((m) => m['type']), ['call', 'profile']);
+  });
+
+  test('control requires the first frame and releases held input on exit',
+      () async {
+    await login();
+    await viewer.control(viewer.devices.single);
+    site.start(control: true);
+    expect(site.sent.first, {'type': 'call', 'id': _remote, 'watch': false});
+    expect(viewer.controlling, isFalse);
+    viewer.key('a', true);
+    viewer.button(.5, .5, 0, true);
+    expect(viewer.text('测试'), isFalse);
+    site.frame();
+    expect(viewer.controlling, isTrue);
+    viewer.move(double.nan, 0);
+    viewer.move(.5, 1);
+    viewer.scroll(0, 1, -30);
+    viewer.key('invalid', true);
+    viewer.key('control', true);
+    viewer.button(.5, .5, 1, true);
+    viewer.background();
+    viewer.move(1, 1);
+    final inputs = site.sent.where((m) => m['type'] == 'input');
+    expect(inputs.every((m) => m['sid'] == _sid), isTrue);
+    expect(inputs.map((m) => m['event']), [
+      {'kind': 'move', 'x': 32768, 'y': 65535},
+      {'kind': 'scroll', 'x': 0, 'y': 65535, 'delta': -10},
+      {'kind': 'key', 'key': 'control', 'down': true},
+      {'kind': 'button', 'button': 1, 'down': true, 'x': 32768, 'y': 32768},
+      {'kind': 'release'},
+    ]);
+    expect(site.sent.last, {'type': 'end', 'sid': _sid});
+    expect(viewer.controlling, isFalse);
+    expect(viewer.frame, isNull);
+  });
+
+  test('text uses UTF-8 length and a per-session limit without storing text',
+      () async {
+    await login();
+    await viewer.control(viewer.devices.single);
+    site.start(control: true);
+    site.frame();
+    for (final invalid in [
+      '',
+      'a\nb',
+      '\u061c',
+      '\u200e',
+      '\u202e',
+      '\ud800',
+      '汉' * 86
+    ]) {
+      expect(viewer.text(invalid), isFalse);
+    }
+    expect(viewer.text('${'汉' * 85}a'), isTrue);
+    for (int i = 0; i < 7; i++) {
+      expect(viewer.text('你好'), isTrue);
+    }
+    expect(viewer.text('第九条'), isFalse);
+    expect(site.sent.where((m) => m['type'] == 'text'), hasLength(8));
+    expect(site.sent.last, {'type': 'text', 'sid': _sid, 'text': '你好'});
+  });
+
+  late _Direct lan;
+  late void Function(bool, String?) route;
+  late void Function(Uint8List) arrive;
+  Future<void> startLan({bool display = false}) async {
+    viewer.dispose();
+    viewer = DesktopViewerService(
+        transport: site,
+        lanFactory: ({
+          required sid,
+          required sendSignal,
+          required onFrame,
+          required onRoute,
+        }) {
+          route = onRoute;
+          arrive = onFrame;
+          return lan = _Direct(
+              sid: sid,
+              sendSignal: sendSignal,
+              onFrame: onFrame,
+              onRoute: onRoute);
+        });
+    site.supportsMobileLan = true;
+    await login();
+    if (display) {
+      await viewer.display(viewer.devices.single);
+    } else {
+      await viewer.control(viewer.devices.single);
+    }
+    site.start(control: !display, display: display);
+  }
+
+  test('LAN owns input and frames only until relay or revocation', () async {
+    await startLan();
+    site.frame();
+    expect(viewer.frame, isNull);
+    route(true, null);
+    final jpeg = img.encodeJpg(img.Image(width: 16, height: 8));
+    final packet = Uint8List.fromList([...ascii.encode(_sid), ...jpeg]);
+    arrive(packet);
+    expect(viewer.direct, isTrue);
+    viewer.key('shift', true);
+    expect(lan.inputs.single['event'],
+        {'kind': 'key', 'key': 'shift', 'down': true});
+    expect(viewer.text('你好'), isTrue);
+    expect(site.sent.last['type'], 'text');
+    expect(
+        site.sent.where((m) => m['type'] == 'profile').single['height'], 720);
+    site.signal({'type': 'relay', 'sid': _sid});
+    expect(viewer.frame, isNull);
+    expect(viewer.direct, isFalse);
+    arrive(packet);
+    expect(viewer.frame, isNull);
+    site.frame();
+    viewer.key('shift', false);
+    viewer.move(0, 1);
+    expect(site.sent.where((m) => m['type'] == 'input'), hasLength(1));
+    await site.events.close();
+    arrive(packet);
+    route(true, null);
+    expect(viewer.direct, isFalse);
+    expect(viewer.frame, isNull);
+    expect(viewer.controlling, isFalse);
+  });
+
+  test('only a direct second display upgrades to 1080p once, then reverts',
+      () async {
+    await startLan(display: true);
+    final profiles = site.sent.where((m) => m['type'] == 'profile');
+    expect(profiles.single['height'], 720);
+    route(true, null);
+    route(true, null);
+    expect(profiles, hasLength(2));
+    expect(profiles.last, {
+      'type': 'profile',
+      'sid': _sid,
+      'height': 1080,
+      'quality': 80,
+      'fps': 15,
+      'mbps': 0,
+      'auto': true
+    });
+    final jpeg =
+        img.encodeJpg(img.Image(width: 1920, height: 1080), quality: 80);
+    final packet = Uint8List.fromList([...ascii.encode(_sid), ...jpeg]);
+    arrive(packet);
+    site.frame(); // An old relay picture must not replace the direct picture.
+    final codec = await ui.instantiateImageCodec(viewer.frame!);
+    final image = (await codec.getNextFrame()).image;
+    expect((image.width, image.height), (1920, 1080));
+    image.dispose();
+    codec.dispose();
+    site.signal({'type': 'relay', 'sid': _sid});
+    expect(viewer.frame, isNull);
+    expect(profiles, hasLength(3));
+    expect(profiles.last, profiles.first);
+    route(true, null);
+    arrive(packet);
+    expect(viewer.frame, isNull);
+    expect(viewer.direct, isFalse);
+    expect(profiles, hasLength(3));
+    site.frame();
+    expect(viewer.frame, isNotNull);
+    expect(viewer.controlling, isFalse);
+  });
+
+  test('a failed direct negotiation never raises the relay budget', () async {
+    await startLan(display: true);
+    site.signal({'type': 'relay', 'sid': _sid});
+    route(true, null);
+    expect(
+        site.sent.where((m) => m['type'] == 'profile').single['height'], 720);
+    expect(viewer.direct, isFalse);
+  });
+
+  test('a direct display keeps the one MiB JPEG limit', () async {
+    await startLan(display: true);
+    route(true, null);
+    final oversized = Uint8List(36 + 1024 * 1024 + 1);
+    oversized.setRange(0, 36, ascii.encode(_sid));
+    arrive(oversized);
+    expect(viewer.phase, ViewerPhase.directory);
+    expect(viewer.frame, isNull);
+    expect(site.closed, isTrue);
+  });
+
+  test('Android receiving excludes outbound calls and ends on logout',
+      () async {
+    site.platform = 'Android';
+    await login();
+    final host = await viewer.connectAndroidHost();
+    expect(viewer.hosting, isTrue);
+    expect(viewer.localId, _local);
+    viewer.background();
+    expect(viewer.hosting, isTrue);
+    await viewer.control(viewer.devices.single);
+    expect(viewer.phase, ViewerPhase.directory);
+    expect(site.sent, isEmpty);
+    await viewer.signOut();
+    expect(site.closed, isTrue);
+    expect(viewer.hosting, isFalse);
+    expect(viewer.localId, isNull);
+    expect(() => host.send('{}'), throwsA(isA<ViewerFailure>()));
+  });
+
+  test('receiving is Android only and delayed connections cannot revive it',
+      () async {
+    await login();
+    await expectLater(
+        viewer.connectAndroidHost(), throwsA(isA<ViewerFailure>()));
+    expect(viewer.hosting, isFalse);
+    site.platform = 'Android';
+    site.delayConnect = Completer<void>();
+    final pending = viewer.connectAndroidHost();
+    expect(viewer.hosting, isTrue);
+    viewer.endAndroidHost();
+    site.delayConnect!.complete();
+    await expectLater(pending, throwsA(isA<ViewerFailure>()));
+    expect(site.closed, isTrue);
+    expect(viewer.hosting, isFalse);
+    expect(site.sent, isEmpty);
+  });
+
+  test('a conflicting host role cannot start a viewer call', () async {
+    await watch();
+    site.signal(
+        {'type': 'ready', 'viewer': true, 'id': _local, 'android_host': true});
+    expect(site.sent, isEmpty);
+    expect(site.closed, isTrue);
   });
 
   test('a declined invitation closes without entering the viewer', () async {

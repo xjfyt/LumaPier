@@ -3,7 +3,10 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'mobile_lan.dart';
 import 'viewer_transport.dart';
+
+part 'viewer_input.dart';
 
 enum ViewerPhase {
   signedOut,
@@ -32,14 +35,26 @@ String _id(dynamic value) {
   return value;
 }
 
-const _disconnected = '观看连接已断开，请重新发起邀请';
+const _disconnected = '桌面连接已断开，请重新发起邀请';
 
-/// A mobile viewer has its own login, directory and live link. It has no
-/// incoming sessions, control channel, or fallback to the RustDesk identity.
-class DesktopViewerService extends ChangeNotifier {
-  DesktopViewerService({ViewerTransport? transport})
-      : _transport = transport ?? ViewerTransport();
+enum _Mode { watch, control, display }
+
+typedef ViewerLanFactory = MobileLan Function({
+  required String sid,
+  required void Function(Map<String, Object>) sendSignal,
+  required void Function(Uint8List) onFrame,
+  required void Function(bool, String?) onRoute,
+});
+
+/// Registration is shared by two mutually exclusive live roles. Neither
+/// role reuses the RustDesk identity or persists its bearer token.
+class DesktopViewerService extends ChangeNotifier with _ViewerInput {
+  DesktopViewerService(
+      {ViewerTransport? transport, ViewerLanFactory? lanFactory})
+      : _transport = transport ?? ViewerTransport(),
+        _lanFactory = lanFactory ?? MobileLan.new;
   final ViewerTransport _transport;
+  final ViewerLanFactory _lanFactory;
   final latestFrame = ValueNotifier<Uint8List?>(null);
   Uint8List? get frame => latestFrame.value;
   int get generation => _epoch;
@@ -58,6 +73,32 @@ class DesktopViewerService extends ChangeNotifier {
   String? _secret;
   String? _guid;
   String? _local;
+  String? get localId => _local;
+  int _hostEpoch = 0;
+  ViewerLink? _host;
+  bool _hosting = false;
+  bool get hosting => _hosting;
+  _Mode _mode = _Mode.watch;
+  bool get controlRequested => _mode == _Mode.control;
+  bool get displayRequested => _mode == _Mode.display;
+  bool _controlGranted = false;
+  @override
+  bool get controlling =>
+      _controlGranted &&
+      controlRequested &&
+      phase == ViewerPhase.watching &&
+      frame != null &&
+      !_negotiating &&
+      _sid != null &&
+      _link != null &&
+      !_disposed;
+  MobileLan? _lan;
+  bool _lanSupported = false;
+  bool _negotiating = false;
+  bool _direct = false;
+  bool get direct => _direct;
+  String? _routeReason;
+  String? get routeReason => _routeReason;
   ViewerLink? _link;
   StreamSubscription<dynamic>? _events;
   String? _sid;
@@ -254,13 +295,68 @@ class DesktopViewerService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> watch(ViewerDevice device) async {
+  /// Gets a role-limited live link without exposing the viewer credentials.
+  Future<ViewerLink> connectAndroidHost() async {
     if (_disposed ||
         busy ||
+        _hosting ||
+        phase != ViewerPhase.directory ||
+        _local == null ||
+        _token == null ||
+        _transport.platform != 'Android') {
+      throw const ViewerFailure('当前无法接听，请先在 Android 登录并结束其他连接');
+    }
+    final epoch = ++_hostEpoch;
+    _hosting = true;
+    notifyListeners();
+    try {
+      final link =
+          await _transport.connectAndroidHost(Uri.parse(site), _token!);
+      if (_disposed || epoch != _hostEpoch) {
+        await link.close();
+        throw const ViewerFailure('接听已取消');
+      }
+      _host = link;
+      return ViewerLink(link.events, (message) {
+        if (epoch != _hostEpoch) throw const ViewerFailure('接听已结束');
+        link.send(message);
+      }, () async {
+        if (epoch == _hostEpoch) await _finishHost(notify: true);
+      }, sendBinary: (bytes) async {
+        if (epoch != _hostEpoch) throw const ViewerFailure('接听已结束');
+        await link.sendBinary(bytes);
+      });
+    } catch (_) {
+      if (epoch == _hostEpoch) endAndroidHost();
+      throw const ViewerFailure('无法建立接听连接，请检查站点版本和网络');
+    }
+  }
+
+  Future<void> _finishHost({required bool notify}) async {
+    if (!_hosting) return;
+    ++_hostEpoch;
+    final link = _host;
+    _host = null;
+    _hosting = false;
+    if (notify && !_disposed) notifyListeners();
+    await link?.close().catchError((Object _) {});
+  }
+
+  void endAndroidHost() => unawaited(_finishHost(notify: true));
+
+  Future<void> watch(ViewerDevice device) => _open(device, _Mode.watch);
+  Future<void> control(ViewerDevice device) => _open(device, _Mode.control);
+  Future<void> display(ViewerDevice device) => _open(device, _Mode.display);
+
+  Future<void> _open(ViewerDevice device, _Mode mode) async {
+    if (_disposed ||
+        busy ||
+        _hosting ||
         phase != ViewerPhase.directory ||
         !devices.contains(device) ||
         !device.online) return;
     final epoch = ++_epoch;
+    _mode = mode;
     target = device;
     phase = ViewerPhase.connecting;
     error = null;
@@ -279,11 +375,11 @@ class DesktopViewerService extends ChangeNotifier {
           if (data is String) {
             if (data.length > 4096) throw invalidResponse;
             _signal(jsonDecode(data) as Map<String, dynamic>);
-          } else {
+          } else if (!_negotiating && !_direct) {
             _picture(data as List<int>);
           }
         } catch (_) {
-          _end('观看数据异常，请重新连接');
+          _end('桌面数据异常，请重新连接');
         }
       }, onError: (Object _) {
         if (_current(epoch)) _end(_disconnected);
@@ -291,11 +387,59 @@ class DesktopViewerService extends ChangeNotifier {
         if (_current(epoch)) _end(_disconnected);
       });
     } catch (_) {
-      if (_current(epoch)) _end('无法建立观看连接，请检查网络或重新登录');
+      if (_current(epoch)) _end('无法建立桌面连接，请检查网络或重新登录');
     }
   }
 
   void _send(Map<String, Object> message) => _link?.send(jsonEncode(message));
+
+  void _sendProfile() {
+    // Start with the legacy relay budget. Only an accepted second display
+    // on an authenticated LAN path can request the larger picture.
+    final detail = displayRequested && _direct;
+    _send({
+      'type': 'profile',
+      'sid': _sid!,
+      'height': detail ? 1080 : 720,
+      'quality': detail ? 80 : 70,
+      'fps': detail ? 15 : 20,
+      if (detail) 'mbps': 0,
+      'auto': true
+    });
+  }
+
+  @override
+  bool _input(Map<String, Object> event, {bool closing = false}) {
+    if (!controlling) return false;
+    final packet = <String, Object>{
+      'type': 'input',
+      'sid': _sid!,
+      'event': event
+    };
+    try {
+      if (_direct) {
+        // Never replay a drag or a held modifier on another transport.
+        return _lan!.input(packet);
+      }
+      _send(packet);
+      return true;
+    } catch (_) {
+      if (!closing) _end(_disconnected, sendEnd: false);
+      return false;
+    }
+  }
+
+  @override
+  bool _sendText(String value) {
+    if (!controlling) return false;
+    try {
+      _send({'type': 'text', 'sid': _sid!, 'text': value});
+      return true;
+    } catch (_) {
+      _end(_disconnected, sendEnd: false);
+      return false;
+    }
+  }
 
   void _limit(int seconds, String message) {
     _deadline?.cancel();
@@ -308,9 +452,17 @@ class DesktopViewerService extends ChangeNotifier {
     if (!_ready) {
       if (type != 'ready' ||
           message['id'] != _local ||
+          message['android_host'] == true ||
           message['viewer'] != true) {
         throw invalidResponse;
       }
+      if ((controlRequested && message['mobile_control'] != true) ||
+          (displayRequested && message['display'] != true)) {
+        _end('站点暂不支持本次请求，请升级服务端或选择仅观看');
+        return;
+      }
+      _lanSupported =
+          _transport.supportsMobileLan && message['mobile_lan'] == true;
       _ready = true;
       _sincePong
         ..reset()
@@ -326,7 +478,12 @@ class DesktopViewerService extends ChangeNotifier {
           _end(_disconnected);
         }
       });
-      _send({'type': 'call', 'id': target!.id, 'watch': true});
+      _send({
+        'type': 'call',
+        'id': target!.id,
+        'watch': !controlRequested,
+        if (displayRequested) 'display': true
+      });
       return;
     }
     switch (type) {
@@ -352,35 +509,115 @@ class DesktopViewerService extends ChangeNotifier {
             message['avc'] == true) {
           throw invalidResponse;
         }
+        // Never infer a control grant from a call request or a ready header.
+        // An ordinary watch can still join a previous-generation host.
+        if ((_mode != _Mode.watch && message['mobile'] != true) ||
+            (message['control'] == true) != controlRequested ||
+            (message['display'] == true) != displayRequested ||
+            (message['mobile_lan'] == true &&
+                (!_lanSupported || message['mobile'] != true))) {
+          _end('电脑未确认所请求的模式，请检查电脑版本和授权');
+          return;
+        }
+        _controlGranted = message['control'] == true;
         phase = ViewerPhase.watching;
         _limit(15, '暂未收到画面，请检查电脑是否仍在共享');
-        _send({
-          'type': 'profile',
-          'sid': _sid!,
-          'height': 720,
-          'quality': 70,
-          'fps': 20,
-          'auto': true
-        });
+        _sendProfile();
+        if (message['mobile_lan'] == true) _beginLan();
         notifyListeners();
       case 'ended':
         if (sid != _sid) throw invalidResponse;
         _end(
             switch (message['reason']) {
               'busy' => '电脑正在使用中，请稍后再试',
-              'declined' => '对方已拒绝观看邀请',
+              'declined' when displayRequested =>
+                '电脑未接受副屏请求，请在电脑上检查可用扩展屏和本次授权',
+              'declined' => '对方已拒绝邀请',
+              'unsupported' => '电脑不支持所请求的模式，请检查版本和授权',
               'timeout' => '对方未及时确认，请重新发起邀请',
               'unavailable' => '电脑当前不可用，请刷新设备列表',
-              _ => '本次观看已结束',
+              _ => '本次连接已结束',
             },
             sendEnd: false);
       case 'relay':
+      case 'mobile_lan':
+        if (sid == _sid && _sid != null) _lan?.receive(message);
       case 'lan':
-        // A same-account desktop may announce LAN candidates. Stay on WSS.
+        // The desktop QUIC protocol is distinct from the mobile transport.
         return;
       default:
         throw invalidResponse;
     }
+  }
+
+  void _beginLan() {
+    final epoch = _epoch;
+    final sid = _sid!;
+    _negotiating = true;
+    _routeReason = '正在尝试局域网直连';
+    bool active() => _current(epoch) && _sid == sid && _lan != null;
+    late final MobileLan link;
+    link = _lanFactory(
+        sid: sid,
+        sendSignal: (message) {
+          if (!active() ||
+              message['sid'] != sid ||
+              !const {'relay', 'mobile_connected'}.contains(message['type'])) {
+            return;
+          }
+          try {
+            _send(message);
+          } catch (_) {
+            _end(_disconnected);
+          }
+        },
+        onFrame: (bytes) {
+          if (!active() || !_direct) return;
+          try {
+            _picture(bytes);
+          } catch (_) {
+            _end('直连画面异常，请重新连接');
+          }
+        },
+        onRoute: (connected, reason) {
+          if (!active() || (connected && !_negotiating)) return;
+          final wasDirect = _direct;
+          _negotiating = false;
+          _direct = connected;
+          _routeReason = reason;
+          _resetInput();
+          latestFrame.value = null;
+          if (!connected) {
+            // Relay is final for this SID. Delayed callbacks from the old
+            // transport must never re-enable its input, pictures or profile.
+            _lan = null;
+            link.close();
+          }
+          if (displayRequested && wasDirect != connected) {
+            try {
+              _sendProfile();
+            } catch (_) {
+              _end(_disconnected);
+              return;
+            }
+          }
+          _limit(15, '切换连接后暂未收到画面，请重新发起邀请');
+          notifyListeners();
+        });
+    _lan = link;
+    unawaited(link.start().catchError((Object _) {
+      if (!active()) return;
+      _lan = null;
+      link.close();
+      _negotiating = false;
+      _routeReason = '无法建立直连，已切换到中转';
+      try {
+        _send({'type': 'relay', 'sid': sid});
+        notifyListeners();
+      } catch (_) {
+        _end(_disconnected);
+      }
+    }));
   }
 
   void _picture(List<int> packet) {
@@ -406,7 +643,9 @@ class DesktopViewerService extends ChangeNotifier {
   }
 
   void invalidPicture() => _end('画面格式不受支持，请重新连接');
-  void background() => _end('已暂停观看，返回后请重新发起邀请');
+  void background() => _end(_negotiating
+      ? '直连确认已中断。如出现本地网络权限提示，请处理后重新发起邀请'
+      : '已结束桌面连接，返回后请重新发起邀请');
   void stop() => _end(null);
 
   void _end(String? reason, {bool sendEnd = true}) {
@@ -418,7 +657,17 @@ class DesktopViewerService extends ChangeNotifier {
   }
 
   void _closeLink({bool sendEnd = true}) {
+    if (sendEnd && controlling && _holdingInput) {
+      _input({'kind': 'release'}, closing: true);
+    }
+    _controlGranted = false;
+    _resetInput(sessionEnded: true);
     ++_epoch;
+    _lan?.close();
+    _lan = null;
+    _mode = _Mode.watch;
+    _lanSupported = _direct = _negotiating = false;
+    _routeReason = null;
     _deadline?.cancel();
     _heartbeat?.cancel();
     _sincePong.stop();
@@ -454,6 +703,7 @@ class DesktopViewerService extends ChangeNotifier {
 
   Future<bool> _clearLogin() {
     final token = _token;
+    unawaited(_finishHost(notify: false));
     _closeLink();
     _token = _secret = _guid = _local = null;
     account = '';
@@ -478,8 +728,8 @@ class DesktopViewerService extends ChangeNotifier {
 
   @override
   void dispose() {
-    _disposed = true;
     _clearLogin();
+    _disposed = true;
     latestFrame.dispose();
     super.dispose();
   }
