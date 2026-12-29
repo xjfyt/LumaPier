@@ -8,6 +8,9 @@ use gpui_kit::component::{
 };
 use gpui_kit_assets::IconName as Glyph;
 
+#[path = "phone_profile.rs"]
+mod phone_profile;
+
 fn metric(label: &'static str, value: impl Into<SharedString>) -> Div {
     h_flex()
         .items_start()
@@ -68,7 +71,7 @@ impl Desktop {
                     .when(fullscreen, |tools| {
                         tools
                             .child(div().text_size(px(12.)).text_color(rgb(0xc3d4ec)).child(
-                                if self.live.watch {
+                                if !self.live.input_permitted() {
                                     "仅观看"
                                 } else {
                                     "控制已暂停"
@@ -462,12 +465,16 @@ impl Desktop {
                 bitrate(s.kbps)
             ),
             format!("窗口预绘 {prepaint} fps · 显示缩放 {zoom}"),
-            format!(
-                "往返 {} · 最近解码 {} · 本端 QUIC 丢包 {}",
-                latency(s),
-                decode_time(s),
-                loss(s)
-            ),
+            if l.android_host() {
+                format!("最近解码 {}", decode_time(s))
+            } else {
+                format!(
+                    "往返 {} · 最近解码 {} · 本端 QUIC 丢包 {}",
+                    latency(s),
+                    decode_time(s),
+                    loss(s)
+                )
+            },
         ];
         if let Some(summary) = l.startup_summary() {
             lines.push(summary);
@@ -481,7 +488,30 @@ impl Desktop {
         if let Some((w, h)) = l.source_size {
             lines.push(format!("原屏　{w} × {h}"));
         }
-        if l.modern {
+        if l.android_host() {
+            let p = l.profile;
+            lines.push(format!(
+                "Android · {} · {}",
+                self.phone_orientation(),
+                if !self.live.input_permitted() {
+                    "仅观看"
+                } else if l.controls.paused {
+                    "控制已暂停"
+                } else {
+                    "触控"
+                }
+            ));
+            lines.push(format!(
+                "短边上限 {} px · {} fps · JPEG Q{} · 拥堵降帧 {}",
+                p.height,
+                p.fps,
+                p.quality,
+                if p.auto { "开启" } else { "关闭" }
+            ));
+            if let Some(note) = self.phone_route_note() {
+                lines.push(note.to_owned());
+            }
+        } else if l.modern {
             let p = l.profile;
             let rate = if l.atlas && p.mbps > 0 {
                 format!("{} Mbps", p.mbps)
@@ -514,6 +544,9 @@ impl Desktop {
         let p = live.profile;
         let stats = &live.stats;
         let body = v_flex().flex_none().w_full();
+        if live.android_host() && matches!(section, Display | Quality) {
+            return phone_profile::body(self, section, cx);
+        }
         if !live.modern && !c.preset && matches!(section, Display | Quality | Bandwidth) {
             return body.child(div().p_2().child(self.compatibility_card(cx)));
         }
@@ -652,6 +685,7 @@ impl Desktop {
                     ]
                     .into_iter()
                     .enumerate()
+                    .filter(|(_, (scale, _))| !live.android_host() || *scale != Scale::Stretch)
                     .map(|(i, (scale, name))| {
                         option(("scale", i), name, c.scale == scale, cx, move |v, w, cx| {
                             v.live.controls.scale = scale;
@@ -703,14 +737,43 @@ impl Desktop {
                         .unwrap_or("码率越低越省流量。画面变化较大时，帧率可能降低。"),
                 )),
             Tools => body
-                .when(!live.watch, |b| {
+                .when(
+                    live.android_host()
+                        && self.live.input_permitted()
+                        && !c.paused
+                        && live.image.is_some(),
+                    |b| {
+                        b.children(phone::ACTIONS.into_iter().enumerate().map(|(i, action)| {
+                            item(("phone-action", i), crate::ui::BLUE, cx, move |v, w, cx| {
+                                v.phone_action(action, w, cx)
+                            })
+                            .child(icon(action.icon, INK))
+                            .child(label(action.label))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(MUTED))
+                                    .group_hover("control-item", |d| d.text_color(white()))
+                                    .child(action.shortcut),
+                            )
+                        }))
+                        .child(separator())
+                        .child(note("左键点击或拖动，右键长按，中键返回，滚轮滑动。"))
+                        .child(separator())
+                    },
+                )
+                .when(self.live.input_permitted(), |b| {
                     b.child(option(
                         ("pause", 0),
-                        "暂停键鼠控制",
+                        if live.android_host() {
+                            "暂停手机控制"
+                        } else {
+                            "暂停键鼠控制"
+                        },
                         c.paused,
                         cx,
                         |v, w, cx| {
-                            if v.live.viewing() && !v.live.watch {
+                            if v.live.viewing() && v.live.input_permitted() {
                                 v.live.controls.paused = !v.live.controls.paused;
                                 v.show_center(false, w, cx);
                             }
@@ -770,19 +833,19 @@ impl Desktop {
                                     ("窗口预绘", format!("{prepaint} fps")),
                                     ("显示缩放", zoom),
                                     ("接收码率", bitrate(stats.kbps)),
-                                    (
-                                        "往返延迟",
-                                        if live.modern {
-                                            latency(stats)
-                                        } else {
-                                            "—".into()
-                                        },
-                                    ),
                                     ("解码用时", decode_time(stats)),
-                                    ("本端丢包率", loss(stats)),
                                 ]
                                 .into_iter()
                                 .map(|(k, v)| metric(k, v))
+                            })
+                            .when(!live.android_host(), |b| {
+                                let rtt = if live.modern {
+                                    latency(stats)
+                                } else {
+                                    "—".into()
+                                };
+                                b.child(metric("往返延迟", rtt))
+                                    .child(metric("本端丢包率", loss(stats)))
                             })
                             .when_some(stats.video_status(), |b, status| {
                                 b.child(metric("视频状态", status))
@@ -802,7 +865,8 @@ impl Desktop {
                 })
                 .when_some(stats.safe_relay_reason(), |b, text| {
                     b.child(note(format!("中转原因　{text}")))
-                }),
+                })
+                .when_some(self.phone_route_note(), |b, text| b.child(note(text))),
         }
     }
 
@@ -816,6 +880,7 @@ impl Desktop {
             110.
         };
         let viewport = w.viewport_size();
+        let phone = self.live.android_host();
         let layout = MenuLayout::new(viewport.width.into(), viewport.height.into(), bar, anchor);
         let root = panel(
             "center-menu",
@@ -826,14 +891,19 @@ impl Desktop {
         )
         .children(
             [
-                (Display, "主屏 · 传输分辨率", toolbar::SCREEN),
+                if phone {
+                    (Display, "手机 · 传输分辨率", phone::PHONE)
+                } else {
+                    (Display, "主屏 · 传输分辨率", toolbar::SCREEN)
+                },
                 (Quality, "画质", QUALITY),
                 (Sizing, "窗口", WINDOW),
                 (Bandwidth, "带宽", BANDWIDTH),
-                (Tools, "工具", TOOLS),
-                (More, "更多", MORE),
+                (Tools, if phone { "手机工具" } else { "工具" }, TOOLS),
+                (More, if phone { "连接诊断" } else { "更多" }, MORE),
             ]
             .into_iter()
+            .filter(|(section, _, _)| !phone || *section != Bandwidth)
             .map(|(section, name, g)| {
                 let selected = c.section == Some(section);
                 v_flex()
@@ -933,7 +1003,16 @@ impl Desktop {
                 overlay.child(root)
             })
             .when_some(c.section, |overlay, s| {
-                let offset = layout.offset(s);
+                let offset = if phone {
+                    // Touch actions need more vertical space and there is no bitrate row.
+                    match s {
+                        Tools => (9. + 3. * ROW).min((layout.available - 270.).max(0.)),
+                        More => (9. + 4. * ROW).min((layout.available - 460.).max(0.)),
+                        _ => layout.offset(s),
+                    }
+                } else {
+                    layout.offset(s)
+                };
                 let right = if layout.single {
                     layout.right
                 } else {

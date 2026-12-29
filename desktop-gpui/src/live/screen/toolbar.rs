@@ -59,7 +59,18 @@ pub(super) fn decode_time(stats: &Stats) -> String {
         "—".into()
     }
 }
-fn bars(stats: &Stats) -> Div {
+fn path_icon(stats: &Stats, phone: bool) -> Div {
+    // Android's TLS stream does not have QUIC packet-loss or RTT samples.
+    if phone {
+        let color = if stats.negotiating {
+            0x8796ad
+        } else if stats.path == crate::live::MediaPath::Lan {
+            0x0ab581
+        } else {
+            0xe9a13a
+        };
+        return div().size(px(7.)).rounded_full().bg(rgb(color));
+    }
     let (level, color) = match stats.rtt_ms {
         None => (0, 0x95a3b5),
         Some(..=60) if stats.loss.unwrap_or_default() < 1. => (4, 0x06ac77),
@@ -80,7 +91,8 @@ impl Desktop {
         let fullscreen = w.is_fullscreen();
         let width = w.viewport_size().width;
         let narrow = width < px(760.);
-        let mode = if self.live.watch {
+        let phone = self.live.android_host();
+        let mode = if !self.live.input_permitted() {
             "仅观看"
         } else if self.live.controls.paused {
             "控制已暂停"
@@ -88,14 +100,22 @@ impl Desktop {
             "远程控制"
         };
         let stats = &self.live.stats;
-        let latency = if self.live.modern {
-            latency(stats)
+        let network = if phone {
+            route(stats).to_owned()
+        } else if self.live.modern {
+            format!("{} · {}", route(stats), latency(stats))
         } else {
-            "兼容模式".into()
+            format!("{} · 兼容模式", route(stats))
         };
         let menu = self.live.controls.menu;
         let diag = self.live.controls.diagnostics;
-        let fixed = if narrow { 450. } else { 650. };
+        let fixed = if phone {
+            if width < px(860.) { 615. } else { 730. }
+        } else if narrow {
+            450.
+        } else {
+            650.
+        };
         let name_width = (f32::from(width) - fixed).clamp(48., 160.);
         let identity = h_flex()
             .h_full()
@@ -120,24 +140,39 @@ impl Desktop {
                     .rounded(px(8.))
                     .bg(rgba(0xffffffe6))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(svg().data(SCREEN).size(px(16.)).text_color(rgb(INK)))
-                    .child("主屏")
-                    .when(!narrow && self.live.image.is_some(), |row| {
-                        row.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(MUTED))
-                                .child(self.frame_size_label()),
-                        )
+                    .child(
+                        svg()
+                            .data(if phone { phone::PHONE } else { SCREEN })
+                            .size(px(16.))
+                            .text_color(rgb(INK)),
+                    )
+                    .child(if phone {
+                        self.phone_orientation()
+                    } else {
+                        "主屏"
                     })
-                    .when(self.live.watch || self.live.controls.paused, |row| {
-                        row.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(0x2363ca))
-                                .child(mode),
-                        )
-                    }),
+                    .when(
+                        !narrow && (!phone || width >= px(860.)) && self.live.image.is_some(),
+                        |row| {
+                            row.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(MUTED))
+                                    .child(self.frame_size_label()),
+                            )
+                        },
+                    )
+                    .when(
+                        !self.live.input_permitted() || self.live.controls.paused,
+                        |row| {
+                            row.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(0x2363ca))
+                                    .child(mode),
+                            )
+                        },
+                    ),
             )
             .child(
                 Button::new("live-info")
@@ -149,14 +184,14 @@ impl Desktop {
                     .accessibility_label("显示或隐藏实时连接信息")
                     .when(diag, |b| b.bg(rgba(0xffffff8c)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(bars(stats))
-                    .when(width >= px(820.), |b| {
+                    .child(path_icon(stats, phone))
+                    .when(width >= px(820.) || (phone && width >= px(680.)), |b| {
                         b.child(
                             div()
                                 .text_size(px(12.))
                                 .font_features(TABULAR.clone())
                                 .text_color(rgb(MUTED))
-                                .child(format!("{} · {latency}", route(stats))),
+                                .child(network),
                         )
                     })
                     .child(
@@ -283,13 +318,17 @@ impl Desktop {
         let stats = &self.live.stats;
         let (prepaint, zoom) = self.live.controls.prepaint.report(cx);
         let reason = stats.safe_relay_reason();
-        let rtt = if self.live.modern {
-            latency(stats)
-        } else {
-            "不支持".into()
-        };
-        let delayed = self.live.modern && stats.rtt_ms.is_some_and(|ms| ms > 120);
-        let drops = stats.loss.is_some_and(|pct| pct >= 3.);
+        let phone = self.live.android_host();
+        let path_metrics = (!phone).then(|| {
+            let rtt = if self.live.modern {
+                latency(stats)
+            } else {
+                "不支持".into()
+            };
+            let delayed = self.live.modern && stats.rtt_ms.is_some_and(|ms| ms > 120);
+            let drops = stats.loss.is_some_and(|pct| pct >= 3.);
+            [("往返延迟", rtt, delayed), ("丢包率", loss(stats), drops)]
+        });
         v_flex()
             .absolute()
             .occlude()
@@ -307,7 +346,12 @@ impl Desktop {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(h_flex().gap(px(5.)).child(bars(stats)).child(route(stats)))
+                    .child(
+                        h_flex()
+                            .gap(px(5.))
+                            .child(path_icon(stats, phone))
+                            .child(route(stats)),
+                    )
                     .child(elapsed(stats.elapsed)),
             )
             .when_some(reason, |overlay, text| {
@@ -343,10 +387,9 @@ impl Desktop {
                     ("预绘 / 缩放", format!("{prepaint} fps / {zoom}"), false),
                     ("码率", bitrate(stats.kbps), false),
                     ("解码用时", decode_time(stats), false),
-                    ("往返延迟", rtt, delayed),
-                    ("丢包率", loss(stats), drops),
                 ]
                 .into_iter()
+                .chain(path_metrics.into_iter().flatten())
                 .map(|(label, value, warning)| {
                     h_flex()
                         .justify_between()

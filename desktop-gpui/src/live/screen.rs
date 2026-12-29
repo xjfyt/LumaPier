@@ -4,6 +4,7 @@
 mod click_tests;
 mod handle;
 mod panel;
+mod phone;
 #[cfg(all(test, windows))]
 mod pointer_tests;
 mod prepaint;
@@ -144,7 +145,7 @@ fn key_name(key: &str) -> Option<(String, bool)> {
 impl Desktop {
     fn can_control(&self) -> bool {
         self.active
-            && !self.live.watch
+            && self.live.input_permitted()
             && !self.live.controls.paused
             && !self.live.controls.menu
             && !self.live.controls.handle.dragging()
@@ -165,7 +166,7 @@ impl Desktop {
     }
 
     pub(crate) fn release_live_input(&mut self) {
-        if self.clear_live_input() && !self.live.watch && self.live.image.is_some() {
+        if self.clear_live_input() && self.live.input_permitted() && self.live.image.is_some() {
             self.live.send_input(Input::Release);
         }
     }
@@ -186,6 +187,9 @@ impl Desktop {
     }
 
     fn sync_modifiers(&mut self, m: Modifiers) {
+        if self.live.android_host() {
+            return;
+        }
         for (key, down) in [
             ("shift", m.shift),
             ("control", m.control),
@@ -203,6 +207,17 @@ impl Desktop {
     }
 
     fn live_key(&mut self, stroke: &Keystroke, down: bool, cx: &mut Context<Self>) {
+        if self.live.android_host() {
+            let m = stroke.modifiers;
+            if self.can_control()
+                && phone::navigation_key(&stroke.key)
+                && (!down || !(m.control || m.alt || m.platform || m.shift))
+            {
+                self.send_key(&stroke.key, down, false);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.can_control()
             && let Some((key, shift)) = key_name(&stroke.key)
         {
@@ -287,8 +302,13 @@ impl Desktop {
                 }
             }
         }
+        let dragging = self.live.controls.buttons.contains(&true);
+        // A touchscreen has no hover state. Avoid filling the link with
+        // movements while the user just points at an item on the phone.
+        if self.live.android_host() && !dragging {
+            return;
+        }
         let controls = &mut self.live.controls;
-        let dragging = controls.buttons.contains(&true);
         let Some((x, y)) = controls.position(event.position, dragging) else {
             return;
         };
@@ -376,6 +396,7 @@ impl Desktop {
     ) -> impl IntoElement + use<> {
         let controls = &self.live.controls;
         let bar = toolbar_height(w, self.live.image.is_some());
+        let passive = !self.live.input_permitted() || controls.paused;
         #[cfg(all(windows, target_arch = "x86_64"))]
         controls
             .refresh
@@ -433,7 +454,7 @@ impl Desktop {
                     .h(source.height);
                 if source.width > view.width || source.height > view.height {
                     navigator = Some(self.navigator(view, source, cx));
-                    if (self.live.watch || controls.paused) && !controls.menu {
+                    if passive && !controls.menu {
                         stage = stage
                             .cursor_pointer()
                             .on_mouse_down(
@@ -506,7 +527,7 @@ impl Desktop {
                         }
                     }
                 });
-            if !self.live.watch && !controls.paused && !controls.menu {
+            if !passive && !controls.menu {
                 stage = stage
                     .on_mouse_move(cx.listener(|v, event, _, cx| v.live_motion(event, cx)))
                     .on_scroll_wheel(cx.listener(|v, event, _, _| v.live_wheel(event)));
@@ -565,8 +586,9 @@ impl Desktop {
             .flex_col()
             .child(stage)
             .children(navigator)
+            .children(self.phone_dock(w, bar, cx))
             .when(
-                (self.live.watch || controls.paused) && !controls.menu && self.live.image.is_some(),
+                passive && !controls.menu && self.live.image.is_some(),
                 |c| c.child(self.zoom_tools(bar == 0., cx)),
             )
             .when(controls.diagnostics && !controls.menu, |c| {

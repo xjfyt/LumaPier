@@ -112,6 +112,105 @@ fn native_size_distinguishes_final_physical_pixels_after_dpi_changes() {
 }
 
 #[test]
+fn portrait_phone_controls_route_only_approved_actions_and_profiles() {
+    let mut cx = HeadlessAppContext::with_asset_source(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+        Arc::new(gpui_kit_assets::Assets),
+    );
+    cx.allow_parking();
+    cx.update(gpui_kit::init);
+    cx.update(crate::ui::apply_theme);
+    let (link, events) = test_link();
+    let view = cx
+        .open_window(size(px(920.), px(680.)), |w, cx| {
+            cx.new(|cx| {
+                let mut v = Desktop::new(w, cx);
+                v.active = true;
+                v.settings.reduce_motion = true;
+                v.live.phase = Phase::Viewing;
+                v.live.same = true;
+                v.live.modern = true;
+                v.live.mobile.mobile = true;
+                v.live.mobile.mobile_lan = true;
+                v.live.mobile.control = true;
+                v.live.sid = "phone-session".into();
+                v.live.link = Some(link);
+                v.live.profile = v.live.session_profile(Default::default());
+                v.live.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(
+                    image::RgbaImage::new(720, 1280),
+                )])));
+                v
+            })
+        })
+        .unwrap();
+    let h = view.into();
+    draw(&mut cx, h);
+    click(&mut cx, h, 250., 363.);
+    assert!(events.is_empty(), "letterbox must not be tappable");
+    for (y, key) in [(307., "escape"), (363., "home"), (419., "end")] {
+        click(&mut cx, h, 685., y);
+        for pressed in [true, false] {
+            assert!(
+                matches!(
+                    events.try_recv(),
+                    Ok(Outbound::Input { event: crate::live::Input::Key { key: k, down }, .. })
+                        if k == key && down == pressed
+                ),
+                "missing {key} down={pressed}"
+            );
+        }
+    }
+    click(&mut cx, h, 460., 363.);
+    for pressed in [true, false] {
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Outbound::Input { event: crate::live::Input::Button { x, y, down, button: 0 }, .. })
+                if x.abs_diff(32768) < 100 && y.abs_diff(32768) < 100 && down == pressed
+        ));
+    }
+    click(&mut cx, h, 760., 20.);
+    click(&mut cx, h, 630., 71.);
+    for (y, height, quality, fps, auto) in [
+        (196., 540, 72, 15, true),
+        (138., 540, 85, 15, true),
+        (365., 540, 85, 5, true),
+        (397., 540, 85, 5, false),
+        (438., 720, 72, 15, true),
+    ] {
+        if y == 138. {
+            click(&mut cx, h, 630., 112.);
+        }
+        click(&mut cx, h, 340., y);
+        let Ok(Outbound::Signal(p)) = events.try_recv() else {
+            panic!("profile missing at {y}")
+        };
+        assert_eq!(
+            p,
+            serde_json::json!({
+                "type": "profile", "sid": "phone-session", "height": height, "quality": quality, "fps": fps, "auto": auto
+            })
+        );
+    }
+    click(&mut cx, h, 50., 300.);
+    view.update(&mut cx, |v, _, cx| {
+        let summary = v.diagnostics_summary(cx);
+        assert!(summary.contains("Android · 手机 · 竖屏") && summary.contains("重试直连"));
+        assert!(!summary.contains("QUIC") && !summary.contains("phone-session"));
+        v.live.stats.path = crate::live::MediaPath::Lan;
+        let direct = v.diagnostics_summary(cx);
+        assert!(direct.contains("局域网直连") && !direct.contains("重试直连"));
+        v.live.mobile.control = false;
+        v.live.watch = true;
+        cx.notify();
+    })
+    .unwrap();
+    draw(&mut cx, h);
+    click(&mut cx, h, 685., 363.);
+    click(&mut cx, h, 460., 363.);
+    assert!(events.is_empty());
+}
+
+#[test]
 fn fullscreen_handle_opens_locally_and_restores_the_whole_viewport() {
     let mut cx = HeadlessAppContext::with_asset_source(
         Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
@@ -734,6 +833,10 @@ fn center_gallery() {
             ("preset", false, true, Display),
             ("fullscreen", true, false, Tools),
             ("fullscreen-menu", true, false, Tools),
+            ("phone", true, false, Tools),
+            ("phone-tools", true, false, Tools),
+            ("phone-quality", true, false, Quality),
+            ("phone-relay", true, false, More),
         ] {
             handle
                 .update(&mut cx, |v, w, cx| {
@@ -743,9 +846,29 @@ fn center_gallery() {
                     v.settings.reduce_motion = true;
                     v.active = true;
                     v.live.phase = Phase::Viewing;
-                    v.live.peer = "设计工作站".into();
+                    let phone = mode.starts_with("phone");
+                    v.live.peer = if phone {
+                        "测试手机"
+                    } else {
+                        "设计工作站"
+                    }
+                    .into();
+                    v.live.mobile.mobile = phone;
+                    v.live.mobile.control = phone;
+                    v.live.mobile.mobile_lan = phone;
+                    v.live.same = phone;
+                    v.live.profile = v.live.session_profile(Default::default());
                     v.live.stats = crate::live::Stats::default();
                     v.live.stats.received_any = true;
+                    if phone {
+                        v.live.stats.fps = 15.;
+                        v.live.stats.received_fps = 15.;
+                        if mode == "phone-relay" {
+                            v.live.stats.relay_reason = Some(crate::live::lan::TIMEOUT);
+                        } else {
+                            v.live.stats.path = crate::live::MediaPath::Lan;
+                        }
+                    }
                     if mode == "more" {
                         v.live.stats.path = crate::live::MediaPath::Tailnet;
                         v.live.stats.region_pct = Some(80);
@@ -770,18 +893,21 @@ fn center_gallery() {
                         }
                     }
                     v.live.modern = modern;
-                    v.live.regions = modern;
-                    v.live.atlas = modern;
+                    v.live.regions = modern && !phone;
+                    v.live.atlas = modern && !phone;
                     v.live.controls.section = Some(section);
                     v.live.tools = true;
-                    v.live.source_size = modern.then_some((1920, 1080));
-                    v.live.controls.menu = !hud && mode != "fullscreen";
+                    v.live.source_size = (modern && !phone).then_some((1920, 1080));
+                    v.live.controls.menu = !hud && mode != "fullscreen" && mode != "phone";
                     v.live.controls.diagnostics = hud;
                     v.live.controls.preset = preset;
-                    let (w, h) = if modern { (1920, 1080) } else { (1600, 900) };
-                    v.live.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(
-                        image::RgbaImage::new(w, h),
-                    )])));
+                    let page = if phone {
+                        image::RgbaImage::from_pixel(720, 1280, image::Rgba([91, 64, 39, 255]))
+                    } else {
+                        let (w, h) = if modern { (1920, 1080) } else { (1600, 900) };
+                        image::RgbaImage::new(w, h)
+                    };
+                    v.live.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(page)])));
                     cx.notify();
                 })
                 .unwrap();

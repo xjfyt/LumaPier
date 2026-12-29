@@ -60,6 +60,59 @@ fn button(x: u16, button: u8, down: bool) -> Value {
 }
 
 #[test]
+fn android_shortcuts_ignore_typing_and_hover_and_respect_the_grant() {
+    let events = inputs(|v, cx| {
+        v.live.same = true;
+        v.live.modern = true;
+        v.live.mobile.mobile = true;
+        v.live.mobile.control = true;
+        let shortcut = Keystroke {
+            key: "escape".into(),
+            ..Default::default()
+        };
+        let ctrl = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        v.live_motion(&motion(50., None), cx);
+        for stroke in [
+            Keystroke {
+                key: "a".into(),
+                ..Default::default()
+            },
+            Keystroke {
+                key: "home".into(),
+                modifiers: ctrl,
+                ..Default::default()
+            },
+            shortcut.clone(),
+        ] {
+            v.live_key(&stroke, true, cx);
+            v.live_key(&stroke, true, cx);
+            v.live_key(&stroke, false, cx);
+        }
+        let wheel = gpui_kit::ScrollWheelEvent {
+            position: point(px(100.), px(0.)),
+            delta: gpui_kit::ScrollDelta::Lines(point(0., -3.)),
+            modifiers: ctrl,
+            ..Default::default()
+        };
+        v.live_wheel(&wheel);
+        v.live.mobile.control = false;
+        v.live_key(&shortcut, true, cx);
+        v.live_wheel(&wheel);
+    });
+    assert_eq!(
+        events,
+        [
+            json!({"kind":"key","key":"escape","down":true}),
+            json!({"kind":"key","key":"escape","down":false}),
+            json!({"kind":"scroll","x":65535,"y":0,"delta":-1})
+        ]
+    );
+}
+
+#[test]
 fn cutover_cancels_a_drag_and_resyncs_ctrl_on_the_next_shortcut() {
     let events = packets(|v, cx| {
         v.live.sid = "current".into();
