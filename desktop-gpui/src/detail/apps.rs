@@ -66,9 +66,14 @@ pub(super) struct Picker {
 }
 
 impl Desktop {
+    fn shortcut_disabled_reason(&self, d: &Device) -> Option<&'static str> {
+        self.tool_disabled_reason(Tool::Desktop, d)
+            .or((!self.live.catalog).then_some("请先升级服务端以使用快速启动"))
+    }
+
     pub(super) fn shortcut_area(&self, d: &Device, layout: &Layout, cx: &Context<Self>) -> Div {
         let empty = layout.apps.is_empty();
-        let reason = self.tool_disabled_reason(Tool::Desktop, d);
+        let reason = self.shortcut_disabled_reason(d);
         let enabled = reason.is_none();
         let heading = h_flex()
             .h(px(28.))
@@ -128,7 +133,7 @@ impl Desktop {
                         if v.detail_scope() == target
                             && v.directory
                                 .selected()
-                                .is_some_and(|d| v.tool_enabled(Tool::Desktop, d))
+                                .is_some_and(|d| v.shortcut_disabled_reason(d).is_none())
                         {
                             v.open_remote_app(item.entry.clone(), cx)
                         }
@@ -722,15 +727,32 @@ mod tests {
     }
 
     #[test]
-    fn empty_tile_handles_edge_clicks_only_after_device_comes_online() {
+    fn empty_tile_accepts_edge_clicks_only_when_catalog_is_available() {
         let (mut cx, window, app) = narrow_desktop();
         // At 740x560 the card starts at x=273. Hit the blank region, far
         // away from the centered plus icon and below the pinned toolbar.
         let position = point(px(296.), px(473.));
         let button = MouseButton::Left;
-        for online in [false, true] {
+        for (online, ready, catalog, busy) in [
+            (false, true, true, false),
+            (true, false, false, false),
+            (true, true, false, false),
+            (true, true, true, true),
+            (true, true, true, false),
+        ] {
             app.update(&mut cx, |v, cx| {
                 v.directory.devices[0].online = Some(online);
+                v.live.ready = ready;
+                v.live.tools = true;
+                v.live.catalog = catalog;
+                v.catalog = if busy {
+                    crate::catalog::Catalog::Waiting {
+                        rid: "pending".into(),
+                        scope: v.detail_scope().unwrap(),
+                    }
+                } else {
+                    Default::default()
+                };
                 cx.notify();
             });
             for event in [
@@ -770,7 +792,7 @@ mod tests {
                     .picker
                     .as_ref()
                     .and_then(|p| p.upgrade());
-                assert_eq!(picker.is_some(), online);
+                assert_eq!(picker.is_some(), online && ready && catalog && !busy);
                 if let Some(picker) = picker {
                     assert!(picker.read(cx).stage == Stage::Confirm);
                     w.close_dialog(cx);

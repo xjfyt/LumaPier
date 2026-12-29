@@ -124,6 +124,8 @@ fn render_gallery(width: u32, height: u32) {
                     v.local_peer = Some(fixture("1234567890", "本机工作站", "Windows", Some(true)));
                     v.live.id = "1234567890".into();
                     v.live.ready = true;
+                    v.live.tools = true;
+                    v.live.catalog = true;
                     v.live.allow =
                         v.settings.allow_account && cfg!(any(windows, target_os = "macos"));
                     v.directory.replace(vec![

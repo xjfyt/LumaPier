@@ -45,7 +45,22 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         cx.subscribe_in(remote, window, |v, input, event: &InputEvent, w, cx| {
-            if v.page != Page::Assist || !matches!(event, InputEvent::Change | InputEvent::Blur) {
+            if v.page != Page::Assist {
+                return;
+            }
+            if matches!(event, InputEvent::PressEnter { .. }) && !v.busy() {
+                // Enter validates the ID. The next stop is the mode group, never a call.
+                match v.assist_target(cx) {
+                    Ok(_) => w.focus_next(cx),
+                    Err(INCOMPLETE) if input.read(cx).value().is_empty() => {
+                        v.notice = INCOMPLETE.into();
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            if !matches!(event, InputEvent::Change | InputEvent::Blur) {
                 return;
             }
             let state = input.read(cx);
@@ -91,11 +106,8 @@ impl Desktop {
                 return Err(OFFLINE);
             }
         }
-        if self.live.engaged() || self.task_busy() {
-            return Err("请先结束当前操作");
-        }
-        if !self.live.ready {
-            return Err("实时通道尚未连接，请检查本机连接状态");
+        if let Some(reason) = self.connection_blocked() {
+            return Err(reason);
         }
         Ok(id)
     }
@@ -133,7 +145,7 @@ impl Desktop {
         panel()
             .flex_none()
             .px_6()
-            .py_5()
+            .py_4()
             .gap_3()
             .child(
                 h_flex()
@@ -171,7 +183,7 @@ impl Desktop {
         };
         let header = h_flex()
             .gap_2()
-            .child(title("本设备"))
+            .child(title("本设备 ID"))
             .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
             .child(hint(self.local_status()).text_color(rgb(color)))
             .child(div().flex_1())
@@ -190,11 +202,10 @@ impl Desktop {
         panel()
             .flex_none()
             .px_6()
-            .py_5()
+            .py_4()
             .gap_3()
             .child(header)
             .child(div().w_full().h(px(1.)).bg(rgb(DIVIDER)))
-            .child(hint("本设备 ID").font_weight(FontWeight::MEDIUM))
             .child(
                 h_flex()
                     .gap_3()
@@ -224,7 +235,7 @@ impl Desktop {
         let target = self.assist_target(cx);
         let disabled = self.busy() || target.is_err();
         let feedback = match target {
-            Ok(_) => hint("发起协助可操作对方设备，观看模式只能查看画面。"),
+            Ok(_) => hint("核对设备 ID 后选择连接方式。仅观看不会发送键鼠操作。"),
             Err(INCOMPLETE) if self.remote.read(cx).value().is_empty() => hint(if cfg!(windows) {
                 "可连接电脑或同账号的 Android 手机。"
             } else {
@@ -241,28 +252,38 @@ impl Desktop {
             .disabled(self.busy())
             .cleanable(true);
         let actions = h_flex()
+            .id("assist-modes")
+            .role(Role::Group)
+            .aria_label("选择连接方式，按 Tab 选择仅观看或请求控制")
+            .tab_index(0)
+            .tab_stop(!disabled)
+            .rounded(px(10.))
+            .focus_visible(|s| s.bg(rgb(0xedf4ff)))
             .gap_2()
-            .child(
-                Button::new("assist-start")
-                    .primary()
-                    .h(px(38.))
-                    .px_4()
-                    .rounded_full()
-                    .label("发起协助")
-                    .tooltip("请求查看画面并操作对方设备")
-                    .disabled(disabled)
-                    .on_click(cx.listener(|v, _, _, cx| v.launch(Target::Web, cx))),
-            )
+            .child(hint("连接方式").pl_2())
+            .child(div().flex_1())
             .child(
                 Button::new("assist-watch")
                     .h(px(38.))
                     .px_4()
                     .rounded_full()
                     .icon(Glyph::Eye)
-                    .label("观看模式")
+                    .label("仅观看")
                     .tooltip("只查看对方的画面")
                     .disabled(disabled)
                     .on_click(cx.listener(|v, _, _, cx| v.launch(Target::Watch, cx))),
+            )
+            .child(
+                Button::new("assist-start")
+                    .primary()
+                    .h(px(38.))
+                    .px_4()
+                    .rounded_full()
+                    .icon(Glyph::ArrowRight)
+                    .label("请求控制")
+                    .tooltip("请求查看画面并操作对方设备")
+                    .disabled(disabled)
+                    .on_click(cx.listener(|v, _, _, cx| v.launch(Target::Web, cx))),
             );
         v_flex()
             .gap_4()
@@ -276,7 +297,7 @@ impl Desktop {
                 panel()
                     .flex_none()
                     .px_6()
-                    .py_5()
+                    .py_4()
                     .gap_3()
                     .child(
                         h_flex()
@@ -295,10 +316,9 @@ impl Desktop {
                                     .on_click(cx.listener(|v, _, w, cx| v.paste_assist_id(w, cx))),
                             ),
                     )
-                    .child(feedback)
-                    .child(div().w_full().h(px(1.)).bg(rgb(DIVIDER)))
                     .child(input)
-                    .child(actions.mt_1()),
+                    .child(feedback)
+                    .child(actions),
             )
             .child(
                 h_flex()

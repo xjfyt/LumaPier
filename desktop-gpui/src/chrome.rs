@@ -627,6 +627,32 @@ mod click_tests {
     }
 
     #[test]
+    fn assist_enter_validates_without_dialling_before_explicit_mode_selection() {
+        let (mut cx, h, app) = desktop_window(740., 560.);
+        cx.update_window(h, |_, w, cx| {
+            app.update(cx, |v, cx| {
+                v.session = Some(account::fixture_session());
+                v.settings.reduce_motion = true;
+                // A dial attempt would fail immediately because there is no live link.
+                v.live.ready = true;
+                v.go(Page::Assist, cx);
+                v.remote.update(cx, |input, cx| {
+                    input.set_value("723 456 7890", w, cx);
+                    input.focus(w, cx);
+                });
+            });
+        })
+        .unwrap();
+        draw(&mut cx, h);
+        press(&mut cx, h, "enter");
+        press(&mut cx, h, "enter");
+        cx.update(|cx| assert!(app.read(cx).notice.is_empty()));
+        press(&mut cx, h, "tab");
+        press(&mut cx, h, "enter");
+        cx.update(|cx| assert!(app.read(cx).notice.contains("实时通道")));
+    }
+
+    #[test]
     fn repeated_clicks_and_escape_leave_recent_records_until_explicit_confirmation() {
         for width in [740., 920.] {
             let (mut cx, h, app) = desktop_window(width, 560.);

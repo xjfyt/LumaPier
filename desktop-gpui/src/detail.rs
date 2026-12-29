@@ -160,6 +160,7 @@ impl Tool {
                 Some("此设备暂不支持该操作")
             }
             _ if d.online != Some(true) => Some("设备上线后可用"),
+            _ if d.row_id.is_none() => Some("设备记录待确认，请刷新列表"),
             _ => None,
         }
     }
@@ -213,6 +214,20 @@ impl DetailState {
 }
 
 impl Desktop {
+    pub(super) fn connection_blocked(&self) -> Option<&'static str> {
+        if self.busy() {
+            Some("请等待当前操作完成")
+        } else if self.live.engaged() {
+            Some("请先结束当前会话")
+        } else if self.task_busy() {
+            Some("请先结束当前设备任务")
+        } else if !self.live.ready {
+            Some("本机实时通道尚未连接")
+        } else {
+            None
+        }
+    }
+
     fn tool_enabled(&self, tool: Tool, d: &Device) -> bool {
         self.tool_disabled_reason(tool, d).is_none()
     }
@@ -225,12 +240,13 @@ impl Desktop {
         if let Some(reason) = tool.disabled_reason(d, self.busy()) {
             return Some(reason);
         }
-        (self.live.engaged()
-            && matches!(
-                tool,
-                Tool::Transfer | Tool::Watch | Tool::Desktop | Tool::Restart | Tool::Shutdown
-            ))
-        .then_some("请先结束当前会话")
+        match tool {
+            Tool::Watch | Tool::Desktop => self.connection_blocked(),
+            Tool::Transfer | Tool::Restart | Tool::Shutdown => self
+                .connection_blocked()
+                .or((!self.live.tools).then_some("请先升级服务端以使用设备工具")),
+            _ => None,
+        }
     }
 
     fn perform_tool(&mut self, tool: Tool, w: &mut Window, cx: &mut Context<Self>) {

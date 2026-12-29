@@ -112,10 +112,15 @@ impl Desktop {
 
     pub(super) fn remote_cover_action(&self, d: &Device, cx: &Context<Self>) -> Stateful<Div> {
         let action = Tool::banner_target(d.online);
-        let enabled = self.tool_enabled(action, d);
+        let reason = self.tool_disabled_reason(action, d);
+        let enabled = reason.is_none();
         let (id, label, icon) = match d.online {
             Some(true) if !d.can_host() => ("detail-enter", "此设备仅可主控", Glyph::ArrowRight),
-            Some(true) => ("detail-enter", "进入桌面", Glyph::ArrowRight),
+            Some(true) => (
+                "detail-enter",
+                reason.unwrap_or("进入桌面"),
+                Glyph::ArrowRight,
+            ),
             _ => ("detail-refresh", "刷新状态", Glyph::RefreshCw),
         };
         let animated = enabled && action == Tool::Desktop && !self.settings.reduce_motion;
@@ -168,7 +173,7 @@ impl Desktop {
         if self.page == Page::Device && !offline && !self.settings.reduce_motion {
             // Start the first fade once the background task has produced a texture.
             let target =
-                if cover.hovered && cover.soft.is_some() && !self.busy() && !self.live.engaged() {
+                if cover.hovered && cover.soft.is_some() && self.connection_blocked().is_none() {
                     1.
                 } else {
                     0.

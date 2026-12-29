@@ -586,7 +586,7 @@ impl Desktop {
         let mut label = h_flex()
             .id("open-item")
             .role(Role::Button)
-            .aria_label(format!("{name}，{state}"))
+            .aria_label(format!("打开设备详情，{name}，{state}"))
             .tab_index(0)
             .focus_visible(|s| s.bg(rgb(0xe7f0ff)))
             .flex_1()
@@ -657,13 +657,7 @@ impl Desktop {
         {
             let target = device.id.clone();
             let row = device.row_id;
-            let blocked = if self.busy() || self.live.engaged() || self.task_busy() {
-                Some("请先结束当前操作")
-            } else if !self.live.ready {
-                Some("本机实时通道尚未连接")
-            } else {
-                None
-            };
+            let blocked = self.connection_blocked();
             card = card.child(
                 Button::new("directory-connect")
                     .h(px(30.))
@@ -671,6 +665,9 @@ impl Desktop {
                     .rounded(px(15.))
                     .label("进入桌面")
                     .disabled(blocked.is_some())
+                    .when(blocked.is_none(), |button| {
+                        button.tooltip("查看并操作对方电脑")
+                    })
                     .when_some(blocked, |button, reason| button.tooltip(reason))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if !v
@@ -699,23 +696,7 @@ impl Desktop {
         } else {
             card = card.child(self.access_button("directory-access", cx));
         }
-        card = card.child(info);
-        if let Some(d) = device {
-            let id = d.id.clone();
-            card = card.child(
-                Button::new("open-details")
-                    .ghost()
-                    .w(px(28.))
-                    .h(px(36.))
-                    .rounded(px(8.))
-                    .icon(Glyph::ChevronRight)
-                    .tooltip("查看设备")
-                    .on_click(cx.listener(move |v, _, _, cx| v.select_device(id.clone(), cx))),
-            );
-        } else {
-            card = card.child(div().w(px(28.)).flex_none());
-        }
-        div().child(card)
+        div().child(card.child(info))
     }
 
     pub(super) fn awaiting_directory(&self) -> bool {

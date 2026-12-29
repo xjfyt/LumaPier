@@ -337,13 +337,6 @@ impl Desktop {
         )
         .detach();
         Self::observe_assist_id(&remote, window, cx);
-        cx.subscribe(&remote, |v, _, event: &InputEvent, cx| {
-            if v.page == Page::Assist && !v.busy() && matches!(event, InputEvent::PressEnter { .. })
-            {
-                v.launch(Target::Web, cx);
-            }
-        })
-        .detach();
         cx.subscribe_in(&username, window, |v, _, event: &InputEvent, window, cx| {
             if v.page == Page::Login && !v.busy() && matches!(event, InputEvent::PressEnter { .. })
             {
