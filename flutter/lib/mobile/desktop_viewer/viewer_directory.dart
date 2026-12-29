@@ -44,8 +44,9 @@ class _ViewerDirectoryState extends State<ViewerDirectory> {
   Widget build(BuildContext context) {
     final colors = MobilePalette.of(context);
     return PopScope<void>(
-      canPop: !_searching,
+      canPop: !_searching && !_service.reinviting,
       onPopInvokedWithResult: (popped, _) {
+        _service.cancelReinvite();
         if (!popped && _searching) _resetSearch(close: true);
       },
       child: Scaffold(
@@ -92,7 +93,7 @@ class _ViewerDirectoryState extends State<ViewerDirectory> {
             if (!_searching)
               IconButton(
                 tooltip: '搜索设备',
-                onPressed: _resetSearch,
+                onPressed: _service.reinviting ? null : _resetSearch,
                 icon: const Icon(Icons.search_rounded),
               ),
             IconButton(
@@ -125,7 +126,75 @@ class _ViewerDirectoryState extends State<ViewerDirectory> {
         ),
       );
 
+  Widget _retryCard(MobilePalette colors,
+      ({String id, String name, String mode}) retry, double width) {
+    final checking = _service.reinviting;
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          liveRegion: true,
+          child: Row(children: [
+            Icon(checking ? Icons.sync_rounded : Icons.link_off_rounded,
+                size: 20, color: colors.muted),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text(checking ? '正在核对设备…' : _service.error ?? '桌面连接已断开',
+                    style: TextStyle(
+                        color: colors.ink, fontWeight: FontWeight.w600))),
+          ]),
+        ),
+        const SizedBox(height: 8),
+        Text(retry.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: colors.ink)),
+        Text('ID  ${viewerDeviceNumber(retry.id)} · ${retry.mode}',
+            style: TextStyle(color: colors.muted, fontSize: 13)),
+      ],
+    );
+    final wide =
+        width >= 680 && MediaQuery.textScalerOf(context).scale(14) <= 18;
+    final actions = Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      spacing: 12,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text('需电脑重新确认', style: TextStyle(color: colors.muted, fontSize: 12)),
+        if (checking)
+          TextButton(
+              onPressed: _service.cancelReinvite, child: const Text('取消重邀'))
+        else
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+                backgroundColor: colors.primary, foregroundColor: Colors.white),
+            onPressed:
+                _service.busy || _service.hosting ? null : _service.reinvite,
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('重新邀请'),
+          ),
+      ],
+    );
+    return Material(
+      color: colors.surface,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: wide
+            ? Row(children: [
+                Expanded(child: details),
+                const SizedBox(width: 12),
+                actions
+              ])
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [details, const SizedBox(height: 8), actions]),
+      ),
+    );
+  }
+
   Widget _directory(MobilePalette colors, double width) {
+    final retry = _service.retryTarget;
     final query = _search.text.trim().toLowerCase();
     final digits = query.replaceAll(RegExp(r'[\s-]'), '');
     final online = <ViewerDevice>[];
@@ -202,7 +271,9 @@ class _ViewerDirectoryState extends State<ViewerDirectory> {
                   ),
               ],
               if (_service.busy) const LinearProgressIndicator(),
-              if (_service.error != null)
+              if (retry != null && !_searching)
+                _retryCard(colors, retry, width)
+              else if (_service.error != null)
                 Row(children: [
                   Expanded(child: _error()),
                   TextButton(

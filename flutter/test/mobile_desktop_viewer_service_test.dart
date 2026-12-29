@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart' show ListenableBuilder, MaterialApp;
+import 'package:flutter_hbb/mobile/desktop_viewer/desktop_viewer_page.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/desktop_viewer_service.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/mobile_lan.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/viewer_session.dart';
@@ -25,7 +26,7 @@ class _Site extends ViewerTransport {
   @override
   Future<String> installation(Uri site) async => _sid;
 
-  final events = StreamController<dynamic>.broadcast(sync: true);
+  var events = StreamController<dynamic>.broadcast(sync: true);
   final sent = <Map<String, dynamic>>[];
   final requests = <String>[];
   final loginBodies = <Map<String, dynamic>>[];
@@ -35,7 +36,12 @@ class _Site extends ViewerTransport {
   Map<String, Object>? capabilities;
   String loginGuid = '1';
   bool closed = false;
+  bool online = true;
+  String alias = 'Desk';
+  int? rowId = 42;
+  int connections = 0;
   Completer<void>? delayConnect;
+  Completer<void>? delayDirectory;
 
   @override
   Future<Map<String, dynamic>> request(Uri uri,
@@ -69,6 +75,7 @@ class _Site extends ViewerTransport {
         return {};
       case '/api/desktop/devices':
         expect(body, isNull);
+        await delayDirectory?.future;
         return {
           'code': 0,
           'scope': 'owned',
@@ -78,11 +85,12 @@ class _Site extends ViewerTransport {
             {
               'status': 1,
               'id': _remote,
+              if (rowId != null) 'row_id': rowId,
               'owned': true,
               'owner_guid': owner,
-              'online': true,
+              'online': online,
               if (capabilities != null) 'capabilities': capabilities,
-              'preference': {'id': _remote, 'alias': 'Desk'},
+              'preference': {'id': _remote, 'alias': alias},
               'info': {'device_name': 'Test', 'os': os}
             }
           ]
@@ -97,10 +105,15 @@ class _Site extends ViewerTransport {
     expect(site.origin, _origin);
     expect(bearer, 'fixture');
     await delayConnect?.future;
-    return ViewerLink(events.stream, (text) => sent.add(jsonDecode(text)),
+    connections++;
+    if (events.isClosed) {
+      events = StreamController<dynamic>.broadcast(sync: true);
+    }
+    final socket = events;
+    return ViewerLink(socket.stream, (text) => sent.add(jsonDecode(text)),
         () async {
       closed = true;
-      await events.close();
+      await socket.close();
     });
   }
 
@@ -704,6 +717,198 @@ void main() {
     expect(viewer.frame, isNull);
     expect(viewer.phase, ViewerPhase.directory);
     expect(site.sent.where((m) => m['type'] == 'call'), hasLength(1));
+  });
+
+  test(
+      'a manual control retry refreshes once and requires fresh consent and pixels',
+      () async {
+    await login();
+    await viewer.control(viewer.devices.single);
+    site.start(control: true);
+    site.frame();
+    expect(viewer.controlling, isTrue);
+    final previous = viewer.target;
+    await site.events.close();
+    expect(viewer.retryTarget, (name: 'Desk', id: _remote, mode: '操作'));
+    expect(viewer.target, isNull);
+    expect(viewer.controlling, isFalse);
+    expect(viewer.frame, isNull);
+    expect(site.connections, 1);
+    await Future.wait([viewer.reinvite(), viewer.reinvite()]);
+    expect(site.requests.where((p) => p.endsWith('/devices')), hasLength(2));
+    expect(site.connections, 2);
+    expect(viewer.target, isNot(same(previous)));
+    expect(viewer.target, same(viewer.devices.single));
+    expect(viewer.controlRequested, isTrue);
+    expect(viewer.retryTarget, isNull);
+    expect(viewer.controlling, isFalse);
+    expect(viewer.text('test'), isFalse);
+    site.invite(modern: true);
+    expect(site.sent.last, {'type': 'call', 'id': _remote, 'watch': false});
+    expect(viewer.phase, ViewerPhase.waiting);
+    expect(viewer.controlling, isFalse);
+    site.signal({'type': 'ended', 'sid': _sid, 'reason': 'declined'});
+    expect(viewer.retryTarget, isNull);
+    await viewer.reinvite();
+    expect(site.connections, 2);
+  });
+
+  testWidgets(
+      'a dropped second display only sends a fresh display request on tap',
+      (tester) async {
+    final page = DesktopViewerService(transport: site);
+    await page.signIn(_origin, 'test', 'sample');
+    await page.display(page.devices.single);
+    site.start(display: true);
+    site.frame();
+    site.events.addError(StateError('lost'));
+    await tester.pumpWidget(MaterialApp(
+      home: DesktopViewerPage(createService: () => page),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('需电脑重新确认'), findsOneWidget);
+    expect(find.textContaining('· 副屏'), findsOneWidget);
+    expect(site.connections, 1);
+    await tester.tap(find.text('重新邀请'));
+    await tester.pump();
+    expect(site.connections, 2);
+    site.invite(modern: true);
+    expect(site.sent.last,
+        {'type': 'call', 'id': _remote, 'watch': true, 'display': true});
+    expect(page.frame, isNull);
+    expect(page.controlling, isFalse);
+    await tester.pump();
+    expect(find.text('等待电脑同意副屏共享…'), findsOneWidget);
+  });
+
+  testWidgets(
+      'back cancels a pending retry and blocks the late directory result',
+      (tester) async {
+    final page = DesktopViewerService(transport: site);
+    await page.signIn(_origin, 'test', 'sample');
+    await page.watch(page.devices.single);
+    await site.events.close();
+    await tester.pumpWidget(MaterialApp(
+      home: DesktopViewerPage(createService: () => page),
+    ));
+    site.delayDirectory = Completer<void>();
+    await tester.tap(find.text('重新邀请'));
+    await tester.pump();
+    expect(find.text('取消重邀'), findsOneWidget);
+    await tester.tap(find.byTooltip('搜索设备'));
+    await tester.pump();
+    expect(find.text('我的电脑'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(page.busy, isFalse);
+    site.delayDirectory!.complete();
+    await tester.pumpAndSettle();
+    expect(page.target, isNull);
+    expect(page.retryTarget, isNull);
+    expect(site.connections, 1);
+  });
+
+  testWidgets('a retry outage never turns into an empty directory in search',
+      (tester) async {
+    final page = DesktopViewerService(transport: site);
+    await page.signIn(_origin, 'test', 'sample');
+    await page.watch(page.devices.single);
+    await site.events.close();
+    await tester.pumpWidget(MaterialApp(
+      home: DesktopViewerPage(createService: () => page),
+    ));
+    site.delayDirectory = Completer<void>();
+    await tester.tap(find.text('重新邀请'));
+    await tester.pump();
+    site.delayDirectory!.completeError(const ViewerFailure('站点暂时不可用'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('搜索设备'));
+    await tester.pumpAndSettle();
+    expect(find.text('站点暂时不可用'), findsOneWidget);
+    expect(find.text('还没有 Windows 电脑'), findsNothing);
+    expect(site.connections, 1);
+  });
+
+  test('a legacy directory can watch but cannot shortcut an unbound retry',
+      () async {
+    site.rowId = null;
+    await watch();
+    site.start();
+    site.frame();
+    expect(viewer.frame, isNotNull);
+    await site.events.close();
+    expect(viewer.retryTarget, isNull);
+    expect(viewer.phase, ViewerPhase.directory);
+    await viewer.reinvite();
+    expect(site.connections, 1);
+  });
+
+  for (final change in [
+    'offline',
+    'busy',
+    'mode',
+    'owner',
+    'alias',
+    'rebound'
+  ]) {
+    test('manual retry stops when the directory changes ($change)', () async {
+      await watch();
+      site.start();
+      await site.events.close();
+      expect(viewer.retryTarget?.mode, '观看');
+      if (change == 'offline') site.online = false;
+      if (change == 'owner') site.owner = '2';
+      if (change == 'alias') site.alias = 'New name';
+      if (change == 'rebound') site.rowId = 43;
+      site.capabilities = {
+        'watch': change != 'mode',
+        'mobile_control': true,
+        'display': true,
+        'busy': change == 'busy',
+      };
+      await viewer.reinvite();
+      expect(viewer.phase, ViewerPhase.directory);
+      expect(viewer.error, isNotNull);
+      expect(viewer.target, isNull);
+      expect(site.connections, 1);
+    });
+  }
+
+  for (final action in ['background', 'logout']) {
+    test('leaving while checking retry cancels the request ($action)',
+        () async {
+      await watch();
+      await site.events.close();
+      site.delayDirectory = Completer<void>();
+      final retry = viewer.reinvite();
+      expect(viewer.busy, isTrue);
+      if (action == 'background') {
+        viewer.background();
+      } else {
+        await viewer.signOut();
+      }
+      site.delayDirectory!.complete();
+      await retry;
+      expect(viewer.retryTarget, isNull);
+      expect(viewer.target, isNull);
+      expect(site.connections, 1);
+      expect(viewer.busy, isFalse);
+    });
+  }
+
+  test('refresh dismisses retry and intentional stops do not offer it',
+      () async {
+    await watch();
+    await site.events.close();
+    expect(viewer.retryTarget, isNotNull);
+    await viewer.refresh();
+    expect(viewer.retryTarget, isNull);
+    await viewer.watch(viewer.devices.single);
+    site.start();
+    viewer.stop();
+    expect(viewer.retryTarget, isNull);
+    await viewer.reinvite();
+    expect(site.connections, 2);
   });
 
   test('leaving during connection closes a late socket without sending a call',

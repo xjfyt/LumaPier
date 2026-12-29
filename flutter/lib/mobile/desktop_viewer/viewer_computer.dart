@@ -7,6 +7,9 @@ import 'desktop_viewer_service.dart';
 
 const viewerRouteNotice = '优先直连，连接时可能经站点中转。';
 
+String viewerDeviceNumber(String id) =>
+    '${id.substring(0, 3)} ${id.substring(3, 6)} ${id.substring(6)}';
+
 typedef _Request = Future<void> Function(ViewerDevice);
 
 class ViewerComputer extends StatelessWidget {
@@ -26,10 +29,7 @@ class ViewerComputer extends StatelessWidget {
   final ViewerDevice device;
   final DesktopViewerService service;
 
-  String get _id {
-    final id = device.id;
-    return '${id.substring(0, 3)} ${id.substring(3, 6)} ${id.substring(6)}';
-  }
+  String get _id => viewerDeviceNumber(device.id);
 
   Future<void> _details(BuildContext context) async {
     FocusScope.of(context).unfocus();

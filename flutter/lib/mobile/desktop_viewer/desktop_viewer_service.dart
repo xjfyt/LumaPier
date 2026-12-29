@@ -22,12 +22,14 @@ class ViewerDevice {
     required this.id,
     required this.name,
     required this.online,
+    this.rowId,
     this.watch,
     this.mobileControl,
     this.display,
     this.busy = false,
   });
   final String id;
+  final int? rowId;
   final String name;
   final bool online;
   // Older sites only publish presence. A missing capability is unknown.
@@ -46,8 +48,6 @@ String _id(dynamic value) {
   if (!RegExp(r'^[0-9]{10}$').hasMatch(_field(value))) throw invalidResponse;
   return value;
 }
-
-const _disconnected = '桌面连接已断开，请重新发起邀请';
 
 enum _Mode { watch, control, display }
 
@@ -91,6 +91,19 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
   bool _hosting = false;
   bool get hosting => _hosting;
   _Mode _mode = _Mode.watch;
+  // Retain only the destination and requested mode, never a grant or SID.
+  ({String id, int rowId, String name, _Mode mode})? _retry;
+  ({String id, String name, String mode})? get retryTarget {
+    final retry = _retry;
+    if (retry == null) return null;
+    final mode = switch (retry.mode) {
+      _Mode.watch => '观看',
+      _Mode.control => '操作',
+      _Mode.display => '副屏',
+    };
+    return (id: retry.id, name: retry.name, mode: mode);
+  }
+
   bool get controlRequested => _mode == _Mode.control;
   bool get displayRequested => _mode == _Mode.display;
   bool _controlGranted = false;
@@ -240,8 +253,25 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
     await refresh();
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh() => _reload(reinvite: false);
+
+  /// A manual retry is a fresh invitation against the latest owned directory.
+  Future<void> reinvite() => _reload(reinvite: true);
+
+  bool get reinviting => busy && _retry != null;
+
+  void cancelReinvite() {
+    if (!reinviting || _disposed) return;
+    ++_epoch;
+    _retry = null;
+    busy = false;
+    notifyListeners();
+  }
+
+  Future<void> _reload({required bool reinvite}) async {
     if (_disposed || busy || phase != ViewerPhase.directory) return;
+    if (reinvite && (_retry == null || _hosting)) return;
+    if (!reinvite) _retry = null;
     final epoch = ++_epoch;
     busy = true;
     error = null;
@@ -297,8 +327,10 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
                 caps['busy'] is! bool)) {
           throw invalidResponse;
         }
+        final rowId = row['row_id'];
         loaded.add(ViewerDevice(
           id: id,
+          rowId: rowId is int && rowId > 0 ? rowId : null,
           name: label,
           online: row['online'],
           watch: caps?['watch'],
@@ -312,10 +344,30 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
         ...loaded.where((device) => !device.online),
       ]);
       busy = false;
+      final retry = _retry;
+      _retry = null;
+      if (retry != null) {
+        final device = devices.where((d) => d.id == retry.id).firstOrNull;
+        if (device == null ||
+            device.rowId != retry.rowId ||
+            device.name != retry.name) {
+          error = '设备信息已变化，请重新选择电脑';
+        } else if (!device.online) {
+          error = '电脑已离线，请稍后刷新';
+        } else if (device.busy) {
+          error = '电脑正在使用中，请稍后再试';
+        } else if (!_supports(device, retry.mode)) {
+          error = '电脑已不支持上次的连接方式，请重新选择';
+        } else {
+          await _open(device, retry.mode);
+          return;
+        }
+      }
       notifyListeners();
     } catch (e) {
       if (_current(epoch)) {
         devices = const [];
+        if (e == invalidResponse) _retry = null;
         _failed(e);
       }
     }
@@ -343,6 +395,7 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
       throw const ViewerFailure('当前无法接听，请先在 Android 登录并结束其他连接');
     }
     final epoch = ++_hostEpoch;
+    _retry = null;
     _hosting = true;
     notifyListeners();
     try {
@@ -384,6 +437,12 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
   Future<void> control(ViewerDevice device) => _open(device, _Mode.control);
   Future<void> display(ViewerDevice device) => _open(device, _Mode.display);
 
+  bool _supports(ViewerDevice device, _Mode mode) => switch (mode) {
+        _Mode.watch => device.watch != false,
+        _Mode.control => device.mobileControl != false,
+        _Mode.display => device.display != false,
+      };
+
   Future<void> _open(ViewerDevice device, _Mode mode) async {
     if (_disposed ||
         busy ||
@@ -392,10 +451,9 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
         !devices.contains(device) ||
         !device.online ||
         device.busy ||
-        (mode == _Mode.watch && device.watch == false) ||
-        (mode == _Mode.control && device.mobileControl == false) ||
-        (mode == _Mode.display && device.display == false)) return;
+        !_supports(device, mode)) return;
     final epoch = ++_epoch;
+    _retry = null;
     _mode = mode;
     target = device;
     phase = ViewerPhase.connecting;
@@ -423,12 +481,12 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
           _end('桌面数据异常，请重新连接');
         }
       }, onError: (Object _) {
-        if (_current(epoch)) _end(_disconnected);
+        if (_current(epoch)) _lost();
       }, onDone: () {
-        if (_current(epoch)) _end(_disconnected);
+        if (_current(epoch)) _lost();
       });
     } catch (_) {
-      if (_current(epoch)) _end('无法建立桌面连接，请检查网络或重新登录');
+      if (_current(epoch)) _lost(message: '无法建立桌面连接，请检查网络或重新登录');
     }
   }
 
@@ -465,7 +523,7 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
       _send(packet);
       return true;
     } catch (_) {
-      if (!closing) _end(_disconnected, sendEnd: false);
+      if (!closing) _lost(sendEnd: false);
       return false;
     }
   }
@@ -477,7 +535,7 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
       _send({'type': 'text', 'sid': _sid!, 'text': value});
       return true;
     } catch (_) {
-      _end(_disconnected, sendEnd: false);
+      _lost(sendEnd: false);
       return false;
     }
   }
@@ -510,13 +568,13 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
         ..start();
       _heartbeat = Timer.periodic(const Duration(seconds: 5), (_) {
         if (_sincePong.elapsed >= const Duration(seconds: 15)) {
-          _end(_disconnected);
+          _lost();
           return;
         }
         try {
           _send({'type': 'ping'});
         } catch (_) {
-          _end(_disconnected);
+          _lost();
         }
       });
       _send({
@@ -571,8 +629,7 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
         _end(
             switch (message['reason']) {
               'busy' => '电脑正在使用中，请稍后再试',
-              'declined' when displayRequested =>
-                '电脑未接受副屏请求，请在电脑上检查可用扩展屏和本次授权',
+              'declined' when displayRequested => '电脑未接受副屏请求，请在电脑上检查可用扩展屏和本次授权',
               'declined' => '对方已拒绝邀请',
               'unsupported' => '电脑不支持所请求的模式，请检查版本和授权',
               'timeout' => '对方未及时确认，请重新发起邀请',
@@ -609,7 +666,7 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
           try {
             _send(message);
           } catch (_) {
-            _end(_disconnected);
+            _lost();
           }
         },
         onFrame: (bytes) {
@@ -640,7 +697,7 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
             try {
               _sendProfile();
             } catch (_) {
-              _end(_disconnected);
+              _lost();
               return;
             }
           }
@@ -659,7 +716,7 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
         _send({'type': 'relay', 'sid': sid});
         notifyListeners();
       } catch (_) {
-        _end(_disconnected);
+        _lost();
       }
     }));
   }
@@ -689,10 +746,24 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
   }
 
   void invalidPicture() => _end('画面格式不受支持，请重新连接');
-  void background() => _end(_negotiating
-      ? '直连确认已中断。如出现本地网络权限提示，请处理后重新发起邀请'
-      : '已结束桌面连接，返回后请重新发起邀请');
+  void background() {
+    cancelReinvite();
+    _end(
+        _negotiating ? '直连确认已中断。如出现本地网络权限提示，请处理后重新发起邀请' : '已结束桌面连接，返回后请重新发起邀请');
+  }
+
   void stop() => _end(null);
+
+  void _lost({String message = '桌面连接已断开', bool sendEnd = true}) {
+    final device = target;
+    if (_disposed || device == null) return;
+    // Older sites without a stable row can still be called from the list.
+    final rowId = device.rowId;
+    if (rowId != null) {
+      _retry = (id: device.id, rowId: rowId, name: device.name, mode: _mode);
+    }
+    _end(message, sendEnd: sendEnd);
+  }
 
   void _end(String? reason, {bool sendEnd = true}) {
     if (_disposed || target == null) return;
@@ -750,6 +821,7 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
 
   Future<bool> _clearLogin() {
     final token = _token;
+    _retry = null;
     unawaited(_finishHost(notify: false));
     _closeLink();
     _token = _secret = _guid = _local = null;
