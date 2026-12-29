@@ -1,0 +1,271 @@
+use super::*;
+use crate::ui::{DIVIDER, title};
+use component::Sizable;
+
+const INCOMPLETE: &str = "请输入对方的 10 位设备 ID";
+const INVALID: &str = "设备 ID 应为 10 位数字，首位不能是 0";
+const CONTROLLER: &str = "该设备目前只能发起连接，无法接受协助";
+const OFFLINE: &str = "对方设备已离线，请在「全部设备」中刷新状态";
+
+// Preserve an invalid paste verbatim. Silently dropping letters or truncating
+// extra digits could turn an unrelated string into another device's ID.
+fn digits(raw: &str) -> Result<String, &'static str> {
+    let mut id = String::with_capacity(10);
+    let mut bytes = raw.trim().bytes().peekable();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'0'..=b'9' if id.len() < 10 => id.push(char::from(byte)),
+            b' ' => {}
+            b'-' if matches!(id.len(), 3 | 6) && bytes.peek().is_some_and(u8::is_ascii_digit) => {}
+            _ => return Err(INVALID),
+        }
+    }
+    if id.starts_with('0') {
+        return Err(INVALID);
+    }
+    Ok(id)
+}
+
+pub(super) fn grouped(id: &str) -> String {
+    let mut display = String::with_capacity(12);
+    for (i, digit) in id.chars().enumerate() {
+        if matches!(i, 3 | 6) {
+            display.push(' ');
+        }
+        display.push(digit);
+    }
+    display
+}
+
+impl Desktop {
+    pub(crate) fn observe_assist_id(
+        remote: &Entity<InputState>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe_in(remote, window, |v, input, event: &InputEvent, w, cx| {
+            if v.page != Page::Assist || !matches!(event, InputEvent::Change | InputEvent::Blur) {
+                return;
+            }
+            let state = input.read(cx);
+            let raw = state.value();
+            // set_value moves the caret to the end. Let native editing handle
+            // selection and backspace inside the number, regroup on blur.
+            if (matches!(event, InputEvent::Blur)
+                || (state.cursor() == raw.len() && state.selected_range().is_empty()))
+                && let Ok(id) = digits(&raw)
+                && !id.is_empty()
+            {
+                let display = grouped(&id);
+                if display != raw.as_str() {
+                    input.update(cx, |state, cx| state.set_value(display, w, cx));
+                }
+            }
+            if matches!(event, InputEvent::Change)
+                && matches!(
+                    v.notice.as_str(),
+                    INVALID | INCOMPLETE | LOCAL_TARGET | CONTROLLER | OFFLINE
+                )
+            {
+                v.notice.clear();
+            }
+            cx.notify();
+        })
+        .detach();
+    }
+
+    pub(super) fn assist_target(&self, cx: &Context<Self>) -> Result<String, &'static str> {
+        let id = digits(&self.remote.read(cx).value())?;
+        if !account::valid_id(&id) {
+            return Err(INCOMPLETE);
+        }
+        if self.is_local_id(&id, cx) {
+            return Err(LOCAL_TARGET);
+        }
+        if let Some(peer) = self.directory.devices.iter().find(|peer| peer.id == id) {
+            if !peer.can_host() {
+                return Err(CONTROLLER);
+            }
+            if peer.online == Some(false) {
+                return Err(OFFLINE);
+            }
+        }
+        if self.live.engaged() || self.task_busy() {
+            return Err("请先结束当前操作");
+        }
+        if !self.live.ready {
+            return Err("实时通道尚未连接，请检查本机连接状态");
+        }
+        Ok(id)
+    }
+
+    fn identity_card(&self, cx: &Context<Self>) -> Div {
+        let id = self.local_device_id().map(grouped);
+        let accepts = cfg!(any(windows, target_os = "macos"));
+        let missing = self.mac_access.and_then(permissions::Status::missing);
+        let color = if self.live.ready && accepts && missing.is_none() {
+            0x087e60
+        } else {
+            0x86610d
+        };
+        let header = h_flex()
+            .gap_2()
+            .child(title("本设备"))
+            .child(div().size(px(6.)).rounded_full().bg(rgb(color)))
+            .child(hint(self.local_status()).text_color(rgb(color)))
+            .child(div().flex_1())
+            .when(accepts, |row| {
+                row.child(self.access_button("assist-access", cx))
+            });
+        let info = if !accepts {
+            "此设备只能发起连接，暂时无法接收远程协助。"
+        } else if missing.is_some() {
+            "请在「访问设置」中检查屏幕录制和键鼠控制权限。"
+        } else if self.live.allow {
+            "仅向信任的人分享 ID。同账号可直接连接，其他账号需你确认。"
+        } else {
+            "仅向信任的人分享 ID。每次连接都需你确认。"
+        };
+        panel()
+            .flex_none()
+            .px_6()
+            .py_5()
+            .gap_3()
+            .child(header)
+            .child(div().w_full().h(px(1.)).bg(rgb(DIVIDER)))
+            .child(hint("本设备 ID").font_weight(FontWeight::MEDIUM))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(32.))
+                            .line_height(px(40.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(id.unwrap_or_else(|| "等待分配".into())),
+                    )
+                    .child(
+                        self.copy_local_button("assist-copy-id", cx)
+                            .border_1()
+                            .border_color(rgb(crate::ui::LINE))
+                            .rounded_full()
+                            .px_3(),
+                    ),
+            )
+            .when(!self.live.ready && !self.live.status.is_empty(), |card| {
+                card.child(hint(self.live.status.clone()).text_color(rgb(color)))
+            })
+            .child(hint(info))
+    }
+
+    pub(crate) fn assist_page(&self, cx: &Context<Self>) -> Div {
+        let target = self.assist_target(cx);
+        let disabled = self.busy() || target.is_err();
+        let feedback = match target {
+            Ok(_) => hint("观看模式只能查看画面，发起协助可操作对方的键鼠。"),
+            Err(INCOMPLETE) if self.remote.read(cx).value().is_empty() => {
+                hint("输入对方的 10 位设备 ID，等待对方确认。")
+            }
+            Err(INCOMPLETE) => hint(INCOMPLETE),
+            Err(reason) => hint(reason).text_color(rgb(0xaf4828)),
+        };
+        let input = Input::new(&self.remote)
+            .large()
+            .rounded(px(10.))
+            .bg(rgb(WASH))
+            .prefix(glyph(Glyph::Network, BLUE))
+            .disabled(self.busy())
+            .cleanable(true);
+        let actions = h_flex()
+            .gap_2()
+            .child(
+                Button::new("assist-start")
+                    .primary()
+                    .h(px(38.))
+                    .px_4()
+                    .rounded_full()
+                    .label("发起协助")
+                    .tooltip("请求查看画面和控制键鼠")
+                    .disabled(disabled)
+                    .on_click(cx.listener(|v, _, _, cx| v.launch(Target::Web, cx))),
+            )
+            .child(
+                Button::new("assist-watch")
+                    .h(px(38.))
+                    .px_4()
+                    .rounded_full()
+                    .icon(Glyph::Eye)
+                    .label("观看模式")
+                    .tooltip("只查看对方的画面")
+                    .disabled(disabled)
+                    .on_click(cx.listener(|v, _, _, cx| v.launch(Target::Watch, cx))),
+            );
+        v_flex()
+            .gap_6()
+            .flex_none()
+            .child(self.identity_card(cx))
+            .child(
+                panel()
+                    .flex_none()
+                    .px_6()
+                    .py_5()
+                    .gap_3()
+                    .child(title("连接其他设备"))
+                    .child(feedback)
+                    .child(div().w_full().h(px(1.)).bg(rgb(DIVIDER)))
+                    .child(input)
+                    .child(actions.mt_1()),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(hint("从我的设备选择"))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("assist-devices")
+                            .ghost()
+                            .icon(Glyph::LayoutDashboard)
+                            .label("全部设备")
+                            .on_click(cx.listener(|v, _, w, cx| v.show_all_devices(w, cx))),
+                    )
+                    .child(
+                        Button::new("assist-stars")
+                            .ghost()
+                            .icon(Glyph::Star)
+                            .label("收藏设备")
+                            .on_click(cx.listener(|v, _, _, cx| v.go(Page::Favorites, cx))),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{digits, grouped};
+
+    #[test]
+    fn assist_ids_group_for_display_and_keep_the_wire_id() {
+        for raw in ["1234567890", " 123 456 7890 ", "123-456-7890"] {
+            let id = digits(raw).unwrap();
+            assert_eq!(id, "1234567890");
+            assert_eq!(grouped(&id), "123 456 7890");
+        }
+        assert_eq!(grouped("123456"), "123 456");
+    }
+
+    #[test]
+    fn an_invalid_paste_never_turns_into_a_different_device() {
+        for raw in [
+            "0123456789",
+            "12345678901",
+            "123 456 7890 7",
+            "123-45-67890",
+            "1234567890x",
+            "1234567890 / 1234567890",
+            "１２３４５６７８９０",
+        ] {
+            assert!(digits(raw).is_err(), "{raw}");
+        }
+    }
+}

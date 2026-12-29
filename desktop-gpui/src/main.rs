@@ -332,6 +332,7 @@ impl Desktop {
             },
         )
         .detach();
+        Self::observe_assist_id(&remote, window, cx);
         cx.subscribe(&remote, |v, _, event: &InputEvent, cx| {
             if v.page == Page::Assist && !v.busy() && matches!(event, InputEvent::PressEnter { .. })
             {

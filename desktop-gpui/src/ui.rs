@@ -329,10 +329,16 @@ impl Desktop {
         match self.page {
             Page::Directory | Page::Favorites => self.directory_heading(cx),
             Page::Device => self.device_detail_heading(cx),
+            Page::Local => self.local_heading(cx),
+            Page::Sessions => h_flex()
+                .w_full()
+                .justify_between()
+                .child(title("登录设备").text_size(px(16.)))
+                .child(self.sessions_actions(cx)),
             Page::Recent => self.recent_heading(cx),
             Page::Assist => title("远程协助").text_size(px(16.)),
             Page::Displays => self.displays_heading(cx),
-            Page::Login | Page::Settings | Page::Local | Page::Sessions => div(),
+            Page::Login | Page::Settings => div(),
         }
     }
 
