@@ -50,6 +50,7 @@ fn filter_and_favorites_are_scoped_to_current_directory() {
 fn offline_screens() {
     render_gallery(920, 680);
     render_gallery(740, 560);
+    render_gallery(960, 620);
 }
 
 fn render_gallery(width: u32, height: u32) {
@@ -97,6 +98,7 @@ fn render_gallery(width: u32, height: u32) {
         ("keyboard", Page::Settings),
         ("network", Page::Settings),
         ("displays", Page::Displays),
+        ("stale", Page::Directory),
         ("empty", Page::Directory),
         ("local-empty", Page::Local),
     ] {
@@ -113,31 +115,40 @@ fn render_gallery(width: u32, height: u32) {
                 } else if v.session.is_none() {
                     v.local_name = "本机工作站".into();
                     v.session = Some(account::fixture_session());
+                    v.directory_pending = false;
                     v.local_peer = Some(fixture("1234567890", "本机工作站", "Windows", Some(true)));
                     v.live.id = "1234567890".into();
                     v.live.ready = true;
                     v.live.allow =
                         v.settings.allow_account && cfg!(any(windows, target_os = "macos"));
                     v.directory.replace(vec![
-                        fixture("100100", "设计工作站", "Windows", Some(true)),
-                        fixture("200200", "MacBook Air", "macOS", Some(true)),
-                        fixture("300300", "客厅平板", "Android", None),
-                        fixture("400400", "开发服务器", "Linux", Some(false)),
+                        fixture("1001001234", "设计工作站", "Windows", Some(true)),
+                        fixture("2002002345", "MacBook Air", "macOS", Some(true)),
+                        fixture("3003003456", "客厅平板", "Android", None),
+                        fixture("4004004567", "开发服务器", "Linux", Some(false)),
                     ]);
-                    v.directory.selected = Some("100100".into());
+                    v.directory.selected = Some("1001001234".into());
                     v.recent.sync(v.session.as_ref(), &v.directory);
                     v.settings.remember_devices = false;
-                    v.note_opened("200200", Some(1), super::Target::Web);
+                    v.note_opened("2002002345", Some(1), super::Target::Web);
                     assert_eq!(v.recent.len_for_test(), 0);
                     v.settings.remember_devices = true;
-                    v.note_opened("100100", Some(1), super::Target::Watch);
+                    v.note_opened("1001001234", Some(1), super::Target::Watch);
                     assert_eq!(v.recent.len_for_test(), 1);
                     v.favorite(cx);
                     v.directory.devices[0].favorite = Some(true);
                     assert_eq!(v.directory.matching("", true).len(), 1);
                 }
-                if name == "empty" {
-                    v.directory = Directory::default();
+                if name == "stale" {
+                    v.sync_failed("连接超时".into(), cx);
+                    assert_eq!(v.directory_error.as_deref(), Some("连接超时"));
+                    assert!(v.directory_pending && v.directory.devices.len() == 4);
+                    assert!(v.directory.devices.iter().all(|d| d.online.is_none()));
+                } else if name == "empty" {
+                    let local = v.local_peer.clone().unwrap();
+                    v.apply_directory((local, vec![]), cx);
+                    assert!(!v.directory_pending && v.directory.devices.is_empty());
+                    assert!(v.directory_error.is_none());
                     v.listing = Default::default();
                 }
                 if name == "guide" {
@@ -182,9 +193,33 @@ fn render_gallery(width: u32, height: u32) {
                 .pixels()
                 .any(|p| p[0] < 60 && p[1] < 120 && p[2] < 150)
         );
-        image::imageops::thumbnail(&image, width, height)
-            .save(out.join(format!("{name}.png")))
-            .unwrap();
+        let snapshot = image::imageops::thumbnail(&image, width, height);
+        snapshot.save(out.join(format!("{name}.png"))).unwrap();
+        // Use fixed, flat surfaces rather than text or brand art. Retain the
+        // failed capture above for inspection. Retina downsamples are distinct.
+        if cfg!(windows) && image.width() == width && matches!(name, "detail" | "assist") {
+            let inset = if width < 960 { 24 } else { 32 };
+            let left = 249 + inset;
+            let top = 100 + inset;
+            for (x, y, rgb) in [
+                (247, 180, [232, 234, 238]),
+                (248, 180, [236, 238, 241]),
+                (249, 180, [255, 255, 255]),
+                (width / 2, 99, [236, 238, 241]),
+                (width / 2, top, [226, 229, 234]),
+                (left, 180, [226, 229, 234]),
+                (width - inset - 1, 180, [226, 229, 234]),
+            ] {
+                let actual = snapshot.get_pixel(x, y);
+                assert!(
+                    actual.0[..3]
+                        .iter()
+                        .zip(rgb)
+                        .all(|(&a, b)| a.abs_diff(b) <= 1),
+                    "{name} {width}×{height} ({x}, {y}): {actual:?} vs {rgb:?}"
+                );
+            }
+        }
     }
     window
         .update(&mut cx, |v, _, cx| {
@@ -192,6 +227,7 @@ fn render_gallery(width: u32, height: u32) {
             assert!(
                 v.session.is_none()
                     && v.page == Page::Login
+                    && v.directory_pending
                     && v.directory.devices.is_empty()
                     && v.directory.local_stars.is_empty()
             );

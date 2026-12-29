@@ -1,7 +1,11 @@
 //! A history item means a connection UI was opened, not that a peer accepted it.
 //! Names, permissions and presence always come from the current owned directory.
-use super::{Desktop, Device, Directory, Session, Target, settings};
-use crate::ui::{BLUE, INK, LINE, MUTED, device_name, glyph, hint, platform_badge, status, title};
+use super::{
+    Desktop, Device, Directory, Session, Target,
+    directory::{ROW_GAP, ROW_ICON, list_card, list_empty},
+    settings,
+    ui::{BLUE, INK, MUTED, device_name, glyph, hint, platform_badge, status, title},
+};
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::{
     component::{
@@ -296,11 +300,11 @@ impl Desktop {
             .record(self.session.as_ref(), &self.directory, id, row, target);
     }
 
-    pub(super) fn recent_page(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn recent_heading(&self, cx: &Context<Self>) -> Div {
         let mut header = h_flex()
-            .h(px(36.))
+            .w_full()
             .gap_2()
-            .child(title("最近打开").text_size(px(24.)))
+            .child(title("最近打开").text_size(px(16.)))
             .child(div().flex_1());
         if self.recent.clearing {
             header = header
@@ -315,6 +319,8 @@ impl Desktop {
                 )
                 .child(
                     Button::new("erase-history")
+                        .danger()
+                        .rounded(px(16.))
                         .label("确认清空")
                         .disabled(self.busy())
                         .on_click(cx.listener(|v, _, _, cx| {
@@ -340,20 +346,37 @@ impl Desktop {
                     })),
             );
         }
-        let mut content =
-            v_flex()
-                .flex_none()
-                .gap_3()
-                .child(header)
-                .child(hint(if self.recent.clearing {
-                    "仅清空这台电脑上当前账号的打开记录，不会移除设备。"
-                } else if !self.settings.remember_devices {
-                    "已暂停记录，可在「设置 → 安全」中重新开启。"
-                } else {
-                    "仅保留本账号在这台电脑上最近打开的 20 台设备。"
-                }));
+        header
+    }
+
+    pub(super) fn recent_page(&self, cx: &Context<Self>) -> Div {
+        let mut content = v_flex().flex_none().gap(px(ROW_GAP));
+        if self.recent.clearing || !self.recent.entries.is_empty() {
+            content = content.child(hint(if self.recent.clearing {
+                "仅清空这台电脑上当前账号的打开记录，不会移除设备。"
+            } else if !self.settings.remember_devices {
+                "已暂停记录，可在「设置 → 安全」中重新开启。"
+            } else {
+                "仅保留本账号在这台电脑上最近打开的 20 台设备。"
+            }));
+        }
         if let Some(warning) = self.recent.warning {
-            content = content.child(hint(warning).text_color(rgb(0xa6530a)));
+            content = content.child(
+                h_flex()
+                    .gap_2()
+                    .child(hint(warning).flex_1().min_w_0().text_color(rgb(0xa6530a)))
+                    .when(self.recent.file.is_some(), |row| {
+                        row.child(
+                            Button::new("reload-recent")
+                                .label("重新读取")
+                                .disabled(self.busy() || self.recent.clearing)
+                                .on_click(cx.listener(|v, _, _, cx| {
+                                    v.recent.sync(v.session.as_ref(), &v.directory);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            );
         }
         let mut shown = 0;
         for e in &self.recent.entries {
@@ -364,33 +387,37 @@ impl Desktop {
                 shown += 1;
             }
         }
-        if shown == 0 && !self.busy() && self.recent.warning.is_none() {
-            content = content.child(
-                v_flex()
-                    .items_center()
-                    .gap_3()
-                    .py_12()
-                    .rounded_md()
-                    .bg(white())
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .child(glyph(Glyph::Inbox, MUTED).size(px(32.)))
-                    .child(hint(
-                        if !self.settings.show_offline && !self.recent.entries.is_empty() {
-                            "已隐藏离线设备，可在「设置 → 常规」中显示。"
-                        } else if !self.settings.remember_devices {
-                            "暂无记录"
-                        } else {
-                            "打开设备的远程桌面或观看模式后，会在这里显示。"
-                        },
-                    ))
-                    .child(
-                        Button::new("browse-devices")
-                            .primary()
-                            .label("全部设备")
-                            .on_click(cx.listener(|v, _, w, cx| v.show_all_devices(w, cx))),
-                    ),
-            );
+        if shown == 0 && self.recent.warning.is_none() {
+            content = content.child(if self.awaiting_directory() {
+                self.pending_devices(cx)
+            } else if !self.settings.show_offline && !self.recent.entries.is_empty() {
+                list_empty(
+                    Glyph::Inbox,
+                    "最近打开的设备均已离线",
+                    "可在「设置 → 常规」中开启显示离线设备。",
+                    Button::new("show-recent-offline")
+                        .label("打开常规设置")
+                        .on_click(cx.listener(|v, _, _, cx| v.open_general(cx))),
+                )
+            } else if !self.settings.remember_devices {
+                list_empty(
+                    Glyph::Inbox,
+                    "已暂停记录",
+                    "可在「设置 → 安全」中重新开启最近打开记录。",
+                    Button::new("remember-devices")
+                        .label("打开安全设置")
+                        .on_click(cx.listener(|v, _, _, cx| v.open_security(cx))),
+                )
+            } else {
+                list_empty(
+                    Glyph::Inbox,
+                    "还没有打开记录",
+                    "打开设备的远程桌面或观看模式后，会在这里显示。",
+                    Button::new("browse-devices")
+                        .label("查看全部设备")
+                        .on_click(cx.listener(|v, _, w, cx| v.show_all_devices(w, cx))),
+                )
+            });
         }
         content
     }
@@ -407,18 +434,26 @@ impl Desktop {
         };
         let open = h_flex()
             .id("recent-detail")
+            .role(Role::Button)
+            .aria_label(format!("{name}，{state}，{mode}"))
             .flex_1()
             .min_w_0()
             .h_full()
-            .pl_4()
-            .gap_3()
+            .pl(px(16.))
+            .gap(px(12.))
             .tab_index(0)
+            .rounded(px(13.))
             .focus_visible(|s| s.bg(rgb(0xe7f0ff)))
+            .active(|s| s.bg(rgb(0xe7f0ff)))
             .cursor_pointer()
-            .child(platform_badge(&d.platform, d.online == Some(false), 32.))
+            .child(platform_badge(
+                &d.platform,
+                d.online == Some(false),
+                ROW_ICON,
+            ))
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap(px(2.))
                     .min_w_0()
                     .flex_1()
                     .child(
@@ -429,6 +464,8 @@ impl Desktop {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(rgb(INK))
+                                    .text_size(px(14.))
+                                    .line_height(px(20.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(name.clone()),
                             )
@@ -445,17 +482,21 @@ impl Desktop {
                         } else {
                             format!("{}   ·   {}", d.platform, d.id)
                         })
+                        .text_size(px(12.))
+                        .line_height(px(16.))
                         .truncate(),
                     ),
             )
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap(px(2.))
                     .items_end()
                     .flex_none()
                     .child(
                         h_flex()
                             .gap_1()
+                            .text_size(px(13.))
+                            .line_height(px(20.))
                             .child(glyph(
                                 if e.watch {
                                     Glyph::Eye
@@ -466,7 +507,7 @@ impl Desktop {
                             ))
                             .child(mode),
                     )
-                    .child(hint(e.when())),
+                    .child(hint(e.when()).text_size(px(12.)).line_height(px(16.))),
             )
             .child(glyph(Glyph::ChevronRight, MUTED))
             .on_click(cx.listener(move |v, _, _, cx| {
@@ -475,21 +516,14 @@ impl Desktop {
                 }
             }));
         div().child(
-            h_flex()
-                .id(SharedString::from(format!("recent-{}-{}", e.row, e.id)))
-                .w_full()
-                .h(px(74.))
-                .gap_1()
-                .pr_2()
-                .rounded_md()
-                .bg(white())
-                .border_1()
-                .border_color(rgb(LINE))
-                .hover(|s| s.border_color(rgb(0xa4c8ff)).bg(rgb(0xfafdff)))
+            list_card(format!("recent-{}-{}", e.row, e.id).into())
+                .h(px(56.))
                 .child(open)
                 .child(
                     Button::new("remove-recent")
                         .ghost()
+                        .size(px(36.))
+                        .rounded(px(8.))
                         .icon(Glyph::Close)
                         .tooltip("移除这条记录")
                         .accessibility_label(format!("移除 {name} 的打开记录"))
@@ -630,6 +664,9 @@ mod tests {
         assert!(second.warning.is_some());
         assert_eq!(read(&file)?, entries);
         drop(guard);
+        second.load(Some(&session), &directory, Some(root.clone()));
+        assert!(second.warning.is_none());
+        assert_eq!(second.entries, entries);
         fs::write(&file, vec![0; MAX_BYTES as usize + 1])?;
         second.load(Some(&session), &directory, Some(root.clone()));
         assert!(second.warning.is_some() && second.entries.is_empty());

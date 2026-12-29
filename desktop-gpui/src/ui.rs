@@ -316,6 +316,176 @@ impl Desktop {
 // header, virtualized rows and hero all share the same horizontal origin.
 pub(super) const RAIL_WIDTH: f32 = 249.;
 
+fn page_inset(width: Pixels) -> Pixels {
+    px(if width < px(960.) { 24. } else { 32. })
+}
+
+fn page_width(width: Pixels, has_rail: bool) -> Pixels {
+    (width - page_inset(width) * 2. - px(if has_rail { RAIL_WIDTH } else { 0. })).max(px(0.))
+}
+
+impl Desktop {
+    fn heading(&self, cx: &Context<Self>) -> Div {
+        match self.page {
+            Page::Directory | Page::Favorites => self.directory_heading(cx),
+            Page::Recent => self.recent_heading(cx),
+            Page::Assist => title("远程协助").text_size(px(16.)),
+            Page::Displays => self.displays_heading(cx),
+            Page::Login | Page::Settings | Page::Device | Page::Local | Page::Sessions => div(),
+        }
+    }
+
+    fn notice_bar(&self, cx: &Context<Self>) -> Option<Div> {
+        let show_sync = self.directory_pending
+            && matches!(
+                self.page,
+                Page::Directory | Page::Favorites | Page::Recent | Page::Device
+            );
+        let retry = show_sync && !self.directory.devices.is_empty();
+        let label = self.requests.label.unwrap_or_else(|| {
+            if show_sync && self.notice.is_empty() {
+                self.directory_error.as_deref().unwrap_or_default()
+            } else {
+                &self.notice
+            }
+        });
+        if label.is_empty() && !retry {
+            return None;
+        }
+        let message = if label.is_empty() {
+            "未能同步设备，在线状态待确认"
+        } else {
+            label
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded(px(10.))
+                .bg(rgb(WASH))
+                .child(glyph(Glyph::Info, BLUE))
+                .child(hint(message.to_owned()).flex_1().min_w_0())
+                .when(retry && !self.busy() && !self.refreshing, |row| {
+                    row.child(
+                        Button::new("retry-directory")
+                            .ghost()
+                            .label("重新同步")
+                            .on_click(cx.listener(|v, _, _, cx| v.refresh(cx))),
+                    )
+                }),
+        )
+    }
+
+    fn page_surface(&self, width: Pixels, cx: &Context<Self>) -> Div {
+        if self.page == Page::Login {
+            return v_flex().size_full().bg(rgb(0xf2f4f7)).child(
+                v_flex()
+                    .id("login-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(self.login(cx)),
+            );
+        }
+        if self.page == Page::Settings {
+            // Render just the active panel. No obscured inputs remain focusable.
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .bg(rgb(0xd8dbe0))
+                .px_6()
+                .py_4()
+                .gap_2()
+                .children(self.notice_bar(cx).map(|bar| bar.w_full().max_w(px(620.))))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .max_h(px(480.))
+                        .items_center()
+                        .justify_center()
+                        .child(self.settings_page(cx)),
+                );
+        }
+        let inset = page_inset(width);
+        let cap = match self.page {
+            Page::Directory | Page::Favorites | Page::Recent => 860.,
+            _ => 980.,
+        };
+        let body = match self.page {
+            Page::Login | Page::Settings => div(),
+            Page::Directory | Page::Favorites => self.directory(cx),
+            Page::Device => self.device_detail(cx),
+            Page::Local => self.local_page(cx),
+            Page::Sessions => self.sessions_page(cx),
+            Page::Recent => self.recent_page(cx),
+            Page::Assist => self.assist_page(cx),
+            Page::Displays => self.displays_page(cx),
+        };
+        let key = if self.page == Page::Device {
+            (
+                "device-page",
+                self.directory
+                    .selected()
+                    .and_then(|d| d.row_id)
+                    .unwrap_or(0) as usize,
+            )
+        } else {
+            ("page", self.page as usize)
+        };
+        let current = reveal(body, key, self.settings.reduce_motion);
+        let viewport = v_flex()
+            .w_full()
+            .max_w(px(cap))
+            .flex_1()
+            .min_h_0()
+            .min_w_0();
+        let panel = if matches!(self.page, Page::Directory | Page::Favorites) {
+            viewport.child(current).into_any_element()
+        } else {
+            viewport
+                .id(("panel-scroll", self.page as usize))
+                .overflow_y_scroll()
+                .pb_6()
+                .child(current)
+                .into_any_element()
+        };
+        v_flex()
+            .bg(rgb(PAPER))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_none()
+                    .h(px(52.))
+                    .justify_center()
+                    .px(inset)
+                    .border_b_1()
+                    .border_color(rgb(DIVIDER))
+                    .child(h_flex().w_full().max_w(px(cap)).child(self.heading(cx))),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .flex_1()
+                    .min_h_0()
+                    .px(inset)
+                    .pt(inset)
+                    .children(
+                        self.notice_bar(cx)
+                            .map(|bar| bar.w_full().max_w(px(cap)).mb_3()),
+                    )
+                    .child(panel),
+            )
+    }
+}
+
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.live.viewing() {
@@ -327,81 +497,11 @@ impl Render for Desktop {
                 .on_modifiers_changed(cx.listener(|v, event, _, _| v.live_modifiers(event)))
                 .child(self.live_screen(w, cx));
         }
-        self.details.fit_height(w.viewport_size().height);
-        let compact = w.viewport_size().width < px(960.);
-        let mut content = v_flex().bg(rgb(PAPER)).flex_1().min_w_0().h_full();
+        let width = w.viewport_size().width;
         let signed_in = self.session.is_some();
-        let inset = if compact { 22. } else { 40. };
-        content = content
-            .pt(px(19.))
-            .rounded_tl(px(7.))
-            .border_l_1()
-            .border_t_1()
-            .border_color(rgb(0xe8edf0));
-        if !self.notice.is_empty() || self.busy() {
-            let label = self.requests.label.unwrap_or(&self.notice);
-            content = content.child(
-                h_flex()
-                    .mx_6()
-                    .gap_2()
-                    .mb_3()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(rgb(0xe9f2ff))
-                    .child(glyph(Glyph::Info, BLUE))
-                    .child(hint(label.to_owned())),
-            );
-        }
-        let current = match self.page {
-            Page::Login => self.login(cx),
-            Page::Directory | Page::Favorites => self.directory(cx),
-            Page::Device => self.device_detail(cx),
-            Page::Local => self.local_page(cx),
-            Page::Sessions => self.sessions_page(cx),
-            Page::Recent => self.recent_page(cx),
-            Page::Assist => self.assist_page(cx),
-            Page::Settings => self.settings_page(cx),
-            Page::Displays => self.displays_page(cx),
-        };
-        let current = match self.page {
-            // Settings animates just the active tab body, so its buttons stay still.
-            Page::Settings => current.into_any_element(),
-            Page::Device => {
-                let device = self
-                    .directory
-                    .selected()
-                    .and_then(|d| d.row_id)
-                    .unwrap_or(0);
-                reveal(
-                    current,
-                    ("device-page", device as usize),
-                    self.settings.reduce_motion,
-                )
-            }
-            _ => reveal(
-                current,
-                ("page", self.page as usize),
-                self.settings.reduce_motion,
-            ),
-        };
-        let viewport = v_flex()
-            .flex_1()
-            .min_h_0()
-            .pl(px(inset - 1.))
-            .pr(px(inset))
-            .pb_6();
-        let panel = if matches!(
-            self.page,
-            Page::Directory | Page::Favorites | Page::Settings
-        ) {
-            viewport.child(current).into_any_element()
-        } else {
-            viewport
-                .id(("panel-scroll", self.page as usize))
-                .overflow_y_scroll()
-                .child(current)
-                .into_any_element()
-        };
+        self.details.fit_height(w.viewport_size().height);
+        let compact = width < px(960.);
+        let content = self.page_surface(width, cx);
         v_flex()
             .size_full()
             .bg(rgb(RAIL))
@@ -425,9 +525,8 @@ impl Render for Desktop {
                 }
             }))
             .child(self.title_bar(w, cx))
-            .when(self.live.banner_visible(), |root| root.child(self.live_banner(cx)))
-            .when(self.transfer.busy(), |root| {
-                root.child(self.transfer_banner(cx))
+            .when(self.live.banner_visible(), |root| {
+                root.child(self.live_banner(cx))
             })
             .when(self.catalog.offer().is_some(), |root| {
                 root.child(self.catalog_banner(cx))
@@ -438,8 +537,33 @@ impl Render for Desktop {
                     .w_full()
                     .flex_1()
                     .min_h_0()
-                    .when(signed_in, |row| row.child(self.sidebar(compact, cx)))
-                    .child(content.child(panel)),
+                    .when(signed_in && self.page != Page::Settings, |row| {
+                        row.child(self.sidebar(compact, cx))
+                    })
+                    .child(content),
             )
+            .when(self.transfer.busy(), |root| {
+                root.child(self.transfer_banner(cx))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RAIL_WIDTH, page_inset, page_width, px};
+
+    #[test]
+    fn hero_and_header_share_one_column_on_both_sides_of_breakpoint() {
+        for (width, left, content) in [
+            (740., 273., 443.),
+            (844., 273., 547.),
+            (920., 273., 623.),
+            (959., 273., 662.),
+            (960., 281., 647.),
+        ] {
+            assert_eq!(px(RAIL_WIDTH) + page_inset(px(width)), px(left));
+            assert_eq!(page_width(px(width), true), px(content));
+        }
+        assert_eq!(page_width(px(960.), false), px(896.));
     }
 }

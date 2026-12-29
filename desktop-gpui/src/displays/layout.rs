@@ -1,6 +1,6 @@
 //! Coordinates are logical desktop units, not panel resolutions. In particular,
 //! Windows can report overlapping rectangles when monitors use different DPI.
-use super::{BLUE, INK, card, heading, hint};
+use super::{BLUE, INK, card, heading, hint, ui};
 use gpui_kit::{
     component::{
         Sizable,
@@ -135,11 +135,11 @@ pub(super) struct DisplayMap;
 impl RenderOnce for DisplayMap {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let screens = inventory(cx);
-        let mut panel = card().gap_2();
+        let mut panel = card();
         let header = h_flex()
             .gap_2()
-            .child(heading("显示器布局"))
-            .child(hint(format!("{} 块", screens.len())))
+            .child(heading("本机显示器"))
+            .child(hint(format!("共 {} 块", screens.len())))
             .child(div().flex_1());
         if screens.is_empty() {
             return panel
@@ -167,6 +167,9 @@ impl RenderOnce for DisplayMap {
             map = map.child(
                 h_flex()
                     .id(("display-map", i))
+                    .role(Role::Button)
+                    .aria_label(format!("选择显示器 {}", i + 1))
+                    .aria_selected(selected)
                     .absolute()
                     .left(px(rect.x + 1.))
                     .top(px(rect.y + 1.))
@@ -174,10 +177,10 @@ impl RenderOnce for DisplayMap {
                     .h(px((rect.h - 2.).max(1.)))
                     .overflow_hidden()
                     .justify_center()
-                    .rounded(px(5.))
+                    .rounded(px(8.))
                     .border_1()
-                    .border_color(rgb(if selected { BLUE } else { 0xb7c6d9 }))
-                    .bg(rgb(if selected { BLUE } else { 0xdfe9f5 }))
+                    .border_color(rgb(if selected { BLUE } else { 0xc2c7d0 }))
+                    .bg(rgb(if selected { BLUE } else { ui::RAIL }))
                     .text_color(rgb(if selected { 0xffffff } else { INK }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px((rect.w.min(rect.h) * 0.42).clamp(12., 28.)))
@@ -186,6 +189,7 @@ impl RenderOnce for DisplayMap {
                     })
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.86))
+                    .active(|s| s.opacity(0.72))
                     .on_click(window.listener_for(&state, move |choice, _, _, cx| {
                         choice.id = Some(id);
                         cx.notify()
@@ -197,8 +201,8 @@ impl RenderOnce for DisplayMap {
                 .w_full()
                 .justify_center()
                 .py_2()
-                .bg(rgb(0xf5f9fd))
-                .rounded_md()
+                .bg(rgb(ui::WASH))
+                .rounded(px(10.))
                 .child(map),
         );
         if screens.len() > 1 {
@@ -228,8 +232,9 @@ impl RenderOnce for DisplayMap {
         if screens.iter().any(|d| d.primary) {
             info = info.child(
                 div()
-                    .px_1()
-                    .rounded_sm()
+                    .px(px(6.))
+                    .line_height(px(20.))
+                    .rounded(px(6.))
                     .bg(rgb(0xeaf3ff))
                     .text_color(rgb(BLUE))
                     .text_size(px(12.))

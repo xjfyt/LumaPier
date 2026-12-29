@@ -229,6 +229,9 @@ struct Desktop {
     online_only: bool,
     session: Option<Session>,
     directory: Directory,
+    // An empty directory is conclusive only after this account has synced.
+    directory_pending: bool,
+    directory_error: Option<String>,
     recent: recent::Recents,
     #[cfg(windows)]
     tray: Option<tray::Tray>,
@@ -374,6 +377,8 @@ impl Desktop {
             online_only: false,
             session: None,
             directory: Directory::default(),
+            directory_pending: true,
+            directory_error: None,
             recent: Default::default(),
             #[cfg(windows)]
             tray: None,
@@ -698,6 +703,8 @@ impl Desktop {
         self.reset_live(cx);
         self.local_peer = None;
         self.directory = Directory::default();
+        self.directory_pending = true;
+        self.directory_error = None;
         self.recent = Default::default();
         #[cfg(windows)]
         {
@@ -764,8 +771,15 @@ impl Desktop {
         self.action(
             "正在同步设备",
             cx,
-            move || session.directory(),
-            |v, devices, cx| {
+            move || Ok(session.directory()),
+            |v, result, cx| {
+                let devices = match result {
+                    Ok(devices) => devices,
+                    Err(reason) => {
+                        v.sync_failed(reason, cx);
+                        return;
+                    }
+                };
                 v.apply_directory(devices, cx);
                 if let Some(link) = v.incoming.take()
                     && let Some(session) = v.session.as_ref()
@@ -796,6 +810,8 @@ impl Desktop {
     }
 
     fn apply_directory(&mut self, (local, devices): (Device, Vec<Device>), cx: &mut Context<Self>) {
+        self.directory_pending = false;
+        self.directory_error = None;
         self.local_peer = Some(local);
         let previous = self.directory.selected().map(|d| (d.id.clone(), d.row_id));
         self.chrome.observe(&self.directory.devices, &devices);
@@ -809,6 +825,20 @@ impl Desktop {
             if self.page == Page::Device {
                 self.go(Page::Directory, cx);
                 self.notice = "设备记录已变化，请重新选择".into();
+            }
+        }
+    }
+
+    fn sync_failed(&mut self, reason: String, cx: &mut Context<Self>) {
+        if reason == account::EXPIRED {
+            self.forget_login();
+            self.clear_session(cx);
+            self.notice = reason;
+        } else {
+            self.directory_pending = true;
+            self.directory_error = Some(reason);
+            for device in &mut self.directory.devices {
+                device.online = None;
             }
         }
     }
@@ -835,17 +865,7 @@ impl Desktop {
                 }
                 match result {
                     Ok(devices) => v.apply_directory(devices, cx),
-                    Err(msg) if msg == account::EXPIRED => {
-                        v.forget_login();
-                        v.clear_session(cx);
-                        v.notice = msg;
-                    }
-                    Err(_) => {
-                        for d in &mut v.directory.devices {
-                            d.online = None;
-                        }
-                        v.notice = "自动刷新失败，设备状态待确认".into();
-                    }
+                    Err(reason) => v.sync_failed(reason, cx),
                 }
                 cx.notify()
             });

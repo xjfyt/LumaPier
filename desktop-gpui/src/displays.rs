@@ -4,7 +4,7 @@ mod layout;
 
 use super::{
     Desktop,
-    ui::{BLUE, INK, LINE, MUTED, glyph, hint, title},
+    ui::{self, BLUE, INK, MUTED, glyph, hint, title},
 };
 use gpui_kit::{
     component::{
@@ -17,20 +17,13 @@ use gpui_kit::{
 };
 
 fn card() -> Div {
-    v_flex()
-        .flex_none()
-        .gap_3()
-        .px_5()
-        .py_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(LINE))
-        .bg(white())
+    ui::panel().flex_none().gap(px(12.))
 }
 
 fn heading(text: &'static str) -> Div {
     div()
         .text_size(px(16.))
+        .line_height(px(22.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
 }
@@ -45,12 +38,12 @@ fn shortcut(letter: &'static str, description: &'static str) -> Div {
             .items_center()
             .justify_center()
             .px_2()
-            .rounded_md()
+            .rounded(px(6.))
             .border_1()
             .border_b_2()
-            .border_color(rgb(0xc8daf5))
-            .bg(rgb(0xf3f8ff))
-            .text_color(rgb(BLUE))
+            .border_color(rgb(ui::LINE))
+            .bg(rgb(ui::WASH))
+            .text_color(rgb(INK))
             .font_weight(FontWeight::SEMIBOLD)
             .child(value)
     };
@@ -71,10 +64,14 @@ fn shortcut(letter: &'static str, description: &'static str) -> Div {
 #[cfg(target_os = "windows")]
 fn instructions() -> Div {
     let display_settings = Button::new("display-settings")
+        .h(px(30.))
+        .rounded(px(15.))
         .icon(Glyph::ExternalLink)
         .label("显示设置")
         .on_click(|_, _, cx| cx.open_url("ms-settings:display"));
     let projection_settings = Button::new("projection-settings")
+        .h(px(30.))
+        .rounded(px(15.))
         .icon(Glyph::ExternalLink)
         .label("投影到此电脑")
         .on_click(|_, _, cx| cx.open_url("ms-settings:project"));
@@ -83,16 +80,16 @@ fn instructions() -> Div {
         .child(
             h_flex()
                 .gap_2()
-                .child(heading("扩展这台电脑的桌面"))
+                .child(heading("连接无线显示器"))
                 .child(div().flex_1())
                 .child(display_settings),
         )
         .child(hint(
-            "两端需支持 Miracast。打开 Wi-Fi，并让接收端处于可投影状态。",
+            "两端需支持 Miracast。请打开 Wi-Fi，让接收端允许投影。",
         ))
         .child(shortcut("K", "选择无线显示器，在接收端确认连接。"))
         .child(shortcut("P", "选择「扩展」，将窗口拖到副屏。"))
-        .child(hint("如果左右位置颠倒，可在显示设置中拖动屏幕调整排列。"));
+        .child(hint("可在「显示设置」中拖动屏幕，调整左右位置。"));
     let receive = card()
         .child(h_flex().gap_2()
             .child(heading("把这台电脑用作副屏"))
@@ -135,30 +132,39 @@ impl Desktop {
         cx.observe_displays(move |_, app| app.notify(id))
     }
 
-    pub(super) fn displays_page(&self, cx: &Context<Self>) -> Div {
-        v_flex()
-            .gap_4()
-            .text_color(rgb(INK))
+    pub(super) fn displays_heading(&self, cx: &Context<Self>) -> Div {
+        h_flex()
+            .w_full()
+            .child(title("显示器布局").text_size(px(16.)))
+            .child(div().flex_1())
             .child(
-                h_flex()
-                    .child(title("显示器布局"))
-                    .child(div().flex_1())
+                Button::new("refresh-displays")
+                    .ghost()
+                    .icon(Glyph::RefreshCw)
+                    .label("刷新显示器")
+                    .on_click(cx.listener(|_, _, _, cx| cx.notify())),
+            )
+    }
+
+    pub(super) fn displays_page(&self, _cx: &Context<Self>) -> Div {
+        v_flex()
+            .flex_none()
+            .gap(px(16.))
+            .text_color(rgb(INK))
+            .child(layout::DisplayMap)
+            .child(
+                v_flex()
+                    .gap(px(8.))
+                    .mt(px(8.))
+                    .child(heading("系统投影"))
                     .child(
-                        Button::new("refresh-displays")
-                            .ghost()
-                            .icon(Glyph::RefreshCw)
-                            .label("刷新显示器")
-                            .on_click(cx.listener(|_, _, _, cx| cx.notify())),
+                        h_flex().gap_2().child(glyph(Glyph::Info, MUTED)).child(
+                            hint("以下操作由系统完成。LumaPier 暂不提供手机或平板副屏。")
+                                .flex_1()
+                                .min_w_0(),
+                        ),
                     ),
             )
-            .child(layout::DisplayMap)
             .child(instructions())
-            .child(
-                h_flex().gap_2().child(glyph(Glyph::Info, MUTED)).child(
-                    hint("这里显示系统识别的屏幕。LumaPier 暂不支持将手机或平板用作副屏。")
-                        .flex_1()
-                        .min_w_0(),
-                ),
-            )
     }
 }

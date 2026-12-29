@@ -1,6 +1,8 @@
 //! Grouped directory. The local installation is never a remote target.
-use super::{Desktop, Device, Directory, Page, account};
-use crate::ui::{self, BLUE, INK, MUTED, device_name, glyph, hint, platform_badge, status};
+use super::{
+    Desktop, Device, Directory, Page, account,
+    ui::{self, BLUE, INK, LINE, MUTED, device_name, glyph, hint, platform_badge, status},
+};
 use component::{
     Disableable, IconName as Glyph, Sizable, VirtualListScrollHandle,
     button::{Button, ButtonVariants},
@@ -11,7 +13,56 @@ use component::{
 };
 use gpui_kit::{component, prelude::*, *};
 
-const EDGE: u32 = 0xe3e7eb;
+const ROW_HEIGHT: f32 = 52.;
+pub(super) const ROW_GAP: f32 = 12.;
+pub(super) const ROW_ICON: f32 = 28.;
+const EMPTY_HEIGHT: f32 = 288.;
+
+pub(super) fn list_card(key: SharedString) -> Stateful<Div> {
+    h_flex()
+        .id(key)
+        .w_full()
+        .flex_none()
+        .pr(px(16.))
+        .gap(px(4.))
+        .border(px(0.8))
+        .border_color(rgb(LINE))
+        .rounded(px(14.))
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(2.), rgba(0x1118270a).into()).blur_radius(px(12.)),
+        ])
+        .bg(white())
+        .hover(|s| s.border_color(rgb(0xb6cffc)).bg(rgb(0xf9fbff)))
+}
+
+pub(super) fn list_empty(
+    icon: Glyph,
+    title: &'static str,
+    detail: &'static str,
+    action: Button,
+) -> Div {
+    v_flex()
+        .h(px(EMPTY_HEIGHT))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .child(
+            h_flex()
+                .size(px(72.))
+                .justify_center()
+                .bg(rgb(ui::WASH))
+                .rounded_full()
+                .child(glyph(icon, MUTED).size(px(34.))),
+        )
+        .child(ui::title(title).text_size(px(16.)).mt(px(16.)))
+        .child(hint(detail).mt(px(8.)))
+        .child(
+            div()
+                .mt(px(24.))
+                .child(action.primary().h(px(38.)).px(px(16.)).rounded(px(19.))),
+        )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group {
@@ -76,6 +127,14 @@ enum Guide {
     Hidden,
 }
 
+impl Guide {
+    fn visible(self, directory: &Directory, query: &str, only_online: bool) -> bool {
+        query.trim().is_empty()
+            && !only_online
+            && (self == Self::Steps || self == Self::Intro && directory.devices.is_empty())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Guide,
@@ -88,11 +147,11 @@ enum Row {
 impl Row {
     fn height(self, guide: Guide) -> f32 {
         match self {
-            Self::Guide if guide == Guide::Steps => 182.,
-            Self::Guide => 100.,
-            Self::Group(..) => 48.,
-            Self::Local | Self::Remote(_) => 60.,
-            Self::Empty => 146.,
+            Self::Guide if guide == Guide::Steps => 164. + ROW_GAP,
+            Self::Guide => 120. + ROW_GAP,
+            Self::Group(..) => 44.,
+            Self::Local | Self::Remote(_) => ROW_HEIGHT + ROW_GAP,
+            Self::Empty => EMPTY_HEIGHT,
         }
     }
 }
@@ -144,7 +203,7 @@ impl DirectoryView {
             groups[Group::for_platform(&device.platform) as usize].push(Row::Remote(i));
         }
         let mut rows = Vec::new();
-        if !favorites && self.guide != Guide::Hidden && q.is_empty() && !only_online {
+        if !favorites && self.guide.visible(directory, &q, only_online) {
             rows.push(Row::Guide);
         }
         for (group, mut matches) in Group::ORDER.into_iter().zip(groups) {
@@ -173,6 +232,10 @@ impl DirectoryView {
 impl Desktop {
     pub(super) fn show_all_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.go(Page::Directory, cx);
+        self.clear_directory_filters(window, cx);
+    }
+
+    fn clear_directory_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.online_only = false;
         self.listing.searching = false;
         self.listing.reset_scroll();
@@ -185,11 +248,12 @@ impl Desktop {
         self.show_all_devices(window, cx);
     }
 
-    fn directory_heading(&self, favorites: bool, cx: &Context<Self>) -> Div {
-        let search = self.listing.searching || !self.search.read(cx).value().is_empty();
+    pub(super) fn directory_heading(&self, cx: &Context<Self>) -> Div {
+        let favorites = self.page == Page::Favorites;
+        let query = self.search.read(cx).value();
+        let search = self.listing.searching || !query.is_empty();
         let mut header = h_flex()
-            .flex_none()
-            .h(px(36.))
+            .w_full()
             .gap_1()
             .child(
                 ui::title(if favorites {
@@ -197,7 +261,8 @@ impl Desktop {
                 } else {
                     "全部设备"
                 })
-                .text_size(px(24.)),
+                .text_size(px(16.))
+                .flex_none(),
             )
             .child(div().flex_1());
         if search {
@@ -213,6 +278,8 @@ impl Desktop {
             .child(
                 Button::new("search-devices")
                     .ghost()
+                    .size(px(36.))
+                    .rounded(px(8.))
                     .icon(if search { Glyph::Close } else { Glyph::Search })
                     .tooltip(if search {
                         "清空并关闭搜索"
@@ -235,6 +302,8 @@ impl Desktop {
             .child(
                 Button::new("directory-online")
                     .ghost()
+                    .size(px(36.))
+                    .rounded(px(8.))
                     .when(self.online_only, |b| b.primary())
                     .icon(Glyph::CircleCheck)
                     .tooltip(if self.online_only {
@@ -248,10 +317,18 @@ impl Desktop {
                         cx.notify();
                     })),
             );
-        if !favorites && self.listing.guide == Guide::Hidden {
+        if !favorites
+            && !self.awaiting_directory()
+            && !self
+                .listing
+                .guide
+                .visible(&self.directory, &query, self.online_only)
+        {
             header = header.child(
                 Button::new("directory-add")
                     .ghost()
+                    .size(px(36.))
+                    .rounded(px(8.))
                     .icon(Glyph::Plus)
                     .tooltip("如何添加设备")
                     .on_click(cx.listener(|v, _, w, cx| v.add_device_guide(w, cx))),
@@ -260,29 +337,36 @@ impl Desktop {
         header
     }
 
-    fn directory_guide(&self, cx: &Context<Self>) -> Div {
-        let steps = self.listing.guide == Guide::Steps;
+    fn directory_guide(&self, guide: Guide, cx: &Context<Self>) -> Div {
+        let steps = guide == Guide::Steps;
         let mut text = v_flex()
             .flex_1()
             .min_w_0()
             .gap(px(4.))
             .text_size(px(13.))
+            .line_height(px(18.))
+            .text_color(rgb(MUTED))
             .child(
                 div()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(rgb(INK))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("添加你的其他设备"),
             );
         if steps {
             text = text
-                .child("1. 在另一台 Windows 或 Mac 电脑打开新版 LumaPier。")
+                .child("1. 在另一台 Windows 或 Mac 电脑打开 LumaPier。")
                 .child("2. 在「设置 → 网络」核对站点，登录同一账号。")
-                .child("3. 选择上线的电脑，点「进入桌面」。");
+                .child("3. 选择在线电脑，点击「进入桌面」。");
         } else {
-            text = text.child("在同一站点登录同一账号，其他电脑就会自动出现在这里。");
+            text = text.child("在同一站点登录同一账号，其他电脑就会显示在这里。");
         }
         let mut actions = h_flex().mt(px(6.)).gap_2().child(
             Button::new("how-to-add")
-                .small()
+                .h(px(30.))
+                .px(px(12.))
+                .rounded(px(15.))
                 .label(if steps {
                     "收起说明"
                 } else {
@@ -297,7 +381,9 @@ impl Desktop {
         if steps {
             actions = actions.child(
                 Button::new("sync-devices")
-                    .small()
+                    .h(px(30.))
+                    .px(px(12.))
+                    .rounded(px(15.))
                     .primary()
                     .label("刷新设备")
                     .disabled(self.busy())
@@ -306,33 +392,20 @@ impl Desktop {
         }
         h_flex()
             .w_full()
-            .h_full()
+            .h(px(Row::Guide.height(guide) - ROW_GAP))
             .items_start()
-            .pt(px(12.))
-            .pl(px(15.))
-            .pr_2()
-            .gap(px(10.))
-            .bg(rgb(0xf6f8fa))
+            .pt(px(16.))
+            .pl(px(16.))
+            .pr(px(12.))
+            .gap(px(12.))
+            .bg(white())
             .border_1()
-            .border_color(rgb(EDGE))
-            .rounded(px(4.))
-            .child(
-                div()
-                    .mt(px(2.))
-                    .size(px(16.))
-                    .rounded_full()
-                    .bg(rgb(0x4280ff))
-                    .text_color(white())
-                    .text_center()
-                    .line_height(px(16.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(12.))
-                    .child("i"),
-            )
+            .border_color(rgb(LINE))
+            .rounded(px(14.))
+            .child(glyph(Glyph::Info, BLUE).size(px(20.)))
             .child(text.child(actions))
             .child(
                 Button::new("hide-add-guide")
-                    .small()
                     .ghost()
                     .icon(Glyph::Close)
                     .tooltip("关闭提示，可从标题栏的加号重新打开")
@@ -347,18 +420,22 @@ impl Desktop {
         let tab = usize::from(self.page == Page::Favorites);
         let index = group as usize;
         let closed = self.listing.collapsed[tab][index];
-        div().pt(px(9.)).child(
+        div().child(
             h_flex()
                 .id(("directory-section", index))
+                .role(Role::Button)
+                .aria_expanded(!closed)
+                .aria_label(format!("{}，{count} 台", group.label()))
                 .tab_index(0)
                 .focus_visible(|s| s.bg(rgb(0xe7f0ff)))
                 .w_full()
                 .h(px(36.))
-                .pl(px(6.))
+                .pl(px(4.))
                 .gap_2()
-                .rounded(px(4.))
+                .rounded(px(8.))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0xeff3f8)))
+                .hover(|s| s.bg(rgb(ui::WASH)))
+                .active(|s| s.bg(rgb(LINE)))
                 .child(glyph(
                     if closed {
                         Glyph::ChevronRight
@@ -367,7 +444,8 @@ impl Desktop {
                     },
                     INK,
                 ))
-                .child(format!("{} {count}", group.label()))
+                .child(ui::title(group.label()).text_size(px(16.)))
+                .child(hint(count.to_string()).font_weight(FontWeight::MEDIUM))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     v.listing.collapsed[tab][index] = !closed;
                     cx.notify();
@@ -433,27 +511,38 @@ impl Desktop {
             .trigger(
                 Button::new("device-details")
                     .ghost()
+                    .size(px(36.))
+                    .rounded(px(8.))
                     .icon(Glyph::Info)
+                    .accessibility_label(format!("查看 {name} 的设备信息"))
                     .tooltip(format!("{os_text}  ·  {state}")),
             )
             .child(details);
 
-        let badge = platform_badge(os, device.is_some_and(|d| d.online == Some(false)), 32.);
+        let badge = platform_badge(
+            os,
+            device.is_some_and(|d| d.online == Some(false)),
+            ROW_ICON,
+        );
         let mut label = h_flex()
             .id("open-item")
+            .role(Role::Button)
+            .aria_label(format!("{name}，{state}"))
             .tab_index(0)
             .focus_visible(|s| s.bg(rgb(0xe7f0ff)))
             .flex_1()
             .min_w_0()
             .h_full()
-            .pl(px(15.))
+            .pl(px(16.))
             .gap(px(12.))
+            .rounded(px(13.))
+            .active(|s| s.bg(rgb(0xe7f0ff)))
             .cursor_pointer()
             .child(
                 div()
                     .relative()
                     .flex_none()
-                    .size(px(32.))
+                    .size(px(ROW_ICON))
                     .child(badge)
                     .when(device.is_some(), |el| {
                         el.child(
@@ -469,7 +558,14 @@ impl Desktop {
                         )
                     }),
             )
-            .child(div().min_w_0().truncate().child(name))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name),
+            )
             .on_click(cx.listener(move |v, _, _, cx| {
                 if let Some(id) = &id {
                     v.select_device(id.clone(), cx)
@@ -485,25 +581,17 @@ impl Desktop {
             label = label.child(
                 div()
                     .flex_none()
-                    .px_1()
-                    .text_size(px(11.))
-                    .rounded(px(2.))
+                    .px(px(6.))
+                    .text_size(px(12.))
+                    .line_height(px(20.))
+                    .rounded(px(6.))
                     .bg(rgb(0xe7f0ff))
                     .text_color(rgb(BLUE))
                     .child("本机"),
             );
         }
-        let mut card = h_flex()
-            .id(SharedString::from(format!("directory-{key}")))
-            .h(px(56.))
-            .w_full()
-            .pr_2()
-            .gap_3()
-            .border_1()
-            .border_color(rgb(EDGE))
-            .rounded(px(4.))
-            .bg(white())
-            .hover(|el| el.border_color(rgb(0xa4c8ff)).bg(rgb(0xfafdff)))
+        let mut card = list_card(format!("directory-{key}").into())
+            .h(px(ROW_HEIGHT))
             .child(label);
         if device.is_none() {
             card = card.child(self.access_button("directory-access", cx));
@@ -513,7 +601,9 @@ impl Desktop {
             let target = device.id.clone();
             card = card.child(
                 Button::new("directory-connect")
-                    .small()
+                    .h(px(30.))
+                    .px(px(12.))
+                    .rounded(px(15.))
                     .label("进入桌面")
                     .disabled(self.busy())
                     .on_click(cx.listener(move |v, _, _, cx| {
@@ -521,6 +611,8 @@ impl Desktop {
                         v.launch(crate::Target::Web, cx);
                     })),
             );
+        } else {
+            card = card.child(hint(state).flex_none());
         }
         card = card.child(info);
         if let Some(d) = device {
@@ -528,60 +620,115 @@ impl Desktop {
             card = card.child(
                 Button::new("open-details")
                     .ghost()
+                    .w(px(28.))
+                    .h(px(36.))
+                    .rounded(px(8.))
                     .icon(Glyph::ChevronRight)
                     .tooltip("查看设备")
                     .on_click(cx.listener(move |v, _, _, cx| v.select_device(id.clone(), cx))),
             );
         } else {
-            card = card.child(div().w(px(32.)).flex_none());
+            card = card.child(div().w(px(28.)).flex_none());
         }
         div().child(card)
     }
 
+    pub(super) fn awaiting_directory(&self) -> bool {
+        self.directory_pending && self.directory.devices.is_empty()
+    }
+
+    pub(super) fn pending_devices(&self, cx: &Context<Self>) -> Div {
+        let loading = self.busy() || self.refreshing;
+        list_empty(
+            Glyph::RefreshCw,
+            if loading {
+                "正在同步设备"
+            } else {
+                "设备列表待同步"
+            },
+            if loading {
+                "同步完成后会自动显示设备。"
+            } else {
+                "请检查网络连接后重试。"
+            },
+            Button::new("retry-empty-directory")
+                .label("重新同步")
+                .disabled(loading)
+                .on_click(cx.listener(|v, _, _, cx| v.refresh(cx))),
+        )
+    }
+
     fn directory_empty(&self, cx: &Context<Self>) -> Div {
-        let text = if self.busy() {
-            "正在同步设备…"
-        } else if !self.search.read(cx).value().is_empty() {
-            "未找到匹配的设备"
-        } else if self.online_only {
-            "当前没有在线设备"
-        } else if self.page == Page::Favorites {
-            "打开设备详情，点击「收藏设备」即可在这里快速找到它。"
-        } else {
-            "暂无符合条件的设备"
-        };
-        v_flex()
-            .h_full()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .child(glyph(Glyph::Inbox, MUTED))
-            .child(hint(text))
-            .child(
+        if self.awaiting_directory() {
+            return self.pending_devices(cx);
+        }
+        let searched = !self.search.read(cx).value().trim().is_empty();
+        if searched || self.online_only {
+            return list_empty(
+                Glyph::Search,
+                if searched {
+                    "未找到匹配的设备"
+                } else {
+                    "当前没有在线设备"
+                },
+                if searched {
+                    "请核对设备名称、编号或系统，也可以清除筛选。"
+                } else {
+                    "清除筛选后可查看其他状态的设备。"
+                },
                 Button::new("reset-directory")
-                    .small()
-                    .label("查看全部设备")
-                    .on_click(cx.listener(|v, _, w, cx| v.show_all_devices(w, cx))),
-            )
+                    .label("清除筛选")
+                    .on_click(cx.listener(|v, _, w, cx| v.clear_directory_filters(w, cx))),
+            );
+        }
+        if !self.settings.show_offline
+            && self
+                .directory
+                .devices
+                .iter()
+                .any(|d| self.directory.star(d))
+        {
+            return list_empty(
+                Glyph::Star,
+                "收藏的设备均已离线",
+                "可在「设置 → 常规」中开启显示离线设备。",
+                Button::new("show-offline-settings")
+                    .label("打开常规设置")
+                    .on_click(cx.listener(|v, _, _, cx| v.open_general(cx))),
+            );
+        }
+        list_empty(
+            Glyph::Star,
+            "还没有收藏设备",
+            "打开设备详情，点击「收藏设备」即可在这里快速找到它。",
+            Button::new("browse-favorites")
+                .label("查看全部设备")
+                .on_click(cx.listener(|v, _, w, cx| v.show_all_devices(w, cx))),
+        )
     }
 
     pub(super) fn directory(&self, cx: &Context<Self>) -> Div {
         let favorites = self.page == Page::Favorites;
-        let rows = self.listing.rows(
-            &self.directory,
-            &format!(
-                "{} {}",
-                self.local_name,
-                self.local_device_id().unwrap_or_default()
-            ),
-            &self.search.read(cx).value(),
-            favorites,
-            self.online_only,
-            self.settings.show_offline,
-        );
+        let rows = if self.awaiting_directory() {
+            vec![Row::Empty]
+        } else {
+            self.listing.rows(
+                &self.directory,
+                &format!(
+                    "{} {}",
+                    self.local_name,
+                    self.local_device_id().unwrap_or_default()
+                ),
+                &self.search.read(cx).value(),
+                favorites,
+                self.online_only,
+                self.settings.show_offline,
+            )
+        };
+        let guide = self.listing.guide;
         let sizes = rows
             .iter()
-            .map(|row| size(px(0.), px(row.height(self.listing.guide))))
+            .map(|row| size(px(0.), px(row.height(guide))))
             .collect::<Vec<_>>();
         let scroll = &self.listing.scroll[usize::from(favorites)];
         let list = v_virtual_list(
@@ -597,7 +744,7 @@ impl Desktop {
                     .map(|i| {
                         let row = rows[i];
                         let content = match row {
-                            Row::Guide => v.directory_guide(cx),
+                            Row::Guide => v.directory_guide(guide, cx),
                             Row::Group(group, count) => v.directory_section(group, count, cx),
                             Row::Local => v.directory_entry(None, cx),
                             Row::Remote(index) => v
@@ -607,28 +754,20 @@ impl Desktop {
                                 .map_or_else(div, |d| v.directory_entry(Some(d), cx)),
                             Row::Empty => v.directory_empty(cx),
                         };
-                        div()
-                            .h(px(row.height(v.listing.guide)))
-                            .w_full()
-                            .child(content)
+                        div().h(px(row.height(guide))).w_full().child(content)
                     })
                     .collect::<Vec<_>>()
             },
         )
         .track_scroll(scroll);
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .gap(px(20.))
-            .child(self.directory_heading(favorites, cx))
-            .child(
-                div()
-                    .tab_group()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(list),
-            )
+        v_flex().flex_1().min_h_0().child(
+            div()
+                .tab_group()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(list),
+        )
     }
 }
 
@@ -655,7 +794,6 @@ mod tests {
         assert_eq!(
             view.rows(&directory(), "本机同名", "", false, false, true),
             [
-                Row::Guide,
                 Row::Group(Group::Computer, 3),
                 Row::Local,
                 Row::Remote(1),
@@ -670,6 +808,28 @@ mod tests {
             view.rows(&Directory::default(), "电脑", "", false, false, true),
             [Row::Guide, Row::Group(Group::Computer, 1), Row::Local]
         );
+    }
+
+    #[test]
+    fn requested_guide_is_available_with_existing_devices_and_respects_filters() {
+        let view = DirectoryView {
+            guide: Guide::Steps,
+            ..Default::default()
+        };
+        let devices = directory();
+        assert_eq!(
+            view.rows(&devices, "本机", "", false, false, true)[0],
+            Row::Guide
+        );
+        for (query, favorites, online) in
+            [("平板", false, false), ("", true, false), ("", false, true)]
+        {
+            assert!(
+                !view
+                    .rows(&devices, "本机", query, favorites, online, true)
+                    .contains(&Row::Guide)
+            );
+        }
     }
 
     #[test]
