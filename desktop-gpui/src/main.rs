@@ -223,6 +223,7 @@ struct Desktop {
     devices_expanded: bool,
     assist_expanded: bool,
     assist_guide: bool,
+    assist_choice: Option<(String, i32)>,
     focus: FocusHandle,
     active: bool,
     incoming: Option<launch::Handoff>,
@@ -368,6 +369,7 @@ impl Desktop {
             devices_expanded: true,
             assist_expanded: true,
             assist_guide: false,
+            assist_choice: None,
             incoming,
             sessions: Vec::new(),
             revoking: None,
@@ -706,6 +708,7 @@ impl Desktop {
         self.directory_error = None;
         self.recent = Default::default();
         self.assist_guide = false;
+        self.assist_choice = None;
         #[cfg(windows)]
         {
             if let Some(tray) = &self.tray {
@@ -874,10 +877,18 @@ impl Desktop {
     }
 
     fn favorite(&mut self, cx: &mut Context<Self>) {
-        let (Some(d), Some(session)) = (self.directory.selected().cloned(), self.session.clone())
-        else {
+        if let Some(device) = self.directory.selected().cloned() {
+            self.toggle_favorite(device, cx);
+        }
+    }
+
+    fn toggle_favorite(&mut self, d: Device, cx: &mut Context<Self>) {
+        let Some(session) = self.session.clone() else {
             return;
         };
+        if self.busy() || self.is_local_id(&d.id, cx) {
+            return;
+        }
         let enable = !self.directory.star(&d);
         if d.favorite.is_none() {
             if enable {

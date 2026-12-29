@@ -4,7 +4,7 @@ use super::{
     Desktop, Device, Directory, Session, Target,
     directory::{ROW_GAP, ROW_ICON, list_card, list_empty},
     settings,
-    ui::{BLUE, INK, MUTED, device_name, glyph, hint, platform_badge, status, title},
+    ui::{INK, device_name, hint, platform_badge, status, title},
 };
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::{
@@ -36,6 +36,14 @@ struct Entry {
 }
 
 impl Entry {
+    fn target(&self) -> Target {
+        if self.watch {
+            Target::Watch
+        } else {
+            Target::Web
+        }
+    }
+
     fn device<'a>(&self, directory: &'a Directory) -> Option<&'a Device> {
         directory
             .devices
@@ -194,6 +202,21 @@ pub(super) struct Recents {
 }
 
 impl Recents {
+    pub(super) fn can_reopen(&self, device: &Device, target: Target) -> bool {
+        !self.clearing
+            && self
+                .entries
+                .iter()
+                .any(|e| e.id == device.id && Some(e.row) == device.row_id && e.target() == target)
+    }
+
+    pub(super) fn devices<'a>(
+        &'a self,
+        directory: &'a Directory,
+    ) -> impl Iterator<Item = &'a Device> {
+        self.entries.iter().filter_map(|e| e.device(directory))
+    }
+
     #[cfg(test)]
     pub(super) fn len_for_test(&self) -> usize {
         self.entries.len()
@@ -441,7 +464,10 @@ impl Desktop {
         let open = h_flex()
             .id("recent-detail")
             .role(Role::Button)
-            .aria_label(format!("{name}，{state}，{mode}"))
+            .aria_label(format!(
+                "打开设备详情，{name}，{}，{state}，上次使用{mode}",
+                d.platform
+            ))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -483,39 +509,12 @@ impl Desktop {
                             ),
                     )
                     .child(
-                        hint(if d.platform.trim().is_empty() {
-                            d.id.clone()
-                        } else {
-                            format!("{}   ·   {}", d.platform, d.id)
-                        })
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .truncate(),
+                        hint(format!("{}   ·   {}", d.id, e.when()))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .truncate(),
                     ),
             )
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .items_end()
-                    .flex_none()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .text_size(px(13.))
-                            .line_height(px(20.))
-                            .child(glyph(
-                                if e.watch {
-                                    Glyph::Eye
-                                } else {
-                                    Glyph::LayoutDashboard
-                                },
-                                BLUE,
-                            ))
-                            .child(mode),
-                    )
-                    .child(hint(e.when()).text_size(px(12.)).line_height(px(16.))),
-            )
-            .child(glyph(Glyph::ChevronRight, MUTED))
             .on_click(cx.listener(move |v, _, _, cx| {
                 if selected.device(&v.directory).is_some() {
                     v.select_device(selected.id.clone(), cx);
@@ -525,6 +524,7 @@ impl Desktop {
             list_card(format!("recent-{}-{}", e.row, e.id).into())
                 .h(px(56.))
                 .child(open)
+                .child(self.list_connection(d, e.target(), cx))
                 .child(
                     Button::new("remove-recent")
                         .ghost()
@@ -583,6 +583,30 @@ mod tests {
         assert_eq!(history.entries.len(), 1);
         history.sync(None, &directory);
         assert!(history.owner.is_none() && history.entries.is_empty());
+    }
+
+    #[test]
+    fn reopening_requires_the_same_binding_and_latest_explicit_mode() {
+        let session = fixture_session();
+        let directory = devices(1);
+        let d = &directory.devices[0];
+        let mut history = Recents::default();
+        history.sync(Some(&session), &directory);
+        history.record(Some(&session), &directory, &d.id, d.row_id, Target::Watch);
+        assert_eq!(history.entries[0].target(), Target::Watch);
+        assert!(history.can_reopen(d, Target::Watch));
+        assert!(!history.can_reopen(d, Target::Web));
+        let mut replacement = d.clone();
+        replacement.row_id = Some(2);
+        assert!(!history.can_reopen(&replacement, Target::Watch));
+        history.clearing = true;
+        assert!(!history.can_reopen(d, Target::Watch));
+        history.cancel_clear();
+        history.record(Some(&session), &directory, &d.id, d.row_id, Target::Web);
+        assert!(history.can_reopen(d, Target::Web));
+        assert!(!history.can_reopen(d, Target::Watch));
+        history.update(Change::Clear);
+        assert!(!history.can_reopen(d, Target::Web));
     }
 
     #[test]

@@ -1,12 +1,17 @@
 use super::*;
 use crate::ui::{DIVIDER, title};
-use component::Sizable;
+use component::{
+    Sizable,
+    menu::{DropdownMenu, PopupMenuItem},
+};
 
 const INCOMPLETE: &str = "请输入对方的 10 位设备 ID";
 const INVALID: &str = "设备 ID 应为 10 位数字，首位不能是 0";
 const CONTROLLER: &str = "该设备目前只能发起连接，无法接受协助";
-const OFFLINE: &str = "对方设备已离线，请在「全部设备」中刷新状态";
+const OFFLINE: &str = "对方设备已离线，请在对方上线后刷新状态";
+const UNVERIFIED: &str = "暂时无法确认设备状态，请刷新后再试";
 const NO_ID: &str = "剪贴板中没有有效的 10 位设备 ID";
+const CHANGED: &str = "设备信息已变化，请重新选择";
 
 // Preserve an invalid paste verbatim. Silently dropping letters or truncating
 // extra digits could turn an unrelated string into another device's ID.
@@ -65,11 +70,20 @@ impl Desktop {
             }
             let state = input.read(cx);
             let raw = state.value();
+            let parsed = digits(&raw);
+            // Regrouping the same digits must not discard the chosen device's identity.
+            if matches!(event, InputEvent::Change)
+                && v.assist_choice
+                    .as_ref()
+                    .is_some_and(|(id, _)| parsed.as_ref() != Ok(id))
+            {
+                v.assist_choice = None;
+            }
             // set_value moves the caret to the end. Let native editing handle
             // selection and backspace inside the number, regroup on blur.
             if (matches!(event, InputEvent::Blur)
                 || (state.cursor() == raw.len() && state.selected_range().is_empty()))
-                && let Ok(id) = digits(&raw)
+                && let Ok(id) = parsed
                 && !id.is_empty()
             {
                 let display = grouped(&id);
@@ -80,7 +94,14 @@ impl Desktop {
             if matches!(event, InputEvent::Change)
                 && matches!(
                     v.notice.as_str(),
-                    INVALID | INCOMPLETE | LOCAL_TARGET | CONTROLLER | OFFLINE | NO_ID
+                    INVALID
+                        | INCOMPLETE
+                        | LOCAL_TARGET
+                        | CONTROLLER
+                        | OFFLINE
+                        | UNVERIFIED
+                        | NO_ID
+                        | CHANGED
                 )
             {
                 v.notice.clear();
@@ -98,7 +119,18 @@ impl Desktop {
         if self.is_local_id(&id, cx) {
             return Err(LOCAL_TARGET);
         }
-        if let Some(peer) = self.directory.devices.iter().find(|peer| peer.id == id) {
+        let peer = self.directory.devices.iter().find(|peer| peer.id == id);
+        // A directory refresh between choosing a device and choosing a mode
+        // must not turn an owned target into an arbitrary ID-only invitation.
+        if let Some((chosen, row)) = &self.assist_choice {
+            let Some(current) = peer.filter(|d| chosen == &id && d.row_id == Some(*row)) else {
+                return Err(CHANGED);
+            };
+            if current.online.is_none() {
+                return Err(UNVERIFIED);
+            }
+        }
+        if let Some(peer) = peer {
             if !peer.can_host() {
                 return Err(CONTROLLER);
             }
@@ -125,6 +157,7 @@ impl Desktop {
             .and_then(|raw| digits(&raw).ok())
             .filter(|raw| account::valid_id(raw));
         if let Some(id) = id {
+            self.assist_choice = None;
             self.remote.update(cx, |input, cx| {
                 input.set_value(grouped(&id), w, cx);
                 input.focus(w, cx);
@@ -134,6 +167,132 @@ impl Desktop {
             self.notice = NO_ID.into();
         }
         cx.notify();
+    }
+
+    fn assist_choices(&self, cx: &Context<Self>) -> Vec<&Device> {
+        let mut choices = Vec::new();
+        if self.page != Page::Assist || self.busy() || self.assist_guide {
+            return choices;
+        }
+        let Ok(prefix) = digits(&self.remote.read(cx).value()) else {
+            return choices;
+        };
+        if prefix.len() == 10 {
+            return choices;
+        }
+        // Use the same owned rows as Recent. Never save a manually entered ID.
+        for peer in self
+            .recent
+            .devices(&self.directory)
+            .chain(pinned(&self.directory, false))
+        {
+            if peer.online == Some(true)
+                && peer.can_host()
+                && peer.row_id.is_some()
+                && account::valid_id(&peer.id)
+                && peer.id.starts_with(&prefix)
+                && !self.is_local_id(&peer.id, cx)
+                && !choices.iter().any(|d| d.id == peer.id)
+            {
+                choices.push(peer);
+                if choices.len() == 6 {
+                    break;
+                }
+            }
+        }
+        choices
+    }
+
+    fn choose_assist_id(
+        &mut self,
+        scope: &str,
+        id: &str,
+        row: Option<i32>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // An open menu can outlive a refresh, a transfer or a sign-out.
+        if self.page != Page::Assist
+            || self.busy()
+            || self
+                .session
+                .as_ref()
+                .is_none_or(|s| recent::scope(s) != scope)
+        {
+            return;
+        }
+        if self
+            .assist_choices(cx)
+            .iter()
+            .any(|d| d.id == id && d.row_id == row)
+        {
+            self.assist_choice = row.map(|row| (id.to_owned(), row));
+            self.remote.update(cx, |input, cx| {
+                input.set_value(grouped(id), w, cx);
+                input.focus(w, cx);
+            });
+            self.notice.clear();
+        } else {
+            self.notice = CHANGED.into();
+        }
+        cx.notify();
+    }
+
+    fn assist_menu(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let choices = self.assist_choices(cx);
+        if choices.is_empty() {
+            return None;
+        }
+        let scope = recent::scope(self.session.as_ref()?);
+        let owner = cx.weak_entity();
+        let choices: Vec<_> = choices
+            .into_iter()
+            .map(|d| {
+                (
+                    d.id.clone(),
+                    d.row_id,
+                    device_name(d),
+                    self.directory.star(d),
+                )
+            })
+            .collect();
+        Some(
+            Button::new("assist-choices")
+                .ghost()
+                .h(px(30.))
+                .rounded_full()
+                .icon(Glyph::ChevronDown)
+                .label("常用设备")
+                .tooltip("从最近打开和收藏中选择在线设备，仅填入 ID")
+                // Open away from the mode buttons so a double click cannot call.
+                .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                    // The first press of ↓ selects row zero, even if it is a heading.
+                    menu = menu.min_w(px(288.));
+                    for (id, row, name, star) in &choices {
+                        let mut short = name.chars().take(10).collect::<String>();
+                        if short != *name {
+                            short.push('…');
+                        }
+                        let label = format!("{}   ·   {short}", grouped(id));
+                        let icon = if *star {
+                            glyph(Glyph::StarFill, 0xe99c17)
+                        } else {
+                            chrome::extra_icon(Extra::Clock)
+                        };
+                        let owner = owner.clone();
+                        let scope = scope.clone();
+                        let (id, row) = (id.clone(), *row);
+                        menu = menu.item(PopupMenuItem::new(label).icon(icon).on_click(
+                            move |_, w, cx| {
+                                let _ = owner.update(cx, |v, cx| {
+                                    v.choose_assist_id(&scope, &id, row, w, cx);
+                                });
+                            },
+                        ));
+                    }
+                    menu
+                }),
+        )
     }
 
     fn phone_guide(&self) -> Div {
@@ -234,14 +393,43 @@ impl Desktop {
     pub(crate) fn assist_page(&self, cx: &Context<Self>) -> Div {
         let target = self.assist_target(cx);
         let disabled = self.busy() || target.is_err();
+        let known = target
+            .as_ref()
+            .ok()
+            .and_then(|id| self.directory.devices.iter().find(|peer| peer.id == *id));
+        let refresh = matches!(target, Err(OFFLINE | UNVERIFIED))
+            || known.is_some_and(|peer| peer.online.is_none());
         let feedback = match target {
-            Ok(_) => hint("核对设备 ID 后选择连接方式。仅观看不会发送键鼠操作。"),
+            Ok(_) => match known {
+                Some(peer) => {
+                    let (state, color) = status(peer);
+                    h_flex()
+                        .gap_2()
+                        .child(platform_badge(&peer.platform, peer.online.is_none(), 18.))
+                        .child(
+                            hint(device_name(peer))
+                                .min_w_0()
+                                .truncate()
+                                .text_color(rgb(INK)),
+                        )
+                        .child(hint(state).flex_none().text_color(rgb(color)))
+                        .when(peer.online.is_some(), |row| {
+                            row.child(hint("·  我的设备").flex_none())
+                        })
+                }
+                None => hint("请核对设备 ID。选择「仅观看」不会发送键鼠操作。"),
+            },
             Err(INCOMPLETE) if self.remote.read(cx).value().is_empty() => hint(if cfg!(windows) {
                 "可连接电脑或同账号的 Android 手机。"
             } else {
                 "输入对方的 10 位设备 ID，等待对方确认。"
             }),
-            Err(INCOMPLETE) => hint(INCOMPLETE),
+            Err(INCOMPLETE) => {
+                let count = digits(&self.remote.read(cx).value())
+                    .unwrap_or_default()
+                    .len();
+                hint(format!("还差 {} 位，请补全设备 ID", 10 - count))
+            }
             Err(reason) => hint(reason).text_color(rgb(0xaf4828)),
         };
         let input = Input::new(&self.remote)
@@ -301,9 +489,18 @@ impl Desktop {
                     .gap_3()
                     .child(
                         h_flex()
-                            .justify_between()
                             .child(title("连接其他设备"))
-                            .child(
+                            .child(div().flex_1())
+                            .children(self.assist_menu(cx))
+                            .child(if refresh {
+                                Button::new("assist-refresh")
+                                    .ghost()
+                                    .h(px(30.))
+                                    .rounded_full()
+                                    .label("刷新状态")
+                                    .disabled(self.busy() || self.refreshing)
+                                    .on_click(cx.listener(|v, _, _, cx| v.refresh(cx)))
+                            } else {
                                 Button::new("assist-paste")
                                     .ghost()
                                     .h(px(30.))
@@ -313,8 +510,8 @@ impl Desktop {
                                         self.busy() || !self.remote.read(cx).value().is_empty(),
                                     )
                                     .tooltip("在空输入框中粘贴完整的设备编号")
-                                    .on_click(cx.listener(|v, _, w, cx| v.paste_assist_id(w, cx))),
-                            ),
+                                    .on_click(cx.listener(|v, _, w, cx| v.paste_assist_id(w, cx)))
+                            }),
                     )
                     .child(input)
                     .child(feedback)

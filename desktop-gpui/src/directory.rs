@@ -1,6 +1,6 @@
 //! Grouped directory. The local installation is never a remote target.
 use super::{
-    Desktop, Device, Directory, Page, account,
+    Desktop, Device, Directory, Page, Target, account,
     ui::{self, BLUE, INK, LINE, MUTED, device_name, glyph, hint, platform_badge, status},
 };
 use component::{
@@ -516,6 +516,114 @@ impl Desktop {
         )
     }
 
+    fn directory_star(&self, d: &Device, cx: &Context<Self>) -> Button {
+        let starred = self.directory.star(d);
+        let (icon, label) = if starred {
+            (glyph(Glyph::StarFill, 0xf3ad2d), "取消收藏")
+        } else {
+            (glyph(Glyph::Star, MUTED), "收藏设备")
+        };
+        let id = d.id.clone();
+        let row = d.row_id;
+        Button::new("directory-star")
+            .ghost()
+            .size(px(36.))
+            .rounded(px(8.))
+            .icon(icon)
+            .accessibility_label(format!("{label}，{}", device_name(d)))
+            .tooltip(label)
+            .disabled(self.busy() || self.directory_pending || self.is_local_id(&id, cx))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                if v.directory_pending || !matches!(v.page, Page::Directory | Page::Favorites) {
+                    return;
+                }
+                // A directory refresh may have replaced the row or changed its star.
+                let Some(current) = v
+                    .directory
+                    .devices
+                    .iter()
+                    .find(|d| d.id == id && d.row_id == row && v.directory.star(d) == starred)
+                else {
+                    v.notice = "设备记录已变化，请重新选择".into();
+                    cx.notify();
+                    return;
+                };
+                v.toggle_favorite(current.clone(), cx);
+            }))
+    }
+
+    fn list_connection_blocked(&self, d: &Device, cx: &Context<Self>) -> Option<&'static str> {
+        if self.directory_pending || d.row_id.is_none() || d.online.is_none() {
+            Some("设备状态待确认，请刷新列表")
+        } else if self.is_local_id(&d.id, cx) {
+            Some("请选择其他设备")
+        } else if !d.can_host() {
+            Some("此设备暂不支持该操作")
+        } else if d.online == Some(false) {
+            Some("设备上线后可用")
+        } else {
+            self.connection_blocked()
+        }
+    }
+
+    pub(super) fn list_connection(&self, d: &Device, target: Target, cx: &Context<Self>) -> Button {
+        let page = self.page;
+        let recent = page == Page::Recent;
+        let blocked = if recent && !self.recent.can_reopen(d, target) {
+            Some("请先确认或取消清空记录")
+        } else {
+            self.list_connection_blocked(d, cx)
+        };
+        let (key, label, tooltip) = match target {
+            Target::Web => ("directory-connect", "进入桌面", "查看并操作对方电脑"),
+            Target::Watch => (
+                "directory-watch",
+                if recent { "再次观看" } else { "观看" },
+                "仅观看画面，不操作对方电脑",
+            ),
+        };
+        let id = d.id.clone();
+        let row = d.row_id;
+        Button::new(key)
+            .h(px(30.))
+            .px(px(12.))
+            .rounded(px(15.))
+            .when(target == Target::Watch, |b| b.icon(Glyph::Eye))
+            .when(target == Target::Watch && !recent, |b| b.ghost())
+            .label(label)
+            .accessibility_label(format!("{label}，{}，{}", device_name(d), d.id))
+            .disabled(blocked.is_some())
+            .when(blocked.is_none(), |b| {
+                b.tooltip(format!("{tooltip} · {}", d.id))
+            })
+            .when_some(blocked, |b, reason| b.tooltip(reason))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                if v.session.is_none() || v.page != page {
+                    return;
+                }
+                let Some(current) = v
+                    .directory
+                    .devices
+                    .iter()
+                    .find(|d| d.id == id && d.row_id == row)
+                else {
+                    v.notice = "设备记录已变化，请重新选择".into();
+                    cx.notify();
+                    return;
+                };
+                if recent && !v.recent.can_reopen(current, target) {
+                    return;
+                }
+                if let Some(reason) = v.list_connection_blocked(current, cx) {
+                    v.notice = reason.into();
+                    cx.notify();
+                    return;
+                }
+                v.select_device(id.clone(), cx);
+                v.launch(target, cx);
+            }))
+    }
+
     fn directory_entry(&self, device: Option<&Device>, cx: &Context<Self>) -> Div {
         let (name, os, state, color, key) = if let Some(d) = device {
             let (state, color) = status(d);
@@ -632,11 +740,7 @@ impl Desktop {
                     v.go(Page::Local, cx)
                 }
             }));
-        if let Some(d) = device {
-            if self.directory.star(d) {
-                label = label.child(glyph(Glyph::StarFill, 0xf3ad2d));
-            }
-        } else {
+        if device.is_none() {
             label = label.child(
                 div()
                     .flex_none()
@@ -655,35 +759,9 @@ impl Desktop {
         if let Some(device) =
             device.filter(|d| d.online == Some(true) && d.can_host() && d.row_id.is_some())
         {
-            let target = device.id.clone();
-            let row = device.row_id;
-            let blocked = self.connection_blocked();
-            card = card.child(
-                Button::new("directory-connect")
-                    .h(px(30.))
-                    .px(px(12.))
-                    .rounded(px(15.))
-                    .label("进入桌面")
-                    .disabled(blocked.is_some())
-                    .when(blocked.is_none(), |button| {
-                        button.tooltip("查看并操作对方电脑")
-                    })
-                    .when_some(blocked, |button, reason| button.tooltip(reason))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        if !v
-                            .directory
-                            .devices
-                            .iter()
-                            .any(|d| d.id == target && d.row_id == row)
-                        {
-                            v.notice = "设备记录已变化，请重新选择".into();
-                            cx.notify();
-                            return;
-                        }
-                        v.select_device(target.clone(), cx);
-                        v.launch(crate::Target::Web, cx);
-                    })),
-            );
+            card = card
+                .child(self.list_connection(device, Target::Watch, cx))
+                .child(self.list_connection(device, Target::Web, cx));
         } else if let Some(d) = device {
             let availability = if d.online != Some(true) {
                 state
@@ -696,7 +774,10 @@ impl Desktop {
         } else {
             card = card.child(self.access_button("directory-access", cx));
         }
-        div().child(card.child(info))
+        div().child(
+            card.when_some(device, |card, d| card.child(self.directory_star(d, cx)))
+                .child(info),
+        )
     }
 
     pub(super) fn awaiting_directory(&self) -> bool {
@@ -769,7 +850,7 @@ impl Desktop {
         list_empty(
             Glyph::Star,
             "还没有收藏设备",
-            "打开设备详情，点击「收藏设备」即可在这里快速找到它。",
+            "在全部设备中点击设备右侧的星标，即可在这里快速找到它。",
             Button::new("browse-favorites")
                 .label("查看全部设备")
                 .on_click(cx.listener(|v, _, w, cx| v.show_all_devices(w, cx))),

@@ -627,6 +627,135 @@ mod click_tests {
     }
 
     #[test]
+    fn assist_choices_only_fill_a_current_matching_device_before_mode_selection() {
+        for width in [740., 920.] {
+            let (mut cx, h, app) = desktop_window(width, 560.);
+            cx.update_window(h, |_, w, cx| {
+                app.update(cx, |v, cx| {
+                    v.session = Some(account::fixture_session());
+                    v.settings.reduce_motion = true;
+                    v.settings.remember_devices = true;
+                    v.directory_pending = false;
+                    v.live.ready = true;
+                    v.live.id = "7230000000".into();
+                    let mut devices = vec![
+                        account::fixture("1234567890", "其他设备", "Windows", Some(true)),
+                        account::fixture("7230000000", "本机", "Windows", Some(true)),
+                        account::fixture("7231111111", "离线", "Windows", Some(false)),
+                        account::fixture("7232222222", "仅主控", "Linux", Some(true)),
+                        account::fixture("7233333333", "同名电脑", "macOS", Some(true)),
+                        account::fixture("7234444444", "同名电脑", "Windows", Some(true)),
+                    ];
+                    for (index, peer) in devices.iter_mut().enumerate() {
+                        peer.row_id = Some(index as i32 + 1);
+                        peer.favorite = Some(true);
+                    }
+                    v.directory.replace(devices);
+                    v.recent.sync(v.session.as_ref(), &v.directory);
+                    v.note_opened("7234444444", Some(6), crate::Target::Watch);
+                    v.go(Page::Assist, cx);
+                    v.remote
+                        .update(cx, |input, cx| input.set_value("723", w, cx));
+                });
+            })
+            .unwrap();
+            draw(&mut cx, h);
+            click(&mut cx, h, width - 160., 334.);
+            press(&mut cx, h, "escape");
+            cx.update(|cx| assert_eq!(app.read(cx).remote.read(cx).value().as_str(), "723"));
+            click(&mut cx, h, width - 160., 334.);
+            if width == 740. {
+                press(&mut cx, h, "down");
+                press(&mut cx, h, "enter");
+            } else {
+                click(&mut cx, h, width - 190., 266.);
+                click(&mut cx, h, width - 190., 266.);
+            }
+            press(&mut cx, h, "enter");
+            cx.update(|cx| {
+                let v = app.read(cx);
+                assert_eq!(v.remote.read(cx).value().as_str(), "723 444 4444");
+                assert!(v.notice.is_empty() && !v.live.engaged());
+                assert_eq!(v.recent.len_for_test(), 1);
+            });
+            // A re-bound ID must not be filled from an already open menu.
+            cx.update_window(h, |_, w, cx| {
+                app.read(cx)
+                    .remote
+                    .clone()
+                    .update(cx, |input, cx| input.set_value("723", w, cx));
+            })
+            .unwrap();
+            draw(&mut cx, h);
+            click(&mut cx, h, width - 160., 334.);
+            press(&mut cx, h, "down");
+            cx.update(|cx| {
+                app.update(cx, |v, _| {
+                    let peer = v
+                        .directory
+                        .devices
+                        .iter_mut()
+                        .find(|d| d.id == "7234444444")
+                        .unwrap();
+                    peer.row_id = Some(7);
+                });
+            });
+            press(&mut cx, h, "enter");
+            cx.update(|cx| {
+                let v = app.read(cx);
+                assert_eq!(v.remote.read(cx).value().as_str(), "723");
+                assert!(v.notice.contains("重新选择") && !v.live.engaged());
+            });
+        }
+    }
+
+    #[test]
+    fn assist_choice_stays_bound_until_the_user_edits_the_id() {
+        let (mut cx, h, app) = desktop_window(740., 560.);
+        let mut peer = account::fixture("7234444444", "工作站", "Windows", Some(true));
+        peer.favorite = Some(true);
+        cx.update(|cx| {
+            app.update(cx, |v, cx| {
+                v.session = Some(account::fixture_session());
+                v.settings.reduce_motion = true;
+                v.directory_pending = false;
+                v.live.ready = true;
+                v.directory.replace(vec![peer.clone()]);
+                v.go(Page::Assist, cx);
+            });
+        });
+        draw(&mut cx, h);
+        click(&mut cx, h, 580., 334.);
+        press(&mut cx, h, "down");
+        press(&mut cx, h, "enter");
+        cx.update_window(h, |_, w, cx| {
+            app.update(cx, |v, cx| {
+                assert_eq!(v.remote.read(cx).value().as_str(), "723 444 4444");
+                v.directory.replace(vec![]);
+                v.launch(crate::Target::Watch, cx);
+                assert!(v.notice.contains("重新选择") && !v.live.engaged());
+                peer.row_id = Some(2);
+                v.directory.replace(vec![peer]);
+                v.notice.clear();
+                v.launch(crate::Target::Web, cx);
+                assert!(v.notice.contains("重新选择") && !v.live.engaged());
+                v.remote
+                    .update(cx, |field, cx| field.replace_all("8240000000", w, cx));
+            });
+        })
+        .unwrap();
+        draw(&mut cx, h);
+        cx.update(|cx| {
+            app.update(cx, |v, cx| {
+                assert_eq!(v.remote.read(cx).value().as_str(), "824 000 0000");
+                // The manually entered ID can reach the disconnected test transport.
+                v.launch(crate::Target::Watch, cx);
+                assert!(v.notice.contains("实时通道"));
+            });
+        });
+    }
+
+    #[test]
     fn assist_enter_validates_without_dialling_before_explicit_mode_selection() {
         let (mut cx, h, app) = desktop_window(740., 560.);
         cx.update_window(h, |_, w, cx| {
@@ -650,6 +779,97 @@ mod click_tests {
         press(&mut cx, h, "tab");
         press(&mut cx, h, "enter");
         cx.update(|cx| assert!(app.read(cx).notice.contains("实时通道")));
+    }
+
+    fn device_list_window(
+        width: f32,
+        page: Page,
+    ) -> (HeadlessAppContext, AnyWindowHandle, Entity<Desktop>) {
+        let (mut cx, h, app) = desktop_window(width, 560.);
+        cx.update(|cx| {
+            app.update(cx, |v, cx| {
+                v.session = Some(account::fixture_session());
+                v.settings.reduce_motion = true;
+                v.directory_pending = false;
+                let name = "很长的工作站名称".repeat(8);
+                let mut offline = account::fixture("2234567890", "工作站", "Windows", Some(false));
+                offline.row_id = Some(2);
+                v.directory.replace(vec![
+                    account::fixture("1234567890", &name, "Windows", Some(true)),
+                    offline,
+                ]);
+                v.directory.selected = Some("2234567890".into());
+                if page == Page::Recent {
+                    v.settings.remember_devices = true;
+                    v.recent.sync(v.session.as_ref(), &v.directory);
+                    v.note_opened("1234567890", Some(1), crate::Target::Watch);
+                    v.live.ready = true;
+                }
+                v.go(page, cx);
+            });
+        });
+        draw(&mut cx, h);
+        (cx, h, app)
+    }
+
+    #[test]
+    fn directory_star_and_watch_are_independent_of_selection() {
+        for width in [740., 920.] {
+            let (mut cx, h, app) = device_list_window(width, Page::Directory);
+            // Only a marked-ready fixture can reach the disconnected test transport.
+            click(&mut cx, h, width - 234., 260.);
+            cx.update(|cx| assert!(app.read(cx).page == Page::Directory));
+            click(&mut cx, h, width - 100., 260.);
+            cx.update(|cx| {
+                app.update(cx, |v, cx| {
+                    assert!(v.page == Page::Directory);
+                    assert_eq!(v.directory.matching("", true), [0]);
+                    assert_eq!(v.directory.selected.as_deref(), Some("2234567890"));
+                    v.live.ready = true;
+                    v.go(Page::Favorites, cx);
+                });
+            });
+            draw(&mut cx, h);
+            click(&mut cx, h, width - 234., 196.);
+            cx.update(|cx| {
+                app.update(cx, |v, cx| {
+                    assert!(v.page == Page::Device && v.notice.contains("实时通道"));
+                    assert_eq!(v.directory.selected.as_deref(), Some("1234567890"));
+                    v.go(Page::Favorites, cx);
+                });
+            });
+            draw(&mut cx, h);
+            click(&mut cx, h, width - 100., 196.);
+            cx.update(|cx| {
+                let v = app.read(cx);
+                assert!(v.page == Page::Favorites && v.directory.matching("", true).is_empty());
+            });
+        }
+    }
+
+    #[test]
+    fn recent_name_only_selects_and_mode_button_launches() {
+        for width in [740., 920.] {
+            let (mut cx, h, app) = device_list_window(width, Page::Recent);
+            click(&mut cx, h, width - 60., 74.);
+            click(&mut cx, h, width - 120., 178.);
+            cx.update(|cx| assert!(app.read(cx).page == Page::Recent));
+            press(&mut cx, h, "escape");
+            click(&mut cx, h, 360., 178.);
+            cx.update(|cx| {
+                app.update(cx, |v, cx| {
+                    assert!(v.page == Page::Device && v.notice.is_empty());
+                    v.go(Page::Recent, cx);
+                });
+            });
+            draw(&mut cx, h);
+            click(&mut cx, h, width - 120., 178.);
+            cx.update(|cx| {
+                let v = app.read(cx);
+                assert!(v.page == Page::Device && v.notice.contains("实时通道"));
+                assert_eq!(v.recent.len_for_test(), 1);
+            });
+        }
     }
 
     #[test]
