@@ -1,0 +1,516 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+
+import 'viewer_transport.dart';
+
+enum ViewerPhase {
+  signedOut,
+  verification,
+  directory,
+  connecting,
+  waiting,
+  watching
+}
+
+class ViewerDevice {
+  const ViewerDevice(
+      {required this.id, required this.name, required this.online});
+  final String id;
+  final String name;
+  final bool online;
+}
+
+String _field(dynamic value) {
+  if (value is! String || value.trim().isEmpty) throw invalidResponse;
+  return value;
+}
+
+String _id(dynamic value) {
+  if (!RegExp(r'^[0-9]{10}$').hasMatch(_field(value))) throw invalidResponse;
+  return value;
+}
+
+const _disconnected = '观看连接已断开，请重新发起邀请';
+
+/// A mobile viewer has its own login, directory and live link. It has no
+/// incoming sessions, control channel, or fallback to the RustDesk identity.
+class DesktopViewerService extends ChangeNotifier {
+  DesktopViewerService({ViewerTransport? transport})
+      : _transport = transport ?? ViewerTransport();
+  final ViewerTransport _transport;
+  final latestFrame = ValueNotifier<Uint8List?>(null);
+  Uint8List? get frame => latestFrame.value;
+  int get generation => _epoch;
+  int _epoch = 0;
+  bool _disposed = false;
+  ViewerPhase phase = ViewerPhase.signedOut;
+  String site = '';
+  String account = '';
+  String? error;
+  bool busy = false;
+  bool totp = false;
+  List<ViewerDevice> devices = const [];
+  ViewerDevice? target;
+
+  String? _token;
+  String? _secret;
+  String? _guid;
+  String? _local;
+  ViewerLink? _link;
+  StreamSubscription<dynamic>? _events;
+  String? _sid;
+  bool _ready = false;
+  Timer? _deadline;
+  Timer? _heartbeat;
+  final _sincePong = Stopwatch();
+
+  bool _current(int epoch) => !_disposed && epoch == _epoch;
+
+  Future<void> signIn(String input, String name, String password) async {
+    if (_disposed || busy || phase != ViewerPhase.signedOut) return;
+    final epoch = ++_epoch;
+    busy = true;
+    error = null;
+    notifyListeners();
+    try {
+      final origin = viewerSite(input);
+      site = origin.origin;
+      account = name.trim();
+      if (account.isEmpty || password.isEmpty) {
+        throw const ViewerFailure('请填写账号和密码');
+      }
+      final platform = _transport.platform;
+      final installation = await _transport.installation(origin);
+      if (!_current(epoch)) return;
+      await _login(
+          origin,
+          {
+            'type': 'account',
+            'username': account,
+            'password': password,
+            'id': 'lumapier-viewer:$platform',
+            'uuid': installation,
+            'deviceInfo': {'type': 'client', 'name': platform, 'os': platform},
+          },
+          epoch);
+    } catch (e) {
+      if (_current(epoch)) _failed(e);
+    }
+  }
+
+  Future<void> verify(String code) async {
+    if (_disposed || busy || phase != ViewerPhase.verification) return;
+    if (code.trim().isEmpty) {
+      error = '请输入验证码';
+      notifyListeners();
+      return;
+    }
+    final epoch = ++_epoch;
+    busy = true;
+    error = null;
+    notifyListeners();
+    try {
+      await _login(
+          Uri.parse(site),
+          {
+            'secret': _secret,
+            (totp ? 'tfaCode' : 'verificationCode'): code.trim(),
+          },
+          epoch);
+    } catch (e) {
+      if (_current(epoch)) _failed(e);
+    }
+  }
+
+  void cancelVerification() {
+    if (phase != ViewerPhase.verification || _disposed) return;
+    unawaited(signOut());
+  }
+
+  Future<void> _login(Uri origin, Map<String, dynamic> body, int epoch) async {
+    final result =
+        await _transport.request(origin.resolve('/api/login'), body: body);
+    final token = result['access_token'];
+    final issued = token is String && token.isNotEmpty;
+    if (!_current(epoch)) {
+      if (issued) await _revoke(origin, token);
+      return;
+    }
+    if (result['error'] != null) {
+      throw ViewerFailure(_secret == null ? '登录失败，请核对账号和密码' : '验证码无效或已过期，请重试');
+    }
+    final user = result['user'];
+    if (user is! Map) throw invalidResponse;
+    final guid = _field(user['guid']);
+    if (_secret == null && result['type'] == 'email_check' && !issued) {
+      if (!['tfa_check', 'email_check'].contains(result['tfa_type'])) {
+        throw invalidResponse;
+      }
+      _secret = _field(result['secret']);
+      _guid = guid;
+      totp = result['tfa_type'] == 'tfa_check';
+      phase = ViewerPhase.verification;
+      busy = false;
+      notifyListeners();
+      return;
+    }
+    if (!issued ||
+        result['type'] != 'access_token' ||
+        ![null, ''].contains(result['secret']) ||
+        ![null, ''].contains(result['tfa_type']) ||
+        (_guid != null && _guid != guid)) {
+      if (issued) unawaited(_revoke(origin, token));
+      throw invalidResponse;
+    }
+    _token = token;
+    _secret = null;
+    _guid = guid;
+    account = _field(user['name']);
+    final response = await _transport.request(
+        origin.resolve('/api/desktop/register'),
+        bearer: token,
+        body: {});
+    if (!_current(epoch)) return;
+    if (response['code'] != 0) throw invalidResponse;
+    _local = _id(response['id']);
+    phase = ViewerPhase.directory;
+    busy = false;
+    await refresh();
+  }
+
+  Future<void> refresh() async {
+    if (_disposed || busy || phase != ViewerPhase.directory) return;
+    final epoch = ++_epoch;
+    busy = true;
+    error = null;
+    notifyListeners();
+    try {
+      final response = await _transport.request(
+          Uri.parse(site).resolve('/api/desktop/devices'),
+          bearer: _token);
+      if (!_current(epoch)) return;
+      final rows = response['data'];
+      if (response['code'] != 0 ||
+          response['local_id'] != _local ||
+          response['scope'] != 'owned' ||
+          rows is! List ||
+          rows.length > 10000 ||
+          response['total'] != rows.length) {
+        throw invalidResponse;
+      }
+      final ids = {_local};
+      final loaded = <ViewerDevice>[];
+      for (final row in rows) {
+        if (row is! Map ||
+            row['owned'] != true ||
+            row['status'] != 1 ||
+            row['owner_guid'] != _guid ||
+            row['online'] is! bool) {
+          throw invalidResponse;
+        }
+        final id = _id(row['id']);
+        final info = row['info'];
+        final pref = row['preference'];
+        if (!ids.add(id) ||
+            info is! Map ||
+            info['os'] != 'Windows' ||
+            pref is! Map ||
+            pref['id'] != id ||
+            pref['alias'] is! String) {
+          throw invalidResponse;
+        }
+        final alias = (pref['alias'] as String).trim();
+        final label = alias.isEmpty ? _field(info['device_name']) : alias;
+        if (label.length > 256 ||
+            RegExp(r'[\x00-\x1F\x7F-\x9F\u202A-\u202E\u2066-\u2069]')
+                .hasMatch(label)) {
+          throw invalidResponse;
+        }
+        loaded.add(ViewerDevice(id: id, name: label, online: row['online']));
+      }
+      devices = List.unmodifiable([
+        ...loaded.where((device) => device.online),
+        ...loaded.where((device) => !device.online),
+      ]);
+      busy = false;
+      notifyListeners();
+    } catch (e) {
+      if (_current(epoch)) {
+        devices = const [];
+        _failed(e);
+      }
+    }
+  }
+
+  void _failed(Object cause) {
+    busy = false;
+    error = cause is ViewerFailure ? cause.message : '无法连接站点，请检查网络、地址和证书';
+    if ((_token != null && _local == null) ||
+        (cause is ViewerFailure && cause.expired)) {
+      _clearLogin();
+    }
+    notifyListeners();
+  }
+
+  Future<void> watch(ViewerDevice device) async {
+    if (_disposed ||
+        busy ||
+        phase != ViewerPhase.directory ||
+        !devices.contains(device) ||
+        !device.online) return;
+    final epoch = ++_epoch;
+    target = device;
+    phase = ViewerPhase.connecting;
+    error = null;
+    notifyListeners();
+    try {
+      final link = await _transport.connect(Uri.parse(site), _token!);
+      if (!_current(epoch)) {
+        await link.close();
+        return;
+      }
+      _link = link;
+      _limit(12, '站点未响应，请重试');
+      _events = link.events.listen((data) {
+        if (!_current(epoch)) return;
+        try {
+          if (data is String) {
+            if (data.length > 4096) throw invalidResponse;
+            _signal(jsonDecode(data) as Map<String, dynamic>);
+          } else {
+            _picture(data as List<int>);
+          }
+        } catch (_) {
+          _end('观看数据异常，请重新连接');
+        }
+      }, onError: (Object _) {
+        if (_current(epoch)) _end(_disconnected);
+      }, onDone: () {
+        if (_current(epoch)) _end(_disconnected);
+      });
+    } catch (_) {
+      if (_current(epoch)) _end('无法建立观看连接，请检查网络或重新登录');
+    }
+  }
+
+  void _send(Map<String, Object> message) => _link?.send(jsonEncode(message));
+
+  void _limit(int seconds, String message) {
+    _deadline?.cancel();
+    _deadline = Timer(Duration(seconds: seconds), () => _end(message));
+  }
+
+  void _signal(Map<String, dynamic> message) {
+    final sid = message['sid'];
+    final type = message['type'];
+    if (!_ready) {
+      if (type != 'ready' ||
+          message['id'] != _local ||
+          message['viewer'] != true) {
+        throw invalidResponse;
+      }
+      _ready = true;
+      _sincePong
+        ..reset()
+        ..start();
+      _heartbeat = Timer.periodic(const Duration(seconds: 5), (_) {
+        if (_sincePong.elapsed >= const Duration(seconds: 15)) {
+          _end(_disconnected);
+          return;
+        }
+        try {
+          _send({'type': 'ping'});
+        } catch (_) {
+          _end(_disconnected);
+        }
+      });
+      _send({'type': 'call', 'id': target!.id, 'watch': true});
+      return;
+    }
+    switch (type) {
+      case 'pong':
+        _sincePong.reset();
+      case 'waiting':
+        if (phase != ViewerPhase.connecting ||
+            sid is! String ||
+            !RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
+                .hasMatch(sid)) {
+          throw invalidResponse;
+        }
+        _sid = sid;
+        phase = ViewerPhase.waiting;
+        _limit(40, '等待对方确认超时');
+        notifyListeners();
+      case 'started':
+        if (phase != ViewerPhase.waiting ||
+            sid != _sid ||
+            message['v'] != 2 ||
+            message['same'] != true ||
+            message['regions'] == true ||
+            message['avc'] == true) {
+          throw invalidResponse;
+        }
+        phase = ViewerPhase.watching;
+        _limit(15, '暂未收到画面，请检查电脑是否仍在共享');
+        _send({
+          'type': 'profile',
+          'sid': _sid!,
+          'height': 720,
+          'quality': 70,
+          'fps': 20,
+          'auto': true
+        });
+        notifyListeners();
+      case 'ended':
+        if (sid != _sid) throw invalidResponse;
+        _end(
+            switch (message['reason']) {
+              'busy' => '电脑正在使用中，请稍后再试',
+              'declined' => '对方已拒绝观看邀请',
+              'timeout' => '对方未及时确认，请重新发起邀请',
+              'unavailable' => '电脑当前不可用，请刷新设备列表',
+              _ => '本次观看已结束',
+            },
+            sendEnd: false);
+      case 'relay':
+      case 'lan':
+        // A same-account desktop may announce LAN candidates. Stay on WSS.
+        return;
+      default:
+        throw invalidResponse;
+    }
+  }
+
+  void _picture(List<int> packet) {
+    if (phase != ViewerPhase.watching ||
+        packet.length <= 36 ||
+        packet.length > 36 + 1024 * 1024 ||
+        String.fromCharCodes(packet, 0, 36) != _sid) {
+      throw invalidResponse;
+    }
+    final jpeg = packet is Uint8List
+        ? Uint8List.sublistView(packet, 36)
+        : Uint8List.fromList(packet.sublist(36));
+    if (!_boundedJpeg(jpeg)) {
+      invalidPicture();
+      return;
+    }
+    final first = frame == null;
+    latestFrame.value = jpeg;
+    if (first) {
+      _deadline?.cancel();
+      notifyListeners();
+    }
+  }
+
+  void invalidPicture() => _end('画面格式不受支持，请重新连接');
+  void background() => _end('已暂停观看，返回后请重新发起邀请');
+  void stop() => _end(null);
+
+  void _end(String? reason, {bool sendEnd = true}) {
+    if (_disposed || target == null) return;
+    _closeLink(sendEnd: sendEnd);
+    phase = ViewerPhase.directory;
+    error = reason;
+    notifyListeners();
+  }
+
+  void _closeLink({bool sendEnd = true}) {
+    ++_epoch;
+    _deadline?.cancel();
+    _heartbeat?.cancel();
+    _sincePong.stop();
+    latestFrame.value = null;
+    final link = _link;
+    if (link != null) {
+      if (sendEnd && _sid != null) {
+        try {
+          _send({'type': 'end', 'sid': _sid!});
+        } catch (_) {
+          // Closing the transport also ends the session on the server.
+        }
+      }
+      unawaited(_events?.cancel().catchError((Object _) {}));
+      unawaited(link.close().catchError((Object _) {}));
+    }
+    _events = null;
+    _link = null;
+    _sid = null;
+    _ready = false;
+    target = null;
+  }
+
+  Future<bool> _revoke(Uri origin, String token) async {
+    try {
+      final result = await _transport
+          .request(origin.resolve('/api/logout'), bearer: token, body: {});
+      return result['error'] == null;
+    } catch (e) {
+      return e is ViewerFailure && e.expired;
+    }
+  }
+
+  Future<bool> _clearLogin() {
+    final token = _token;
+    _closeLink();
+    _token = _secret = _guid = _local = null;
+    account = '';
+    totp = false;
+    devices = const [];
+    phase = ViewerPhase.signedOut;
+    busy = false;
+    return token == null ? Future.value(true) : _revoke(Uri.parse(site), token);
+  }
+
+  Future<void> signOut() async {
+    if (_disposed) return;
+    final revoked = _clearLogin();
+    final epoch = _epoch;
+    error = null;
+    notifyListeners();
+    if (!await revoked && _current(epoch)) {
+      error = '已退出本机，站点未确认注销。可在登录设备中撤销本次登录';
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _clearLogin();
+    latestFrame.dispose();
+    super.dispose();
+  }
+}
+
+// Check the actual JPEG dimensions before allocating a decoded image. APP15
+// may also carry the desktop's original size, which is not the decode size.
+bool _boundedJpeg(Uint8List bytes) {
+  if (bytes.length < 12 ||
+      bytes[0] != 0xff ||
+      bytes[1] != 0xd8 ||
+      bytes[bytes.length - 2] != 0xff ||
+      bytes.last != 0xd9) return false;
+  final view = ByteData.sublistView(bytes);
+  int offset = 2;
+  while (offset + 4 <= bytes.length && bytes[offset] == 0xff) {
+    final marker = bytes[offset + 1];
+    final length = view.getUint16(offset + 2);
+    if (length < 2 || offset + 2 + length > bytes.length) return false;
+    if (marker == 0xc0 || marker == 0xc2) {
+      if (length < 8) return false;
+      final height = view.getUint16(offset + 5);
+      final width = view.getUint16(offset + 7);
+      return width > 0 &&
+          height > 0 &&
+          width <= 4096 &&
+          height <= 4096 &&
+          width * height <= 3840 * 2160;
+    }
+    if (marker == 0xda) return false;
+    offset += length + 2;
+  }
+  return false;
+}
