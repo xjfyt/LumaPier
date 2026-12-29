@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../widgets/mobile_palette.dart';
 import 'android_host/android_host_page.dart';
 import 'desktop_viewer_service.dart';
+import 'viewer_computer.dart';
 import 'viewer_session.dart';
 
 /// Desktop registration is separate from the legacy mobile account.
@@ -264,19 +265,26 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
             sliver: SliverList.list(children: [
-              Text(_service.account,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      color: colors.ink,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 18)),
-              const SizedBox(height: 4),
-              Text(_service.site,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: colors.muted)),
-              const SizedBox(height: 14),
+              Row(children: [
+                Icon(Icons.account_circle_outlined,
+                    size: 18, color: colors.muted),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(_service.account,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          color: colors.ink, fontWeight: FontWeight.w600)),
+                ),
+                const SizedBox(width: 10),
+                Flexible(
+                  child: Text(_service.site,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: colors.muted, fontSize: 13)),
+                ),
+              ]),
+              const SizedBox(height: 12),
               if (Platform.isAndroid && widget.allowHost)
                 Material(
                   color: colors.surface,
@@ -326,8 +334,8 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
               if (online.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),
-                  child: Text('操作和副屏需新版电脑端确认。副屏模式不发送键鼠输入。',
-                      style: TextStyle(color: colors.muted, fontSize: 13)),
+                  child: Text(viewerRouteNotice,
+                      style: TextStyle(color: colors.muted, fontSize: 12)),
                 ),
             ]),
           ),
@@ -337,101 +345,31 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
                 child: Padding(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  child: Text(
-                      '${group.first.online ? '在线' : '离线'}  ${group.length}',
-                      style: TextStyle(color: colors.muted)),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                          '${group.first.online ? '在线' : '离线'}设备  ${group.length}',
+                          style: TextStyle(color: colors.muted)),
+                      if (group.first.online)
+                        Text('点设备查看连接方式',
+                            style:
+                                TextStyle(color: colors.muted, fontSize: 12)),
+                    ],
+                  ),
                 ),
               ),
               SliverList.builder(
                 itemCount: group.length,
-                itemBuilder: (_, index) => _computer(colors, group[index]),
+                itemBuilder: (_, index) => ViewerComputer(
+                  device: group[index],
+                  service: _service,
+                ),
               ),
             ],
         ],
       ),
-    );
-  }
-
-  Widget _computer(MobilePalette colors, ViewerDevice device) {
-    final available = device.online && !_service.busy && !_service.hosting;
-    Widget action(String label, IconData icon, VoidCallback onTap,
-        {bool primary = false}) {
-      return Expanded(
-        child: TextButton(
-          onPressed: available ? onTap : null,
-          style: TextButton.styleFrom(
-            foregroundColor: primary ? Colors.white : colors.ink,
-            backgroundColor:
-                primary && available ? colors.primary : colors.subtle,
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            minimumSize: const Size(48, 48),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(icon, size: 18),
-              const SizedBox(width: 5),
-              Text(label),
-            ]),
-          ),
-        ),
-      );
-    }
-
-    return Card(
-      color: colors.surface,
-      elevation: 0,
-      margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      clipBehavior: Clip.antiAlias,
-      child: Column(children: [
-        ListTile(
-          enabled: available,
-          onTap: () => _service.watch(device),
-          minLeadingWidth: 24,
-          horizontalTitleGap: 12,
-          leading: Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: device.online
-                  ? colors.primary.withOpacity(.1)
-                  : colors.subtle,
-              borderRadius: BorderRadius.circular(13),
-            ),
-            child: Icon(Icons.desktop_windows_rounded,
-                color: device.online ? colors.primary : colors.muted),
-          ),
-          title: Text(device.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: AlignmentDirectional.centerStart,
-            child: Text('ID  ${device.id}'),
-          ),
-          trailing: Icon(Icons.circle,
-              size: 10, color: device.online ? colors.online : colors.muted),
-        ),
-        if (device.online)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: Row(children: [
-              action('观看', Icons.visibility_outlined,
-                  () => _service.watch(device)),
-              const SizedBox(width: 6),
-              action(
-                  '操作', Icons.touch_app_rounded, () => _service.control(device),
-                  primary: true),
-              const SizedBox(width: 6),
-              action('副屏', Icons.tablet_android_rounded,
-                  () => _service.display(device)),
-            ]),
-          ),
-      ]),
     );
   }
 }

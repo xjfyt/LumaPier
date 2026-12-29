@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/desktop_viewer_page.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/desktop_viewer_service.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/viewer_touch.dart';
@@ -134,15 +135,26 @@ void main() {
       home: DesktopViewerPage(createService: () => viewer),
     ));
     await tester.tap(find.text('Office'));
-    await tester.pump();
-    expect(find.text('Studio'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('电脑已离线'), findsOneWidget);
+    await tester.tap(find.text('观看'));
+    expect(viewer.target, isNull);
+    await tester.tap(find.byTooltip('关闭详情'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Studio'));
+    await tester.pumpAndSettle();
+    expect(viewer.target, isNull);
+    expect(find.text('ID  000 000 0002'), findsOneWidget);
+    await tester.tap(find.text('观看'));
     await tester.pumpAndSettle();
     expect(find.text('等待电脑同意观看…'), findsOneWidget);
     await tester.tap(find.byTooltip('取消连接'));
     await tester.pumpAndSettle();
     expect(find.text('Studio'), findsOneWidget);
     await tester.tap(find.text('Studio'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('观看'));
+    await tester.pumpAndSettle();
     viewer.show(ViewerPhase.watching);
     tester.view.physicalSize = const Size(640, 320);
     await tester.pumpAndSettle();
@@ -159,6 +171,55 @@ void main() {
     await tester.tap(find.byTooltip('退出登录'));
     await tester.pumpAndSettle();
     expect(find.text('密码'), findsOneWidget);
+  });
+
+  testWidgets('device details explain unavailable modes without inviting',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final viewer = _Viewer()
+      ..phase = ViewerPhase.directory
+      ..devices = const [
+        ViewerDevice(id: '0000000001', name: 'Busy', online: true, busy: true),
+        ViewerDevice(
+            id: '0000000002',
+            name: 'Legacy',
+            online: true,
+            mobileControl: false,
+            display: false,
+            watch: false),
+      ];
+    await tester.pumpWidget(MaterialApp(
+      home: DesktopViewerPage(createService: () => viewer),
+    ));
+    expect(find.text('操作'), findsNothing);
+    await tester.tap(find.text('Busy'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('电脑正在使用中'), findsOneWidget);
+    await tester.tap(find.text('操作'));
+    expect(viewer.target, isNull);
+    await tester.tap(find.byTooltip('关闭详情'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Legacy'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请检查电脑版本及站点配置'), findsOneWidget);
+    expect(find.textContaining('暂不支持'), findsNWidgets(3));
+    for (final mode in ['操作', '观看', '副屏']) {
+      await tester.tap(find.text(mode));
+      expect(viewer.target, isNull);
+    }
+    String? copied;
+    tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+      return null;
+    });
+    await tester.tap(find.text('复制 ID'));
+    await tester.pumpAndSettle();
+    expect(copied, '0000000002');
+    expect(find.text('已复制'), findsOneWidget);
   });
 
   testWidgets('local zoom can be reset and back ends only the current view',
@@ -280,6 +341,8 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: DesktopViewerPage(createService: () => viewer),
     ));
+    await tester.tap(find.text('Studio'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('副屏'));
     await tester.pumpAndSettle();
     expect(find.text('等待电脑同意副屏共享…'), findsOneWidget);

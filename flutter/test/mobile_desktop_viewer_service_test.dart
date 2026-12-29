@@ -29,6 +29,7 @@ class _Site extends ViewerTransport {
   bool requireCode = false;
   String owner = '1';
   String os = 'Windows';
+  Map<String, Object>? capabilities;
   String loginGuid = '1';
   bool closed = false;
   Completer<void>? delayConnect;
@@ -77,6 +78,7 @@ class _Site extends ViewerTransport {
               'owned': true,
               'owner_guid': owner,
               'online': true,
+              if (capabilities != null) 'capabilities': capabilities,
               'preference': {'id': _remote, 'alias': 'Desk'},
               'info': {'device_name': 'Test', 'os': os}
             }
@@ -222,6 +224,38 @@ void main() {
     site.os = 'macOS';
     await viewer.refresh();
     expect(viewer.devices, isEmpty);
+  });
+
+  test('directory blocks unsupported or busy modes but preserves watching',
+      () async {
+    site.capabilities = {
+      'watch': true,
+      'mobile_control': false,
+      'display': false,
+      'busy': true,
+    };
+    await login();
+    await viewer.watch(viewer.devices.single);
+    expect(viewer.phase, ViewerPhase.directory);
+    site.capabilities!['busy'] = false;
+    await viewer.refresh();
+    final device = viewer.devices.single;
+    await viewer.control(device);
+    await viewer.display(device);
+    expect(viewer.phase, ViewerPhase.directory);
+    await viewer.watch(device);
+    site.start();
+    expect(site.sent.first, {'type': 'call', 'id': _remote, 'watch': true});
+    viewer.stop();
+  });
+
+  test('a malformed capability snapshot cannot keep a stale target', () async {
+    await login();
+    expect(viewer.devices.single.mobileControl, isNull);
+    site.capabilities = {'mobile_control': 'yes'};
+    await viewer.refresh();
+    expect(viewer.devices, isEmpty);
+    expect(viewer.error, isNotEmpty);
   });
 
   test('view-only JPEG session clears immediately on background', () async {

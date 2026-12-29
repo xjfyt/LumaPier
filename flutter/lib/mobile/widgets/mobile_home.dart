@@ -477,7 +477,7 @@ class MobileDeviceTile extends StatelessWidget {
     final cover = Stack(
       fit: StackFit.expand,
       children: [
-        CustomPaint(painter: _DeviceCover(seed, offline)),
+        CustomPaint(painter: MobileDeviceCover(seed, offline)),
         if (compact && favorite)
           PositionedDirectional(bottom: 4, end: 4, child: star),
         if (online != null && !offline)
@@ -602,8 +602,8 @@ class MobileDeviceTile extends StatelessWidget {
 }
 
 /// Local abstract wallpaper. No device snapshots are collected or stored.
-class _DeviceCover extends CustomPainter {
-  const _DeviceCover(this.seed, this.offline);
+class MobileDeviceCover extends CustomPainter {
+  const MobileDeviceCover(this.seed, this.offline);
   final int seed;
   final bool offline;
 
@@ -645,6 +645,6 @@ class _DeviceCover extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_DeviceCover oldDelegate) =>
+  bool shouldRepaint(MobileDeviceCover oldDelegate) =>
       seed != oldDelegate.seed || offline != oldDelegate.offline;
 }

@@ -18,11 +18,23 @@ enum ViewerPhase {
 }
 
 class ViewerDevice {
-  const ViewerDevice(
-      {required this.id, required this.name, required this.online});
+  const ViewerDevice({
+    required this.id,
+    required this.name,
+    required this.online,
+    this.watch,
+    this.mobileControl,
+    this.display,
+    this.busy = false,
+  });
   final String id;
   final String name;
   final bool online;
+  // Older sites only publish presence. A missing capability is unknown.
+  final bool? watch;
+  final bool? mobileControl;
+  final bool? display;
+  final bool busy;
 }
 
 String _field(dynamic value) {
@@ -269,7 +281,24 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
                 .hasMatch(label)) {
           throw invalidResponse;
         }
-        loaded.add(ViewerDevice(id: id, name: label, online: row['online']));
+        final caps = row['capabilities'];
+        if (caps != null &&
+            (caps is! Map ||
+                caps['watch'] is! bool ||
+                caps['mobile_control'] is! bool ||
+                caps['display'] is! bool ||
+                caps['busy'] is! bool)) {
+          throw invalidResponse;
+        }
+        loaded.add(ViewerDevice(
+          id: id,
+          name: label,
+          online: row['online'],
+          watch: caps?['watch'],
+          mobileControl: caps?['mobile_control'],
+          display: caps?['display'],
+          busy: caps?['busy'] ?? false,
+        ));
       }
       devices = List.unmodifiable([
         ...loaded.where((device) => device.online),
@@ -354,7 +383,11 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
         _hosting ||
         phase != ViewerPhase.directory ||
         !devices.contains(device) ||
-        !device.online) return;
+        !device.online ||
+        device.busy ||
+        (mode == _Mode.watch && device.watch == false) ||
+        (mode == _Mode.control && device.mobileControl == false) ||
+        (mode == _Mode.display && device.display == false)) return;
     final epoch = ++_epoch;
     _mode = mode;
     target = device;
@@ -535,7 +568,7 @@ class DesktopViewerService extends ChangeNotifier with _ViewerInput {
               'declined' => '对方已拒绝邀请',
               'unsupported' => '电脑不支持所请求的模式，请检查版本和授权',
               'timeout' => '对方未及时确认，请重新发起邀请',
-              'unavailable' => '电脑当前不可用，请刷新设备列表',
+              'unavailable' => '电脑可能已离线或不支持本次请求，请刷新列表并检查电脑端版本',
               _ => '本次连接已结束',
             },
             sendEnd: false);
