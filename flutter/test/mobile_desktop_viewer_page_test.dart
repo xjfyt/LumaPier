@@ -378,6 +378,9 @@ void main() {
     expect(find.textContaining('站点中转'), findsOneWidget);
     await tester.tap(find.byTooltip('结束操作'));
     await tester.pumpAndSettle();
+    expect(viewer.frame, isNotNull);
+    await tester.tap(find.text('确认结束'));
+    await tester.pumpAndSettle();
     expect(viewer.frame, isNull);
     expect(find.text('我的电脑'), findsOneWidget);
   });
@@ -436,6 +439,9 @@ void main() {
     await tester.tap(find.byTooltip('展开工具栏'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('结束副屏'));
+    await tester.pumpAndSettle();
+    expect(viewer.frame, isNotNull);
+    await tester.tap(find.text('确认结束'));
     await tester.pumpAndSettle();
     expect(viewer.releases, 0);
     expect(viewer.frame, isNull);
