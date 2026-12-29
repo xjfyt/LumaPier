@@ -21,6 +21,16 @@
 
 Android、iOS 的[连接服务](../../../flutter/lib/mobile/desktop_viewer/desktop_viewer_service.dart)单独登录，同账号设备之间通过 WSS 协商本次授权，优先尝试私网直连。Android 反向共享须主动接听。Windows 的[副屏选择](../../../desktop-gpui/src/second_display.rs)独立于主屏控制，采集和断开后清理均由本端完成。流程与平台边界见[移动远控约定](../../10-developer-api/01-client.md)与[服务端接口约定](https://github.com/xjfyt/LumaPierServer/blob/main/docs/10-developer-api/01-contract.md)。
 
+### 1、从查找设备到断线后的下一步
+
+| 操作 | 参考的页面 | LumaPier 的交互和约束 |
+| --- | --- | --- |
+| 在多台电脑间查找 | [设备列表](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/device_list.dart) | [手机目录](../../../flutter/lib/mobile/desktop_viewer/viewer_directory.dart)沿用分组和多列思路，按可用宽度为每张卡预留操作空间。搜索时临时展开匹配项，退出后还原分组 |
+| 再次协助 | [手机协助](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/phone_assist.dart)、[最近记录](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/assist_recents.dart) | 桌面端[常用设备](../../../desktop-gpui/src/workspace/assist.rs)只回填编号。[最近打开](../../../desktop-gpui/src/recent.rs)用独立按钮按原模式发起请求，点击名称仍看详情。发起前重新核对记录 |
+| 减少遮挡 | [会话工具条](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/session/session_toolbar.dart)、[控制中心](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/session/control_center.dart) | [桌面工具条](../../../desktop-gpui/src/live/screen/toolbar.rs)增加暂停、恢复和网络状态收起。检查关闭浮层后的连续点击，防止第二次点击落入远端 |
+| 腾出触控区 | [手机会话画布](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/phone_session_stage.dart)、[按键面板](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/phone_keys.dart) | 手机工具栏可收起并拖至两侧。组合键显示实际键位，工具栏与画布同时按下时取消未完成的远端点击 |
+| 断开后恢复 | [手机重连](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/phone_session.dart#L257) | 由用户点击重新邀请，先刷新本人目录，再按原模式发送新邀请。保留对端本次确认，离开前台即取消待处理的重邀 |
+
 ## 三、弱网实验与验证边界
 
 OpenRemote 的[发送器](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/internal/agent/sender_pacer.go#L367)按速率和时限估算可发送字节，为恢复画面单独分配预算。LumaPier 的[后台提速实验](../../../desktop-gpui/src/live/avc/motion.rs)默认关闭。仅在 Windows 测试构建、自动画质与带宽、中转且旧编码器仍能输出时，`guard` 可根据近期交付速度推迟切换到首张关键帧过大的候选编码器。首帧和缺帧修复沿用原路径。
