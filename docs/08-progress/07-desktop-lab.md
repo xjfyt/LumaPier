@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 分阶段开发构建的实测记录，发行附件另见[版本说明](08-release-013.md)<br>
 > **对应代码** — [Windows 采集](../../desktop-gpui/src/live/windows.rs) · [路径与解码](../../desktop-gpui/src/live/transport/route.rs) · [办公页](../../desktop-gpui/tools/office.html) · [观测器](../../desktop-gpui/src/live/office.rs) · [统计脚本](../../desktop-gpui/tools/office_stats.py)<br>
 > **维护提示** — 更换测试场景、码率策略、采集或显示路径时重测。不同分辨率、DPI、窗口尺寸、网络路径与设置分开记录。<br>
-> **最后验证** — 2026-12-26（两台 Windows 电脑，独立站点）
+> **最后验证** — 2026-12-29（第八节离线复算与模拟测试，双机数据截至 2026-12-26）
 
 **先看这三轮。** 同一组电脑用 1080p、30 帧上限连续快速滚动 60 秒。A1 基线中转每秒预绘 13.55 张不同画面，D5 改进后强制中转为 26.93 张，N12 自动选中直连为 29.63 张。间隔超过 100 毫秒的次数分别为 112、10 和 1。载荷也从 2.34 Mbps 增至 4.84 和 7.02 Mbps。三轮分属不同开发阶段，最后一轮还改变了网络路径。以下先比较同路径，再看直连与故障恢复。
 
@@ -712,5 +712,68 @@ pwsh -NoProfile -Command {
 - 核对三份 SHA-256。安装向导内的 MSI 与单独的 MSI 一致。解出 MSI 和 ZIP，分别与发布配置的主程序、仓库许可证逐字节比对。以测试副本作反例，常规主程序未检出实验标记或测试站点证书。未在现有电脑上执行安装向导覆盖安装。
 - 另从 ZIP 启动本地离线副本。各自用独立配置目录，使用版本号为 1 的设置文件，关闭保持登录和同账号免确认。未登录页面单击一次 ×。显式关闭「关闭时最小化到托盘」时窗口和进程均退出。缺省托盘选项时窗口隐藏、原进程仍在。核对后由测试程序结束该进程。另一次遗漏配置文件版本号时应用采用默认托盘行为，未计作关闭托盘选项的验证。
 - 两份计时附件分别解压并执行 `python -B verify.py`。办公页附件有 64 份纯数值记录、143 段操作，其中 140 段标记为 `ok`。另外三段保留标记不可读及回退、跨路径与故意中断的记录。中转附件含 38 轮本机测试的 152 个分段及 378 个历史提速时点。详情见各附件的 `README.md`。
+
+## 八、中转关键帧预算的离线复算与复验
+
+### 1、历史限速数据
+
+在客户端仓库根目录，把 PowerShell 变量 `$archive` 设为本机留存的 `LumaPier-Link-Recovery.zip` 完整路径。使用 Python 3.10 以上版本运行[复算脚本](../../desktop-gpui/tools/idr_replay.py)。脚本只读包内 CSV，无需解压或执行附件中的代码。
+
+```powershell
+python -B desktop-gpui/tools/test_idr_replay.py
+python -B desktop-gpui/tools/idr_replay.py "$archive"
+python -B desktop-gpui/tools/idr_replay.py "$archive" --run x12
+```
+
+2026-12-29 复算 `windows.csv` 中 38 个 `late` 窗口。每轮只取 `traces/<run>.csv` 里解码完成时间落在 `[from_s, to_s)` 的帧，按后一帧类型归类相邻间隔。共 13,145 帧、13,107 个完整间隔。各行门槛逐级包含，不能相加。
+
+| 相邻解码间隔 | 总次数 | 后一帧为 I 帧 | 后一帧为 P 帧 |
+| --- | ---: | ---: | ---: |
+| 超过 100 毫秒 | 455 | 46 | 409 |
+| 超过 200 毫秒 | 58 | 46 | 12 |
+| 超过 500 毫秒 | 45 | 45 | 0 |
+| 超过 1 秒 | 20 | 20 | 0 |
+
+原表还计入 6 个超过 100 毫秒的窗口边界等待，因此合计 461 次。45 次超过 500 毫秒的间隔分布在 26 轮。后一帧从发送到接收的中位数为 1027.970 毫秒，从接收到解码完成为 7.709 毫秒。单帧分段计时与相邻帧间隔衡量不同的量。
+
+X12 的两张关键帧分别为 159,601 和 114,733 字节，发送至接收分别用时 1077.499 和 1444.028 毫秒，相邻解码间隔为 1067.450 和 766.359 毫秒。后者字节更少，发送后等待反而更久。原记录混合多个历史构建与开关，无法判断每张关键帧的产生原因，也不能据此推算新策略的收益。
+
+### 2、采集候选编码器的决策
+
+按第五节准备隔离测试用户、独立站点和授权画面。下列命令在 Windows 被控端、客户端仓库根目录用 PowerShell 7.4 以上版本执行。查看端继续使用第五节的办公页观测方法。每次只运行一个被控端测试进程，完全退出上一轮后改用 `guard`，并更换输出路径。
+
+```powershell
+$target = Join-Path $env:TEMP ("idr-build-" + [guid]::NewGuid())
+Push-Location -LiteralPath desktop-gpui
+try {
+    cargo test --locked --target-dir "$target" --features office-observer idr_
+    if ($LASTEXITCODE) { throw "关键帧测试失败" }
+    cargo build --locked --release --target-dir "$target" --features office-observer
+    if ($LASTEXITCODE) { throw "观测构建失败" }
+} finally { Pop-Location }
+$mode = 'observe'
+$csv = Join-Path $env:TEMP ("idr-" + [guid]::NewGuid() + ".csv")
+Start-Process -FilePath "$target/release/LumaPier.exe" -WorkingDirectory "$target/release" -Environment @{
+    LUMAPIER_IDR_EXPERIMENT = $mode
+    LUMAPIER_IDR_TRACE = $csv
+}
+```
+
+被控端[关键帧观测器](../../desktop-gpui/src/live/avc/motion/idr.rs)只在测试构建中生效。未设置模式或模式未知时关闭。CSV 仅接受新文件的绝对路径，按本进程相对时间计，最多 15 分钟、8192 条。后台队列满时可能漏记，CSV 用于判断分支，不能替代接收端的完整帧计数。无需收集图像、按键、账号、设备标识或地址。
+
+| 字段 | 阅读方法 |
+| --- | --- |
+| `reason` | `startup` 为首次启动，`resize` 和 `profile` 为尺寸和设置变化，`repair` 为缺帧修复，`retry` 为失败重试，`encoder_key` 为其他编码器关键帧。另记至少 48,000 字节的静止补画或普通 JPEG 更新 |
+| `reason` 中的调速 | `online_raise`、`online_cut` 为在线调速事件，字节数为零。串行重建分别记 `serial_raise`、`rate_cut`。只有 `background_raise` 是保留旧链的后台提速候选 |
+| `decision` | `encode` 表示已编码，`retune` 表示原地调速，`accept` 和 `retry_limit` 表示切换候选，`would_hold` 只观测，`hold` 放弃本次候选。编码完成不保证主控已收到 |
+| `estimated_queued_bytes`、`delivered_Bps` 和 `estimated_wait_us` | 用发送器剩余节流时间乘以当前预算字节率估算待发量，加上候选字节后除以近期交付字节率。交付读数为零表示缺少适用样本。估计不包含实际套接字排队测量、窗口呈现或输入回显 |
+
+### 3、回退与验证边界
+
+[调速采样](../../desktop-gpui/src/live/host/rate/feedback.rs)只接受近期连续视频反馈，排除 JPEG 混合、低活跃度和明显解码积压。两秒后样本失效。仅在自动画质、自动带宽和站点中转下，旧编码器近期仍有预测帧且后台候选已产出独立帧时，[切换逻辑](../../desktop-gpui/src/live/avc/motion.rs)才允许 `guard` 延后提速。预计超过 500 毫秒时丢弃尚未启用的候选，下一轮继续用旧链。退避 5 秒，连续两次后放行。首帧、修复帧、静态补清和既有链上的预测帧不经过这项裁决。退出测试进程后不再设置实验变量即可恢复原行为。
+
+2026-12-29 已验证复算脚本的 3 项测试。独立 Rust 测试使用模拟编码器，覆盖样本失效、旧链续传、预算门槛、有限退避和修复优先。单独验证记录器时，159,601 字节、150,000 字节每秒、无节流余量的输入估算为 1,064,007 微秒。`observe` 与 `guard` 分别输出 `would_hold` 和 `hold`，未知模式无输出，已有文件未被覆盖。
+
+尚未用该实验构建重跑双机限速。复验时分别对照不限速和 1.2、1.55 Mbps 持续 18、33、60 秒，交换开关顺序重复。保留各轮超过 100、200、500 毫秒的次数、最长间隔、最差一秒、进度落后、解除限速后恢复时间及输入回显 P95。另查首帧、手动档、普通直连、切换路径和停滚后的文字复清。两台设备的相对时钟不能直接相减，输入回显须用主控同一时钟另测。
 
 [桌面使用说明](../../desktop-gpui/README.md) · [接入约定](../10-developer-api/01-client.md) · [历次回归](04-current.md) · [返回文档中心](../README.md)

@@ -1,6 +1,8 @@
 //! The device can take hundreds of milliseconds to start. Keep serving
 //! desktop updates until the native worker is ready, then submit at most
 //! one frame at a time. Never move a COM object between worker threads.
+#[cfg(all(windows, any(test, feature = "office-observer")))]
+mod idr;
 use super::{Encoder, RgbImage, valid};
 use crate::live::Profile;
 #[cfg(windows)]
@@ -352,6 +354,8 @@ struct Retune {
 
 #[derive(Default)]
 pub(in crate::live) struct Motion {
+    #[cfg(all(windows, any(test, feature = "office-observer")))]
+    pub(in crate::live) trial: idr::Trial,
     #[cfg(windows)]
     retune: Option<Retune>,
     worker: Option<Worker>,
@@ -406,6 +410,10 @@ impl Motion {
         #[cfg(windows)]
         {
             let raising = bps > w.bps;
+            #[cfg(any(test, feature = "office-observer"))]
+            if raising && self.trial.cooling_down(now) {
+                return false;
+            }
             // No more control calls while a prior worker is stuck. A rate
             // cut still replaces the active stream through the serial path.
             if self.upgrade.draining() || !w.ready.load(Ordering::Acquire) {
@@ -415,7 +423,11 @@ impl Motion {
                 return false;
             }
             match w.set_rate(bps, now) {
-                Some(true) => return false,
+                Some(true) => {
+                    #[cfg(any(test, feature = "office-observer"))]
+                    self.trial.online_change(raising);
+                    return false;
+                }
                 None => {
                     // A timeout is not a rejection. Never send this worker
                     // another frame or abandon its thread without tracking it.
@@ -440,6 +452,8 @@ impl Motion {
     }
 
     fn failed(&mut self, now: Instant, _ordinary_frame: Option<Duration>) {
+        #[cfg(all(windows, any(test, feature = "office-observer")))]
+        self.trial.reset("retry");
         #[cfg(windows)]
         self.upgrade.cancel();
         #[cfg(windows)]
@@ -606,6 +620,10 @@ impl Motion {
     // While the link is busy, take the latest raw picture on each capture
     // tick. No sleep on the encoder thread and no extra queue of pictures.
     pub(in crate::live) fn coalescing(&self, now: Instant) -> bool {
+        #[cfg(all(windows, any(test, feature = "office-observer")))]
+        if self.trial.held_at == Some(now) {
+            return true;
+        }
         #[cfg(windows)]
         if self.upgrade.failed_at == Some(now)
             || self
@@ -734,6 +752,13 @@ impl Motion {
             .as_ref()
             .is_some_and(|w| w.size != size || w.settings != p)
         {
+            #[cfg(all(windows, any(test, feature = "office-observer")))]
+            self.trial
+                .reset(if self.worker.as_ref().is_some_and(|w| w.size != size) {
+                    "resize"
+                } else {
+                    "profile"
+                });
             #[cfg(windows)]
             self.upgrade.cancel();
             self.discard_worker();
@@ -773,6 +798,19 @@ impl Motion {
                     .as_ref()
                     .is_some_and(|p| p.get(sid.len() + 8) == Some(&1))
                 {
+                    // An uncommitted candidate is the only safe picture to skip.
+                    // Request fresh pixels next tick, with the old chain intact.
+                    #[cfg(any(test, feature = "office-observer"))]
+                    if let Some(key) = &packet
+                        && self.trial.hold(
+                            key.len(),
+                            now,
+                            idr::eligible(self.worker.as_ref(), next, now),
+                        )
+                    {
+                        self.upgrade.cancel();
+                        return None;
+                    }
                     std::mem::swap(&mut self.worker, &mut self.upgrade.pending);
                     self.upgrade.cancel();
                     return packet;
@@ -790,6 +828,13 @@ impl Motion {
         }
         let restart = self.needs_restart(sid, bps, now);
         if restart {
+            #[cfg(all(windows, any(test, feature = "office-observer")))]
+            self.trial
+                .reset(if self.worker.as_ref().is_some_and(|w| bps > w.bps) {
+                    "serial_raise"
+                } else {
+                    "rate_cut"
+                });
             #[cfg(windows)]
             let cut = !self.refresh
                 && p.mbps == 0
@@ -864,6 +909,10 @@ impl Motion {
         }
         #[cfg(windows)]
         let stable = worker.delivered(Instant::now(), packet.get(sid.len() + 8) == Some(&0));
+        #[cfg(all(windows, any(test, feature = "office-observer")))]
+        if packet.get(sid.len() + 8) == Some(&1) {
+            self.trial.key(packet.len(), refresh);
+        }
         #[cfg(not(windows))]
         let stable = now.saturating_duration_since(worker.since) >= Duration::from_secs(10);
         if stable {
@@ -893,11 +942,16 @@ mod tests {
     // another hardware slot. An idle worker accepts at most one picture.
     #[cfg(windows)]
     fn simulated_worker(now: Instant, bps: u32, key: bool) -> Worker {
+        simulated_packet(now, bps, key, 9)
+    }
+
+    #[cfg(windows)]
+    fn simulated_packet(now: Instant, bps: u32, key: bool, bytes: usize) -> Worker {
         let (tx, requests) = mpsc::sync_channel(1);
         let (packets, rx) = mpsc::sync_channel(1);
         let task = std::thread::spawn(move || {
             if let Ok(Request::Frame(_, _, refresh)) = requests.recv() {
-                let mut packet = vec![0; 9];
+                let mut packet = vec![0; bytes];
                 packet[8] = u8::from(refresh || key);
                 let _ = packets.send(Ok(packet));
             }
@@ -916,6 +970,65 @@ mod tests {
             delivery: None,
             cut: None,
             startup: mpsc::sync_channel(1).1,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn idr_experiment_only_postpones_a_disposable_upgrade() {
+        let image = Arc::new(RgbImage::new(640, 480));
+        let size = image.dimensions();
+        let t = Instant::now();
+        for (auto, mbps, repair, established, should_hold) in [
+            (true, 0, false, true, true),
+            (true, 0, false, false, false),
+            (false, 0, false, true, false),
+            (true, 1, false, true, false),
+            (true, 0, true, true, false),
+        ] {
+            let p = Profile {
+                auto,
+                mbps,
+                ..Default::default()
+            };
+            let low = target(size, p, 400_000);
+            let high = target(size, p, 800_000);
+            let mut worker = simulated_worker(t, low, false);
+            worker.settings = p;
+            if established {
+                worker.delivered(t, true);
+            }
+            let mut m = Motion {
+                worker: Some(worker),
+                streak: 2,
+                last: Some(t),
+                ..Default::default()
+            };
+            let mut candidate = simulated_packet(t, high, true, 159_601);
+            candidate.settings = p;
+            m.upgrade.pending = Some(candidate);
+            m.trial.mode = idr::Mode::Guard;
+            m.trial
+                .sample(true, Some(150_000), 1_200_000, Duration::ZERO);
+            if repair {
+                m.request_idr();
+            }
+            let frame = m.next("", &image, Some(size), p, 800_000, t);
+            assert!(m.upgrade.pending.is_none() && m.upgrade.failed_at.is_none());
+            if should_hold {
+                assert!(frame.is_none() && m.coalescing(t));
+                assert_eq!(m.worker.as_ref().unwrap().bps, low);
+                let next = t + Duration::from_millis(33);
+                assert!(!m.coalescing(next));
+                let old = m.next("", &image, Some(size), p, 800_000, next).unwrap();
+                assert_eq!(old[8], 0);
+            } else {
+                assert_eq!(frame.unwrap()[8], 1);
+                assert_eq!(
+                    m.worker.as_ref().unwrap().bps,
+                    if repair { low } else { high }
+                );
+            }
         }
     }
 

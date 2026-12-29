@@ -72,6 +72,8 @@ impl JpegProgress {
 pub(super) struct Delivery {
     start: Option<Instant>,
     sent: Window,
+    #[cfg(all(windows, any(test, feature = "office-observer")))]
+    pub(super) video_sample: Option<(Instant, u32)>,
     target: Option<f64>,
     slow: u8,
     healthy: u8,
@@ -197,6 +199,10 @@ impl Delivery {
     }
 
     pub(super) fn resume(&mut self, now: Instant) {
+        #[cfg(all(windows, any(test, feature = "office-observer")))]
+        {
+            self.video_sample = None;
+        }
         self.jpeg_lag = None;
         self.jpeg_progress = JpegProgress::default();
         self.drain_until = None;
@@ -277,6 +283,21 @@ impl Delivery {
         });
         let offered = sent.bytes as f64 / elapsed.max(0.01);
         let delivered = f64::from(kbps) * 125.;
+        // This observation never drives the ordinary rate controller. Exclude
+        // quiet desktops, mixed windows, bursts draining previous pictures and
+        // slow decoders. A new unusable report invalidates the previous sample.
+        #[cfg(all(windows, any(test, feature = "office-observer")))]
+        {
+            self.video_sample = (regular
+                && sent.frames >= 5
+                && sent.video == sent.frames
+                && received >= 5
+                && u32::from(decoded) * 10 >= u32::from(received) * 9
+                && offered >= budget * 0.45
+                && (FLOOR..=CEILING).contains(&delivered)
+                && delivered <= offered * 1.2)
+                .then_some((now, delivered as u32));
+        }
         if self.jpeg_lag.is_some_and(|lag| lag >= 2) && budget < baseline {
             if self
                 .jpeg_progress

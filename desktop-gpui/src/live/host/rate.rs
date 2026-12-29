@@ -52,6 +52,16 @@ fn video_delay(total: Duration) -> Duration {
 }
 
 impl Rate {
+    #[cfg(all(windows, any(test, feature = "office-observer")))]
+    pub(super) fn video_sample(&self, p: Profile, now: Instant) -> Option<u32> {
+        let (at, bytes_per_sec) = self.delivery.video_sample?;
+        (self.profile == Some(p)
+            && p.auto
+            && p.mbps == 0
+            && now.checked_duration_since(at)? < Duration::from_secs(2))
+        .then_some(bytes_per_sec)
+    }
+
     #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
     pub(super) fn video_budget(&mut self, p: Profile, now: Instant) -> u32 {
         if p.mbps > 0 {
@@ -324,6 +334,33 @@ impl Rate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn idr_sample_requires_fresh_regular_motion_after_a_reset() {
+        let mut r = Rate::default();
+        let p = Profile {
+            height: 540,
+            ..Default::default()
+        };
+        let t = Instant::now();
+        let sec = Duration::from_secs(1);
+        r.plan(p, t, false);
+        assert!(r.video_sample(p, t).is_none());
+        for i in 0..10 {
+            r.video_sent(15_000, t + Duration::from_millis(i * 100));
+        }
+        let now = t + sec;
+        r.feedback(1200, 10, 10, 8, now);
+        assert_eq!(r.video_sample(p, now), Some(150_000));
+        assert_eq!(r.video_sample(p, now + sec), Some(150_000));
+        assert!(r.video_sample(p, now + sec * 2).is_none());
+        assert!(r.video_sample(Profile { mbps: 1, ..p }, now).is_none());
+        r.feedback(1200, 10, 10, 8, now + sec);
+        assert!(r.video_sample(p, now + sec).is_none());
+        r.plan(p, now + sec, true);
+        assert!(r.video_sample(p, now + sec).is_none());
+    }
 
     fn delayed_key(start: Instant, p: Profile, report: bool, ack: bool) -> Rate {
         let mut r = Rate::default();

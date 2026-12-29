@@ -168,7 +168,16 @@ pub(super) fn run(
             let enabled = flow.avc.load(Ordering::Acquire);
             let (budget, debt) = {
                 let mut rate = flow.rate.lock().unwrap_or_else(|e| e.into_inner());
-                (rate.video_budget(profile, now), rate.outstanding(now))
+                let budget = rate.video_budget(profile, now);
+                let debt = rate.outstanding(now);
+                #[cfg(all(windows, any(test, feature = "office-observer")))]
+                video.trial.sample(
+                    flow.path.load(Ordering::Acquire) == RELAY,
+                    rate.video_sample(profile, now),
+                    budget,
+                    debt,
+                );
+                (budget, debt)
             };
             let recover = enabled && flow.idr.swap(false, Ordering::AcqRel);
             if recover {
@@ -235,6 +244,10 @@ pub(super) fn run(
         };
         let predictive = packet.get(36..40) == Some(b"LPH1");
         let bytes = packet.len();
+        #[cfg(all(windows, any(test, feature = "office-observer")))]
+        if !predictive && bytes >= 48_000 {
+            video.trial.jpeg(bytes, still);
+        }
         // Only a full, numbered LPK1 JPEG has a frame_ack. Patches carry
         // a reference to an older key and must never wait for a new ACK.
         let key = if flow.regions && !predictive && bytes >= 48_000 {
