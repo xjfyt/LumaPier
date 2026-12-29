@@ -13,6 +13,7 @@ enum AndroidHostPhase {
   connecting,
   waiting,
   offered,
+  confirming,
   authorizing,
   accepting,
   sharing,
@@ -41,6 +42,7 @@ class AndroidHostSession extends ChangeNotifier {
   bool control = false;
   bool controlEnabled = false;
   bool direct = false;
+  int remainingSeconds = 0;
   bool get negotiating => _lan != null && !direct;
 
   ViewerLink? _link;
@@ -51,6 +53,7 @@ class AndroidHostSession extends ChangeNotifier {
   final _sincePong = Stopwatch();
   MobileLan? _lan;
   bool _lanSupported = false;
+  bool _separateAuthorization = false;
   bool _sending = false;
   bool _disposed = false;
   int _epoch = 0;
@@ -107,6 +110,19 @@ class AndroidHostSession extends ChangeNotifier {
     _deadline = Timer(Duration(seconds: seconds), () => _end(reason));
   }
 
+  void _countdown(int seconds, String reason) {
+    _deadline?.cancel();
+    remainingSeconds = seconds;
+    _deadline = Timer.periodic(const Duration(seconds: 1), (timer) {
+      remainingSeconds = seconds - timer.tick;
+      if (remainingSeconds <= 0) {
+        _end(reason);
+      } else {
+        notifyListeners();
+      }
+    });
+  }
+
   void _send(Map<String, Object> data) {
     try {
       _link?.send(jsonEncode(data));
@@ -127,6 +143,7 @@ class AndroidHostSession extends ChangeNotifier {
         throw invalidResponse;
       }
       _lanSupported = data['mobile_lan'] == true;
+      _separateAuthorization = data['android_authorizing'] == true;
       _deadline?.cancel();
       _sincePong
         ..reset()
@@ -175,13 +192,22 @@ class AndroidHostSession extends ChangeNotifier {
       peerName = name.trim();
       control = data['watch'] == false;
       phase = AndroidHostPhase.offered;
-      _limit(35, '邀请已过期，请让电脑重新发起连接');
+      _countdown(35, '邀请已过期，请让电脑重新发起连接');
       notifyListeners();
       return;
     }
     if (_sid == null || sid != _sid) throw invalidResponse;
+    if (type == 'authorizing') {
+      if (phase != AndroidHostPhase.confirming) throw invalidResponse;
+      _countdown(45, '系统授权已超时，请让电脑重新发起连接');
+      unawaited(_requestProjection());
+      return;
+    }
     if (type == 'ended') {
-      _end(data['reason'] == 'timeout' ? '邀请已过期' : '电脑已结束连接', sendEnd: false);
+      final timeout = phase == AndroidHostPhase.authorizing
+          ? '系统授权已超时，请让电脑重新发起连接'
+          : '邀请已过期，请让电脑重新发起连接';
+      _end(data['reason'] == 'timeout' ? timeout : '电脑已结束连接', sendEnd: false);
       return;
     }
     if (type == 'started') {
@@ -242,6 +268,17 @@ class AndroidHostSession extends ChangeNotifier {
 
   Future<void> accept() async {
     if (_disposed || phase != AndroidHostPhase.offered) return;
+    // Keep the original deadline until this invitation's extension is confirmed.
+    if (_separateAuthorization) {
+      phase = AndroidHostPhase.confirming;
+      _send({'type': 'authorizing', 'sid': _sid!});
+      notifyListeners();
+      return;
+    }
+    await _requestProjection();
+  }
+
+  Future<void> _requestProjection() async {
     final epoch = _epoch;
     final sid = _sid!;
     phase = AndroidHostPhase.authorizing;
@@ -386,7 +423,8 @@ class AndroidHostSession extends ChangeNotifier {
   void background() {
     if (phase == AndroidHostPhase.connecting ||
         phase == AndroidHostPhase.waiting ||
-        phase == AndroidHostPhase.offered) {
+        phase == AndroidHostPhase.offered ||
+        phase == AndroidHostPhase.confirming) {
       _end('已退出接听，返回后请重新开启');
     }
   }
@@ -420,7 +458,9 @@ class AndroidHostSession extends ChangeNotifier {
     _link = null;
     _lan?.close();
     _lan = null;
-    if (sid != null && previous != AndroidHostPhase.offered) {
+    if (sid != null &&
+        previous != AndroidHostPhase.offered &&
+        previous != AndroidHostPhase.confirming) {
       _channel.setMethodCallHandler(null);
       _stopProjection(sid);
     }

@@ -41,7 +41,10 @@ void main() {
   late _Viewer service;
   late List<String> native;
 
-  Future<void> open(WidgetTester tester, {bool enabled = false}) async {
+  Future<void> open(WidgetTester tester,
+      {bool enabled = false,
+      Completer<bool>? permission,
+      bool modern = false}) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     service = _Viewer()..phase = ViewerPhase.directory;
     native = [];
@@ -49,7 +52,7 @@ void main() {
     messenger.setMockMethodCallHandler(_channel, (call) async {
       native.add(call.method);
       if (call.method == 'isControlEnabled') return enabled;
-      if (call.method == 'start') return true;
+      if (call.method == 'start') return permission?.future ?? true;
       return null;
     });
     addTearDown(() {
@@ -65,10 +68,67 @@ void main() {
       },
     ));
     await tester.pumpAndSettle();
-    service.events.add(jsonEncode(
-        {'type': 'ready', 'android_host': true, 'id': service.localId}));
+    service.events.add(jsonEncode({
+      'type': 'ready',
+      'android_host': true,
+      'id': service.localId,
+      if (modern) 'android_authorizing': true,
+    }));
     await tester.pumpAndSettle();
     expect(find.text('100 000 0001'), findsOneWidget);
+  }
+
+  for (final (modern, seconds) in [(true, 6), (true, 45), (false, 6)]) {
+    testWidgets('permission after 30 s, dialog ${seconds}s, modern=$modern',
+        (tester) async {
+      final grant = Completer<bool>();
+      await open(tester, permission: grant, modern: modern);
+      service.invite(control: false);
+      await tester.pump();
+      expect(find.text('邀请剩余 35 秒'), findsOneWidget);
+      Future<void> elapse(int seconds) async {
+        while (seconds >= 5) {
+          await tester.pump(const Duration(seconds: 5));
+          service.events.add('{"type":"pong"}');
+          seconds -= 5;
+        }
+        await tester.pump(Duration(seconds: seconds));
+      }
+
+      await elapse(30);
+      expect(find.text('邀请剩余 5 秒'), findsOneWidget);
+      await tester.tap(find.text('允许本次观看'));
+      await tester.pump();
+      if (modern) {
+        expect(service.sent.last, 'authorizing');
+        expect(native, isNot(contains('start')));
+        service.events.add(jsonEncode({'type': 'authorizing', 'sid': _sid}));
+        await tester.pump();
+        expect(find.text('授权剩余 45 秒'), findsOneWidget);
+      } else {
+        expect(service.sent, isNot(contains('authorizing')));
+      }
+      expect(native, contains('start'));
+      final beforeExpiry = modern ? 44 : 4;
+      if (seconds > beforeExpiry) {
+        await elapse(beforeExpiry);
+        expect(find.text('授权剩余 1 秒'), findsOneWidget);
+        await tester.pump(Duration(seconds: seconds - beforeExpiry));
+      } else {
+        await elapse(seconds);
+      }
+      expect(service.sent, isNot(contains('accept')));
+      grant.complete(true);
+      await tester.pump();
+      if (modern && seconds < 45) {
+        expect(service.sent.last, 'accept');
+        await tester.tap(find.text('取消连接'));
+      } else {
+        expect(service.sent.last, 'end');
+        expect(native, contains('stop'));
+        expect(find.text('开启连接'), findsOneWidget);
+      }
+    });
   }
 
   testWidgets('an unattended invitation closes when leaving the foreground',

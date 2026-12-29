@@ -80,6 +80,8 @@ class _AndroidHostPageState extends State<AndroidHostPage>
     final phase = _session.phase;
     final control = _session.control;
     final offered = phase == AndroidHostPhase.offered;
+    final confirming = phase == AndroidHostPhase.confirming;
+    final authorizing = phase == AndroidHostPhase.authorizing;
     final sharing = phase == AndroidHostPhase.sharing;
     final waiting = phase == AndroidHostPhase.waiting;
     final stopped =
@@ -98,7 +100,8 @@ class _AndroidHostPageState extends State<AndroidHostPage>
       AndroidHostPhase.connecting => '正在连接站点…',
       AndroidHostPhase.waiting => '等待电脑连接',
       AndroidHostPhase.offered => control ? '请求控制手机' : '请求观看手机屏幕',
-      AndroidHostPhase.authorizing => '请在系统提示中确认',
+      AndroidHostPhase.confirming => '正在确认邀请…',
+      AndroidHostPhase.authorizing => '请确认系统授权',
       AndroidHostPhase.accepting => '正在连接电脑…',
       AndroidHostPhase.sharing => control ? '共享中 · 允许控制' : '共享中 · 仅观看',
       AndroidHostPhase.stopped => '已停止连接',
@@ -134,10 +137,37 @@ class _AndroidHostPageState extends State<AndroidHostPage>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(
-                  sharing ? Icons.screen_share_outlined : Icons.devices_rounded,
-                  size: 32,
-                  color: colors.primary),
+              Row(children: [
+                Icon(
+                    sharing
+                        ? Icons.screen_share_outlined
+                        : Icons.devices_rounded,
+                    size: 32,
+                    color: colors.primary),
+                if (offered || confirming || authorizing) ...[
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: Container(
+                        decoration: BoxDecoration(
+                            color: colors.subtle,
+                            borderRadius: BorderRadius.circular(12)),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 5),
+                        child: Text(
+                            '${authorizing ? '授权' : '邀请'}剩余 ${_session.remainingSeconds} 秒',
+                            style: TextStyle(
+                                color: colors.muted,
+                                fontSize: 13,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures()
+                                ])),
+                      ),
+                    ),
+                  ),
+                ],
+              ]),
               const SizedBox(height: 14),
               Semantics(
                 liveRegion: true,
