@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/mobile/widgets/profile_overview.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -33,7 +34,8 @@ void main() {
       tester,
       ProfileOverview(
         name: 'Sign in',
-        subtitle: 'LumaPier',
+        subtitle: 'RustDesk · ID',
+        accountHint: 'Sign in separately to connect to a PC',
         onAccount: () => taps.add('login'),
         scan: IconButton(
           icon: const Icon(Icons.qr_code_scanner),
@@ -57,6 +59,9 @@ void main() {
     expect(tester.getSize(avatar), const Size.square(64));
     expect(tester.getTopLeft(avatar), const Offset(16, 20));
     expect(tester.getSize(find.byType(IconButton)), const Size.square(44));
+    expect(find.text('Sign in separately to connect to a PC'), findsOneWidget);
+    await tester.tap(find.text('Sign in separately to connect to a PC'));
+    expect(taps, isEmpty);
     expect(find.byType(Divider), findsOneWidget);
     expect(
         tester.getCenter(find.text('Theme')).dy -
@@ -79,6 +84,7 @@ void main() {
       ProfileOverview(
         name: 'LumaPier',
         subtitle: 'Version 1',
+        accountHint: 'Sign in separately to connect to a PC',
         groups: [
           [],
           [ProfileAction(Icons.settings, 'Settings', () => opens++)],
@@ -90,6 +96,7 @@ void main() {
     expect(tester.getSize(find.byType(ListView)).width, 640);
     expect(find.byIcon(Icons.chevron_right_rounded), findsOneWidget);
     expect(find.byType(IconButton), findsNothing);
+    expect(find.text('Sign in separately to connect to a PC'), findsNothing);
     expect(find.byType(Divider), findsNothing);
     expect(tester.widget<Text>(find.text('Settings')).style?.color,
         const Color(0xfff2f3f5));
@@ -106,15 +113,19 @@ void main() {
   testWidgets('long account, large text and narrow phone stay scrollable',
       (tester) async {
     var settingsOpened = false;
+    var scans = 0;
+    const scope = 'RustDesk · ID connection account · Log out';
+    const hint = 'Sign in separately to connect to a PC';
     await show(
       tester,
       ProfileOverview(
         name: 'A very long display name (@a-very-long-handle)',
-        subtitle: 'Log out of this account',
-        onAccount: () {},
+        subtitle: scope,
+        accountHint: hint,
+        onAccount: () => fail('Scan must not activate the ID account'),
         scan: IconButton(
           icon: const Icon(Icons.qr_code_scanner),
-          onPressed: () {},
+          onPressed: () => scans++,
         ),
         groups: [
           [
@@ -131,10 +142,58 @@ void main() {
       size: const Size(320, 460),
       scale: 2,
     );
+    final account = find.text('A very long display name (@a-very-long-handle)');
+    expect(tester.getTopLeft(account).dy,
+        greaterThan(tester.getBottomLeft(find.byType(CircleAvatar)).dy));
+    expect(tester.widget<Text>(find.text(scope)).maxLines, isNull);
+    expect(tester.widget<Text>(find.text(hint)).maxLines, isNull);
+    await tester.tap(find.byIcon(Icons.qr_code_scanner));
+    expect(scans, 1);
+    const value = 'Follow the system appearance';
+    await tester.scrollUntilVisible(find.text(value), 140);
+    expect(
+        tester.getTopLeft(find.text(value)).dy,
+        greaterThan(
+            tester.getBottomLeft(find.text('Dark and light appearance')).dy));
+    expect(tester.widget<Text>(find.text(value)).maxLines, isNull);
     await tester.scrollUntilVisible(find.text('Settings'), 180);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     expect(settingsOpened, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('external keyboard can reach scanner and profile shortcuts',
+      (tester) async {
+    final taps = <String>[];
+    await show(
+      tester,
+      ProfileOverview(
+        name: 'Sign in',
+        subtitle: 'RustDesk · ID connection account',
+        accountHint: 'Sign in separately to connect to a PC',
+        onAccount: () => taps.add('login'),
+        scan: IconButton(
+          icon: const Icon(Icons.qr_code_scanner),
+          onPressed: () => taps.add('scan'),
+        ),
+        groups: [
+          [
+            ProfileAction(
+                Icons.settings, 'Settings', () => taps.add('settings')),
+          ],
+        ],
+      ),
+      size: const Size(844, 390),
+      dark: true,
+    );
+    for (var i = 0; i < 3; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+    }
+    expect(taps, ['login', 'scan', 'settings']);
     expect(tester.takeException(), isNull);
   });
 }

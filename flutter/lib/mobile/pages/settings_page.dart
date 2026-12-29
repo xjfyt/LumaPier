@@ -32,6 +32,24 @@ bool get _serverSettingsVisible =>
     bind.mainGetBuildinOption(key: kOptionHideNetworkSetting) != 'Y' &&
     bind.mainGetBuildinOption(key: kOptionHideServerSetting) != 'Y';
 
+// The account here belongs to ID connections. The PC route owns its site login.
+String get _idAccountLabel =>
+    "RustDesk · ${translate('ID connection account')}";
+
+String? get _pcSignInHint =>
+    !isWeb && (isAndroid || isIOS) && !bind.isIncomingOnly()
+        ? translate('Sign in separately to connect to a PC')
+        : null;
+
+void _openIdAccount() {
+  if (bind.isDisableAccount()) return;
+  if (gFFI.userModel.userName.value.isEmpty) {
+    loginDialog();
+  } else {
+    logOutConfirmDialog();
+  }
+}
+
 class SettingsPage extends StatefulWidget implements PageShape {
   @override
   final title = translate('Me');
@@ -52,6 +70,7 @@ class _ProfileState extends State<SettingsPage> {
   }
 
   Future<void> _open(Widget page) async {
+    if (ModalRoute.of(context)?.isCurrent == false) return;
     await Navigator.of(context)
         .push(MaterialPageRoute<void>(builder: (_) => page));
     _refresh();
@@ -60,7 +79,7 @@ class _ProfileState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final colors = MobilePalette.of(context);
-    final brand = clientDisplayName(appName);
+    final outgoing = !bind.isIncomingOnly();
     final scan =
         widget.appBarActions.isEmpty ? null : widget.appBarActions.first;
     final groups = [
@@ -73,13 +92,13 @@ class _ProfileState extends State<SettingsPage> {
               if (mounted) setState(callback);
             }),
           ),
-        if (!bind.isIncomingOnly())
+        if (outgoing)
           ProfileAction(
             Icons.desktop_windows_outlined,
             translate('Display Settings'),
             () => _open(const _DisplayPage()),
           ),
-        if (!bind.isDisableSettings() && !bind.isIncomingOnly())
+        if (outgoing && !bind.isDisableSettings())
           ProfileAction(
             Icons.keyboard_outlined,
             translate('Keyboard shortcuts'),
@@ -107,19 +126,21 @@ class _ProfileState extends State<SettingsPage> {
 
     if (bind.isDisableAccount()) {
       return ProfileOverview(
-        name: brand,
+        name: clientDisplayName(appName),
         subtitle: '${translate('Version')} $version',
         groups: groups,
         scan: scan,
       );
     }
+    final idAccount = _idAccountLabel;
+    final pcHint = _pcSignInHint;
     return Obx(() {
       final user = gFFI.userModel;
       final loggedIn = user.userName.value.isNotEmpty;
       return ProfileOverview(
         name: loggedIn ? user.accountLabelWithHandle : translate('Login'),
-        subtitle:
-            loggedIn ? translate('Logout') : '$brand · ${translate('Account')}',
+        subtitle: loggedIn ? "$idAccount · ${translate('Logout')}" : idAccount,
+        accountHint: pcHint,
         avatar: loggedIn
             ? buildAvatarWidget(
                 avatar: bind.mainResolveAvatarUrl(avatar: user.avatar.value),
@@ -128,13 +149,7 @@ class _ProfileState extends State<SettingsPage> {
                     Icon(Icons.person_rounded, size: 38, color: colors.primary),
               )
             : null,
-        onAccount: () {
-          if (user.userName.value.isEmpty) {
-            loginDialog();
-          } else {
-            logOutConfirmDialog();
-          }
-        },
+        onAccount: _openIdAccount,
         groups: groups,
         scan: scan,
       );
@@ -167,13 +182,15 @@ Widget _settingsScreen(BuildContext context, String title,
   return Scaffold(
     backgroundColor: colors.background,
     appBar: AppBar(
-      title: Text(title),
+      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
       centerTitle: true,
       foregroundColor: colors.ink,
       backgroundColor: colors.background,
       elevation: 0,
       scrolledUnderElevation: 0,
-      toolbarHeight: 44,
+      toolbarHeight: (MediaQuery.textScalerOf(context).scale(17) * 1.4 + 12)
+          .clamp(44.0, double.infinity)
+          .toDouble(),
       titleTextStyle: TextStyle(
           color: colors.ink, fontWeight: FontWeight.w500, fontSize: 17),
     ),
@@ -225,6 +242,12 @@ KeepScreenOn optionToKeepScreenOn(String value) {
 
 class _SettingsState extends State<_SettingsDetail>
     with WidgetsBindingObserver {
+  bool get _canConfigureHost =>
+      isAndroid &&
+      !bind.isDisableSettings() &&
+      !bind.isOutgoingOnly() &&
+      bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) != 'Y';
+
   final _hasIgnoreBattery =
       false; //androidVersion >= 26; // remove because not work on every device
   var _ignoreBatteryOpt = false;
@@ -232,7 +255,6 @@ class _SettingsState extends State<_SettingsDetail>
   var _checkUpdateOnStartup = false;
   var _showTerminalExtraKeys = false;
   var _floatingWindowDisabled = false;
-  var _keepScreenOn = KeepScreenOn.duringControlled; // relay on floating window
   var _enableAbr = false;
   var _denyLANDiscovery = false;
   var _onlyWhiteList = false;
@@ -322,54 +344,7 @@ class _SettingsState extends State<_SettingsDetail>
       if (!mounted) return;
       var update = false;
 
-      if (_hasIgnoreBattery) {
-        if (await checkAndUpdateIgnoreBatteryStatus()) {
-          update = true;
-        }
-      }
-
-      if (await checkAndUpdateStartOnBoot()) {
-        update = true;
-      }
-
-      // start on boot depends on ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS and SYSTEM_ALERT_WINDOW
-      var enableStartOnBoot =
-          await gFFI.invokeMethod(AndroidChannel.kGetStartOnBootOpt);
-      if (enableStartOnBoot) {
-        if (!await canStartOnBoot()) {
-          enableStartOnBoot = false;
-          gFFI.invokeMethod(AndroidChannel.kSetStartOnBootOpt, false);
-        }
-      }
-
-      if (enableStartOnBoot != _enableStartOnBoot) {
-        update = true;
-        _enableStartOnBoot = enableStartOnBoot;
-      }
-
-      var checkUpdateOnStartup =
-          mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate);
-      if (checkUpdateOnStartup != _checkUpdateOnStartup) {
-        update = true;
-        _checkUpdateOnStartup = checkUpdateOnStartup;
-      }
-
-      var floatingWindowDisabled =
-          bind.mainGetLocalOption(key: kOptionDisableFloatingWindow) == "Y" ||
-              !await AndroidPermissionManager.check(kSystemAlertWindow);
-      if (floatingWindowDisabled != _floatingWindowDisabled) {
-        update = true;
-        _floatingWindowDisabled = floatingWindowDisabled;
-      }
-
-      final keepScreenOn = _floatingWindowDisabled
-          ? KeepScreenOn.never
-          : optionToKeepScreenOn(
-              bind.mainGetLocalOption(key: kOptionKeepScreenOn));
-      if (keepScreenOn != _keepScreenOn) {
-        update = true;
-        _keepScreenOn = keepScreenOn;
-      }
+      if (_canConfigureHost) unawaited(_refreshHostOptions());
 
       final fingerprint = await bind.mainGetFingerprint();
       if (_fingerprint != fingerprint) {
@@ -409,38 +384,34 @@ class _SettingsState extends State<_SettingsDetail>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (isAndroid && state == AppLifecycleState.resumed) {
-      () async {
-        final ibs = await checkAndUpdateIgnoreBatteryStatus();
-        final sob = await checkAndUpdateStartOnBoot();
-        if (mounted && (ibs || sob)) {
-          setState(() {});
-        }
-      }();
+    if (state == AppLifecycleState.resumed && _canConfigureHost) {
+      unawaited(_refreshHostOptions());
     }
   }
 
-  Future<bool> checkAndUpdateIgnoreBatteryStatus() async {
-    final res = await AndroidPermissionManager.check(
-        kRequestIgnoreBatteryOptimizations);
-    if (_ignoreBatteryOpt != res) {
-      _ignoreBatteryOpt = res;
-      return true;
-    } else {
-      return false;
-    }
-  }
+  int _hostRefresh = 0;
 
-  Future<bool> checkAndUpdateStartOnBoot() async {
-    if (!await canStartOnBoot() && _enableStartOnBoot) {
-      _enableStartOnBoot = false;
-      debugPrint(
-          "checkAndUpdateStartOnBoot and set _enableStartOnBoot -> false");
+  Future<void> _refreshHostOptions() async {
+    final request = ++_hostRefresh;
+    final ignoreBattery = _hasIgnoreBattery &&
+        await AndroidPermissionManager.check(
+            kRequestIgnoreBatteryOptimizations);
+    final overlay = await AndroidPermissionManager.check(kSystemAlertWindow);
+    final boot = await gFFI.invokeMethod(AndroidChannel.kGetStartOnBootOpt);
+    // A later resume or a user toggle takes priority over these permission reads.
+    if (!mounted || request != _hostRefresh || !_canConfigureHost) return;
+    final canBoot = overlay && (!_hasIgnoreBattery || ignoreBattery);
+    if (boot && !canBoot) {
       gFFI.invokeMethod(AndroidChannel.kSetStartOnBootOpt, false);
-      return true;
-    } else {
-      return false;
     }
+    setState(() {
+      _ignoreBatteryOpt = ignoreBattery;
+      _enableStartOnBoot = boot && canBoot;
+      _checkUpdateOnStartup =
+          mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate);
+      _floatingWindowDisabled = !overlay ||
+          bind.mainGetLocalOption(key: kOptionDisableFloatingWindow) == 'Y';
+    });
   }
 
   @override
@@ -799,6 +770,8 @@ class _SettingsState extends State<_SettingsDetail>
 
             // (Optional) 3. request input permission
           }
+          if (!mounted || !_canConfigureHost) return;
+          _hostRefresh++;
           setState(() => _enableStartOnBoot = toValue);
 
           gFFI.invokeMethod(AndroidChannel.kSetStartOnBootOpt, toValue);
@@ -814,7 +787,7 @@ class _SettingsState extends State<_SettingsDetail>
           ]),
           onToggle: (bool toValue) async {
             await mainSetLocalBoolOption(kOptionEnableCheckUpdate, toValue);
-            setState(() => _checkUpdateOnStartup = toValue);
+            if (mounted) setState(() => _checkUpdateOnStartup = toValue);
           },
         ),
       );
@@ -845,6 +818,8 @@ class _SettingsState extends State<_SettingsDetail>
           }
         }
       }
+      if (!mounted || !_canConfigureHost) return;
+      _hostRefresh++;
       final disable = !toValue;
       bind.mainSetLocalOption(
           key: kOptionDisableFloatingWindow,
@@ -882,24 +857,26 @@ class _SettingsState extends State<_SettingsDetail>
           : (value) async {
               await bind.mainSetLocalOption(
                   key: kOptionKeepScreenOn, value: value);
-              setState(() => _keepScreenOn = optionToKeepScreenOn(value));
+              if (mounted) setState(() {});
               gFFI.serverModel.androidUpdatekeepScreenOn();
             },
     ));
 
     final disabledSettings = bind.isDisableSettings();
-    final hideSecuritySettings =
-        bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) == 'Y';
+    final accountEnabled = !bind.isDisableAccount();
+    final pcHint = accountEnabled ? _pcSignInHint : null;
+    final showHostControls = _canConfigureHost;
     return _settingsScreen(
       context,
       translate('Settings'),
       [
         customClientSection,
-        if (!bind.isDisableAccount())
+        if (accountEnabled)
           SettingsSection(
-            title: Text(translate('Account')),
+            title: Text(_idAccountLabel),
             tiles: [
               SettingsTile(
+                description: pcHint == null ? null : Text(pcHint),
                 title: Obx(() => Text(gFFI.userModel.userName.value.isEmpty
                     ? translate('Login')
                     : '${translate('Logout')} (${gFFI.userModel.accountLabelWithHandle})')),
@@ -914,13 +891,7 @@ class _SettingsState extends State<_SettingsDetail>
                       ) ??
                       Icon(Icons.person);
                 }),
-                onPressed: (context) {
-                  if (gFFI.userModel.userName.value.isEmpty) {
-                    loginDialog();
-                  } else {
-                    logOutConfirmDialog();
-                  }
-                },
+                onPressed: (_) => _openIdAccount(),
               ),
             ],
           ),
@@ -1195,24 +1166,15 @@ class _SettingsState extends State<_SettingsDetail>
               ),
             ],
           ),
-        if (isAndroid &&
-            !disabledSettings &&
-            !outgoingOnly &&
-            !hideSecuritySettings)
+        if (showHostControls)
           SettingsSection(title: Text('2FA'), tiles: tfaTiles),
-        if (isAndroid &&
-            !disabledSettings &&
-            !outgoingOnly &&
-            !hideSecuritySettings)
+        if (showHostControls)
           SettingsSection(
             title: Text(translate("Share screen")),
             tiles: shareScreenTiles,
           ),
-        if (!bind.isIncomingOnly()) defaultDisplaySection(),
-        if (isAndroid &&
-            !disabledSettings &&
-            !outgoingOnly &&
-            !hideSecuritySettings)
+        if (!incomingOnly) defaultDisplaySection(),
+        if (showHostControls)
           SettingsSection(
             title: Text(translate("Enhancements")),
             tiles: enhancementsTiles,
@@ -1267,17 +1229,6 @@ class _SettingsState extends State<_SettingsDetail>
         ),
       ],
     );
-  }
-
-  Future<bool> canStartOnBoot() async {
-    // start on boot depends on ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS and SYSTEM_ALERT_WINDOW
-    if (_hasIgnoreBattery && !_ignoreBatteryOpt) {
-      return false;
-    }
-    if (!await AndroidPermissionManager.check(kSystemAlertWindow)) {
-      return false;
-    }
-    return true;
   }
 
   defaultDisplaySection() {
