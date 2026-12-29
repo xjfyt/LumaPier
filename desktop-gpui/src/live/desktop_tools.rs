@@ -76,6 +76,7 @@ impl Desktop {
     }
     pub(super) fn start_pending_app(&mut self, app: AppEntry, cx: &mut Context<Self>) {
         if self.live.viewing()
+            && !self.live.mobile.mobile
             && self.live.catalog
             && self.live.modern
             && self.live.same
@@ -107,6 +108,7 @@ impl Desktop {
     }
     fn can_launch(&self) -> bool {
         self.live.phase == Phase::Sharing
+            && !self.live.mobile.mobile
             && self.live.catalog
             && self.live.same
             && !self.live.watch

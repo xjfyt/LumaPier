@@ -118,7 +118,7 @@ impl Live {
     }
 
     pub(super) fn remember_interruption(&mut self) {
-        if self.viewing() && self.modern && self.same {
+        if self.viewing() && self.modern && self.same && !self.mobile.mobile {
             self.redial = self.startup.as_ref().and_then(|s| s.row).map(|row| Redial {
                 id: self.target.clone(),
                 row,
@@ -326,6 +326,7 @@ mod tests {
                 v.receive_live(Update::Message(Signal::Waiting { sid: "old".into() }), cx);
                 v.receive_live(
                     Update::Message(Signal::Started {
+                        mobile: Default::default(),
                         sid: "old".into(),
                         v: 2,
                         same: true,

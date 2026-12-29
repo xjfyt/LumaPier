@@ -4,6 +4,7 @@
 mod backlog;
 #[cfg(windows)]
 mod burst;
+mod mobile_lan;
 mod recovery;
 mod transit;
 use super::*;
@@ -24,6 +25,7 @@ const DIRECT_INTERRUPTED: &str = "直连已中断，已切换至中转";
 const RELAY_BEFORE_OFFER: &str = "对端请求中转，未收到直连地址";
 const RELAY_AFTER_OFFER: &str = "已收到直连地址，对端请求中转";
 const NEGOTIATION_ABORTED: &str = "直连协商未完成，已切换至中转";
+const MOBILE_RELAY: &str = "对端未启用手机直连";
 
 impl Stats {
     // Only local, fixed messages may be copied into shareable diagnostics.
@@ -38,6 +40,7 @@ impl Stats {
             RELAY_BEFORE_OFFER,
             RELAY_AFTER_OFFER,
             NEGOTIATION_ABORTED,
+            MOBILE_RELAY,
             lan::UNAVAILABLE,
             lan::NO_ADAPTER,
             lan::NO_MATCH,
@@ -76,9 +79,17 @@ fn queue_picture<T: AsRef<[u8]>>(
     }
 }
 
+enum Peer {
+    Desktop(oneshot::Sender<(String, Vec<String>)>),
+    Mobile {
+        nonce: Option<String>,
+        connected: oneshot::Sender<()>,
+    },
+}
+
 struct Direct {
     task: tokio::task::JoinHandle<()>,
-    peer: Option<oneshot::Sender<(String, Vec<String>)>>,
+    peer: Option<Peer>,
     events: mpsc::Receiver<Notice>,
     send: async_channel::Sender<Vec<u8>>,
     pending_input: Option<(Instant, Vec<u8>)>,
@@ -114,7 +125,7 @@ impl Direct {
         });
         Self {
             task,
-            peer: Some(peer),
+            peer: Some(Peer::Desktop(peer)),
             events,
             send,
             pending_input: None,
@@ -458,6 +469,7 @@ impl Drop for Decoder {
 
 #[derive(Default)]
 struct Extensions {
+    mobile: MobileGrant,
     avc: bool,
     avc_recovery: bool,
     regions: bool,
@@ -467,6 +479,7 @@ struct Extensions {
 }
 
 struct Active {
+    mobile: MobileGrant,
     avc: bool,
     recovery: Option<Recovery>,
     feedback: bool,
@@ -502,19 +515,27 @@ impl Active {
     ) -> Self {
         let avc = modern && ext.avc;
         let recovery = (avc && ext.avc_recovery).then(Recovery::default);
-        let direct = (modern && same).then(|| Direct::start(viewer, ext.tailnet, avc));
+        let direct = if !modern || !same {
+            None
+        } else if ext.mobile.mobile {
+            ext.mobile.mobile_lan.then(|| mobile_lan::start(viewer))
+        } else {
+            Some(Direct::start(viewer, ext.tailnet, avc))
+        };
         let stats = Stats {
             negotiating: direct.is_some(),
             // A legacy "started" omits the account relationship entirely.
             relay_reason: match (modern, same) {
                 (false, _) => Some(LEGACY_PROTOCOL),
                 (true, false) => Some(CROSS_ACCOUNT),
+                (true, true) if direct.is_none() => Some(MOBILE_RELAY),
                 (true, true) => None,
             },
             ..Stats::default()
         };
         Self {
             sid: sid.into(),
+            mobile: ext.mobile,
             avc,
             feedback: modern && ext.feedback,
             modern,
@@ -546,10 +567,15 @@ impl Active {
             last_rtt: None,
         }
     }
+    fn accepts_input(&self) -> bool {
+        !self.mobile.mobile
+            || (self.mobile.control && !self.mobile.display && !self.stats.negotiating)
+    }
     fn video(&mut self, data: Vec<u8>) -> Reply {
         if let Some(ref d) = self.decoder
             && data.len() > 36
             && data[..36] == *self.sid.as_bytes()
+            && (!self.mobile.mobile || data[36..].starts_with(&[0xff, 0xd8]))
         {
             let predictive = is_avc(&data);
             if predictive && !self.avc {
@@ -750,7 +776,20 @@ impl Active {
         self.stats.path = MediaPath::Relay;
         self.stats.negotiating = false;
         self.stats.loss = None;
-        if conn.active && self.decoder.is_none() {
+        if conn.active && self.mobile.mobile && self.decoder.is_some() {
+            // Retire queued LAN pictures, including any in-flight decode,
+            // before accepting the first full JPEG from the relay.
+            self.decoder = None;
+            self.decoder = Some(Decoder::start(
+                self.sid.clone(),
+                sink.clone(),
+                false,
+                false,
+                false,
+                None,
+            ));
+        }
+        if conn.active && self.decoder.is_none() && self.accepts_input() {
             forward(
                 sink,
                 Signal::Input {
@@ -759,7 +798,7 @@ impl Active {
                 },
             )?;
         }
-        if self.decoder.is_none() || conn.active {
+        if self.decoder.is_none() || conn.active || self.mobile.mobile {
             self.announce_path(sink)?;
         }
         // A peer's relay message has no error detail. The one-shot sender
@@ -868,13 +907,21 @@ fn forward(sink: &Events, msg: Signal) -> Reply {
     Ok(None)
 }
 
+struct Offer {
+    sid: String,
+    same: bool,
+    watch: bool,
+    mobile: MobileGrant,
+}
+
 pub(super) struct Route<'a> {
     local: &'a str,
     sink: &'a Events,
     ready: bool,
     last: Instant,
+    requested_watch: Option<bool>,
     waiting: Option<String>,
-    offered: Option<(String, bool)>,
+    offered: Option<Offer>,
     accepted: bool,
     active: Option<Active>,
 }
@@ -886,6 +933,7 @@ impl<'a> Route<'a> {
             sink,
             ready: false,
             last: Instant::now(),
+            requested_watch: None,
             waiting: None,
             offered: None,
             accepted: false,
@@ -944,6 +992,17 @@ impl<'a> Route<'a> {
         match event {
             Some(Notice::InputQueued) => d.pending_input = None,
             Some(Notice::Candidates { cert, addrs }) => {
+                if a.mobile.mobile {
+                    let Some(Peer::Mobile { nonce, .. }) = &mut d.peer else {
+                        return a.fallback(self.sink, true);
+                    };
+                    let Some(nonce) = nonce.take() else {
+                        return a.fallback(self.sink, true);
+                    };
+                    return Ok(Some(Message::text(
+                        json!({"type":"mobile_lan","sid":a.sid,"cert":cert,"addrs":addrs,"nonce":nonce}).to_string(),
+                    )));
+                }
                 return Ok(Some(Message::text(
                     json!({"type":"lan","sid":a.sid,"cert":cert,"addrs":addrs}).to_string(),
                 )));
@@ -962,7 +1021,7 @@ impl<'a> Route<'a> {
                 a.announce_path(self.sink)?;
                 if a.decoder.is_some() {
                     let _ = self.sink.try_send(Update::Stats(a.sid.clone(), a.stats));
-                } else {
+                } else if a.accepts_input() {
                     // Clear possible modifiers left on the slower relay before cutover.
                     return forward(
                         self.sink,
@@ -992,7 +1051,8 @@ impl<'a> Route<'a> {
                     return a.video(packet);
                 }
                 // A raw LAN datagram can never start, accept or modify a grant.
-                if packet.len() <= 1024
+                if a.accepts_input()
+                    && packet.len() <= 1024
                     && let Ok(Signal::Input { sid, event }) = serde_json::from_slice(&packet)
                     && sid == a.sid
                 {
@@ -1020,7 +1080,11 @@ impl<'a> Route<'a> {
                 let Some(a) = &mut self.active else {
                     return Ok(None);
                 };
-                if a.sid != sid || a.decoder.is_none() || a.input_epoch != epoch {
+                if a.sid != sid
+                    || a.decoder.is_none()
+                    || a.input_epoch != epoch
+                    || !a.accepts_input()
+                {
                     return Ok(None);
                 }
                 let value = json!({"type":"input","sid":sid,"event":event}).to_string();
@@ -1044,13 +1108,18 @@ impl<'a> Route<'a> {
             Outbound::Signal(value) => {
                 let sid = value["sid"].as_str();
                 match value["type"].as_str() {
+                    Some("call") => self.requested_watch = value["watch"].as_bool(),
                     Some("accept") => {
                         self.accepted = self
                             .offered
                             .as_ref()
-                            .is_some_and(|(id, _)| Some(id.as_str()) == sid)
+                            .is_some_and(|offer| Some(offer.sid.as_str()) == sid)
                     }
                     Some("end") => {
+                        if self.waiting.as_deref() == sid {
+                            self.waiting = None;
+                            self.requested_watch = None;
+                        }
                         if self
                             .active
                             .as_ref()
@@ -1166,8 +1235,19 @@ impl<'a> Route<'a> {
                         return Ok(None);
                     }
                     Signal::Waiting { sid } => self.waiting = Some(sid.clone()),
-                    Signal::Offer { sid, same, .. } => {
-                        self.offered = Some((sid.clone(), *same));
+                    Signal::Offer {
+                        sid,
+                        same,
+                        watch,
+                        mobile,
+                        ..
+                    } => {
+                        self.offered = Some(Offer {
+                            sid: sid.clone(),
+                            same: *same,
+                            watch: *watch,
+                            mobile: *mobile,
+                        });
                         self.accepted = false;
                     }
                     Signal::Started {
@@ -1180,10 +1260,11 @@ impl<'a> Route<'a> {
                         same,
                         regions,
                         atlas,
+                        mobile,
                     } => {
                         let viewer = self.waiting.as_ref() == Some(sid);
-                        let host =
-                            self.accepted && self.offered.as_ref().is_some_and(|(id, _)| id == sid);
+                        let offer = self.offered.as_ref().filter(|o| o.sid == *sid);
+                        let host = self.accepted && offer.is_some();
                         if (!viewer && !host)
                             || self.active.is_some()
                             || sid.len() != 36
@@ -1191,14 +1272,48 @@ impl<'a> Route<'a> {
                         {
                             return Ok(None);
                         }
-                        let same =
-                            *same && (viewer || self.offered.as_ref().is_some_and(|(_, s)| *s));
+                        let same = *same && (viewer || offer.is_some_and(|o| o.same));
+                        // The host approved the identity and mode in the offer. A
+                        // mismatched start must never open a different listener.
+                        if *mobile != MobileGrant::default()
+                            || offer.is_some_and(|o| o.mobile != MobileGrant::default())
+                        {
+                            let approved = if viewer {
+                                !host
+                                    && !mobile.display
+                                    && self.requested_watch == Some(!mobile.control)
+                            } else {
+                                offer.is_some_and(|o| {
+                                    o.mobile.permits_offer(o.same, o.watch)
+                                        && *mobile
+                                            == MobileGrant {
+                                                control: !o.watch,
+                                                ..o.mobile
+                                            }
+                                })
+                            };
+                            if !cfg!(windows)
+                                || !same
+                                || *v != 2
+                                || !mobile.mobile
+                                || !approved
+                                || *avc
+                                || *avc_recovery
+                                || *tailnet
+                                || *regions
+                                || *atlas
+                                || *feedback
+                            {
+                                return Err(INVALID.into());
+                            }
+                        }
                         self.active = Some(Active::new(
                             sid,
                             viewer,
                             *v == 2,
                             same,
                             Extensions {
+                                mobile: *mobile,
                                 avc: *avc,
                                 avc_recovery: *avc_recovery,
                                 regions: *regions,
@@ -1211,25 +1326,42 @@ impl<'a> Route<'a> {
                         self.accepted = false;
                         self.offered = None;
                         self.waiting = None;
+                        self.requested_watch = None;
                     }
+                    Signal::Ended { sid: None, .. } => self.requested_watch = None,
                     Signal::Ended { sid: Some(id), .. } => {
                         if self.active.as_ref().is_some_and(|a| &a.sid == id) {
                             self.active = None;
                         }
                         if self.waiting.as_ref() == Some(id) {
                             self.waiting = None;
+                            self.requested_watch = None;
                         }
-                        if self.offered.as_ref().is_some_and(|(s, _)| s == id) {
+                        if self.offered.as_ref().is_some_and(|o| &o.sid == id) {
                             self.offered = None;
                             self.accepted = false;
                         }
                     }
                     Signal::Lan { sid, cert, addrs } => {
                         if let Some(a) = &mut self.active
+                            && !a.mobile.mobile
                             && &a.sid == sid
-                            && let Some(tx) = a.direct.as_mut().and_then(|d| d.peer.take())
+                            && let Some(Peer::Desktop(tx)) =
+                                a.direct.as_mut().and_then(|d| d.peer.take())
                         {
                             let _ = tx.send((cert.clone(), addrs.clone()));
+                        }
+                        return Ok(None);
+                    }
+                    Signal::MobileConnected { sid } => {
+                        if let Some(a) = &mut self.active
+                            && a.mobile.mobile
+                            && &a.sid == sid
+                            && let Some(d) = &mut a.direct
+                            && matches!(d.peer, Some(Peer::Mobile { nonce: None, .. }))
+                            && let Some(Peer::Mobile { connected, .. }) = d.peer.take()
+                        {
+                            let _ = connected.send(());
                         }
                         return Ok(None);
                     }
@@ -1241,9 +1373,23 @@ impl<'a> Route<'a> {
                         }
                         return Ok(None);
                     }
+                    Signal::Text { sid, text } => {
+                        if !self.active.as_ref().is_some_and(|a| {
+                            &a.sid == sid
+                                && a.decoder.is_none()
+                                && a.mobile.mobile
+                                && a.accepts_input()
+                                && crate::live::mobile::valid_text(text)
+                        }) {
+                            return Ok(None);
+                        }
+                    }
                     Signal::Input { sid, .. } => {
                         if !self.active.as_ref().is_some_and(|a| {
-                            &a.sid == sid && a.decoder.is_none() && a.stats.path == MediaPath::Relay
+                            &a.sid == sid
+                                && a.decoder.is_none()
+                                && a.stats.path == MediaPath::Relay
+                                && a.accepts_input()
                         }) {
                             return Ok(None);
                         }
@@ -1356,6 +1502,7 @@ impl<'a> Route<'a> {
             Message::Binary(data) if data.len() > 36 => {
                 if let Some(a) = &mut self.active
                     && a.stats.path == MediaPath::Relay
+                    && !(a.mobile.mobile && a.stats.negotiating)
                 {
                     a.video(data.to_vec())
                 } else {
@@ -1407,6 +1554,158 @@ mod tests {
         route.active = Some(active);
         route.ready = true;
         rx
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn mobile_watch_cannot_gain_control_or_lan_after_acceptance() {
+        let (events, updates) = event_channels(16);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        receive(&mut route, json!({"type":"ready","id":"1234567890"}));
+        receive(
+            &mut route,
+            json!({"type":"offer","id":"1234567891","name":"phone","sid":sid,
+            "same":true,"watch":true,"mobile":true,"display":true}),
+        );
+        route
+            .outgoing(Outbound::Signal(json!({"type":"accept","sid":sid})))
+            .unwrap();
+        let started =
+            json!({"type":"started","sid":sid,"v":2,"same":true,"mobile":true,"display":true});
+        for (key, value) in [
+            ("mobile_lan", true),
+            ("control", true),
+            ("display", false),
+            ("same", false),
+        ] {
+            let mut changed = started.clone();
+            changed[key] = json!(value);
+            assert!(route.incoming(Message::text(changed.to_string())).is_err());
+            assert!(route.active.is_none());
+        }
+        receive(&mut route, started);
+        while updates.control.try_recv().is_ok() {}
+        receive(&mut route, json!({"type":"text","sid":sid,"text":"文字"}));
+        receive(
+            &mut route,
+            json!({"type":"input","sid":sid,"event":Input::Release}),
+        );
+        assert!(updates.control.is_empty());
+        assert!(matches!(
+            route.outgoing(Outbound::Frame(still(&sid, 32, None))),
+            Ok(Some(Message::Binary(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn mobile_cutover_fences_credentials_input_and_revocation() {
+        let (events, updates) = event_channels(16);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let packets = connected(&mut route, &sid, false);
+        let a = route.active.as_mut().unwrap();
+        a.mobile = MobileGrant {
+            mobile: true,
+            mobile_lan: true,
+            control: true,
+            display: false,
+        };
+        a.stats.negotiating = true;
+        a.stats.path = MediaPath::Relay;
+        let (connected, mut confirmed) = oneshot::channel();
+        let d = a.direct.as_mut().unwrap();
+        d.active = false;
+        d.peer = Some(Peer::Mobile {
+            nonce: Some("test-proof".into()),
+            connected,
+        });
+        let ack = json!({"type":"mobile_connected","sid":sid});
+        let input = json!({"type":"input","sid":sid,"event":Input::Move{x:32,y:50}});
+        receive(&mut route, ack.clone());
+        receive(&mut route, input.clone());
+        let offer = route
+            .on_lan(Some(Notice::Candidates {
+                cert: "test-pin".into(),
+                addrs: vec!["192.168.1.5:51412".into()],
+            }))
+            .unwrap()
+            .unwrap();
+        let offer: serde_json::Value = serde_json::from_str(offer.to_text().unwrap()).unwrap();
+        assert_eq!(offer["type"], "mobile_lan");
+        assert_eq!(offer["nonce"], "test-proof");
+        receive(&mut route, json!({"type":"mobile_connected","sid":"wrong"}));
+        assert!(matches!(
+            confirmed.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(updates.control.is_empty());
+        receive(&mut route, ack);
+        assert!(confirmed.try_recv().is_ok());
+        route
+            .on_lan(Some(Notice::Connected(MediaPath::Lan)))
+            .unwrap();
+        while updates.control.try_recv().is_ok() {}
+        receive(&mut route, input.clone());
+        receive(&mut route, json!({"type":"text","sid":sid,"text":"文字"}));
+        assert!(matches!(
+            updates.control.try_recv(),
+            Ok(Update::Message(Signal::Text { .. }))
+        ));
+        assert!(updates.control.is_empty());
+        let direct = || Notice::Data(input.to_string().into_bytes());
+        route.on_lan(Some(direct())).unwrap();
+        assert!(matches!(
+            updates.control.try_recv(),
+            Ok(Update::Message(Signal::Input {
+                event: Input::Move { .. },
+                ..
+            }))
+        ));
+        receive(&mut route, json!({"type":"relay","sid":sid}));
+        assert!(packets.is_closed());
+        while updates.control.try_recv().is_ok() {}
+        route.on_lan(Some(direct())).unwrap();
+        receive(
+            &mut route,
+            json!({"type":"ended","sid":sid,"reason":"closed"}),
+        );
+        receive(&mut route, input);
+        assert!(matches!(
+            updates.control.try_recv(),
+            Ok(Update::Message(Signal::Ended { .. }))
+        ));
+        assert!(updates.control.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn mobile_viewer_requires_its_own_matching_request_before_start() {
+        let (events, _updates) = event_channels(16);
+        let mut route = Route::new("1234567890", &events);
+        let sid = uuid::Uuid::new_v4().to_string();
+        receive(&mut route, json!({"type":"ready","id":"1234567890"}));
+        route
+            .outgoing(Outbound::Signal(
+                json!({"type":"call","id":"1234567891","watch":true}),
+            ))
+            .unwrap();
+        receive(&mut route, json!({"type":"waiting","sid":sid}));
+        let mut start =
+            json!({"type":"started","sid":sid,"v":2,"same":true,"mobile":true,"control":true});
+        assert!(route.incoming(Message::text(start.to_string())).is_err());
+        start["control"] = json!(false);
+        receive(&mut route, start);
+        assert!(
+            route
+                .outgoing(command(&sid, 0, Input::Release))
+                .unwrap()
+                .is_none()
+        );
+        route
+            .incoming(Message::binary(still(&sid, 32, None)))
+            .unwrap();
+        assert!(route.active.as_ref().unwrap().stats.received_any);
     }
 
     #[tokio::test]
@@ -1863,7 +2162,12 @@ mod tests {
             if viewer {
                 route.waiting = Some(sid.clone());
             } else {
-                route.offered = Some((sid.clone(), false));
+                route.offered = Some(Offer {
+                    sid: sid.clone(),
+                    same: false,
+                    watch: false,
+                    mobile: MobileGrant::default(),
+                });
                 route.accepted = true;
             }
             receive(

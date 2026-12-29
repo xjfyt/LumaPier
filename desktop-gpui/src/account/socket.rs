@@ -32,6 +32,15 @@ impl Session {
             .insert("x-lumapier-tailnet", header::HeaderValue::from_static("1"));
         req.headers_mut()
             .insert("x-lumapier-feedback", header::HeaderValue::from_static("1"));
+        #[cfg(windows)]
+        for capability in [
+            "x-lumapier-mobile-control",
+            "x-lumapier-display",
+            "x-lumapier-mobile-lan",
+        ] {
+            req.headers_mut()
+                .insert(capability, header::HeaderValue::from_static("1"));
+        }
         #[cfg(any(windows, all(target_os = "macos", feature = "macos-avc")))]
         if crate::live::avc::available() {
             req.headers_mut()

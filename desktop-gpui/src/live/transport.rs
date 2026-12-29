@@ -31,6 +31,8 @@ pub(super) enum Signal {
         name: String,
         same: bool,
         watch: bool,
+        #[serde(flatten)]
+        mobile: MobileGrant,
     },
     Started {
         sid: String,
@@ -50,6 +52,8 @@ pub(super) enum Signal {
         avc_recovery: bool,
         #[serde(default)]
         same: bool,
+        #[serde(flatten)]
+        mobile: MobileGrant,
     },
     AvcRefresh {
         sid: String,
@@ -81,6 +85,9 @@ pub(super) enum Signal {
         cert: String,
         addrs: Vec<String>,
     },
+    MobileConnected {
+        sid: String,
+    },
     Relay {
         sid: String,
     },
@@ -95,6 +102,10 @@ pub(super) enum Signal {
     Input {
         sid: String,
         event: Input,
+    },
+    Text {
+        sid: String,
+        text: String,
     },
     Ended {
         sid: Option<String>,

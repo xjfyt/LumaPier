@@ -15,11 +15,11 @@ fn key(account: &str, id: &str, row: Option<i32>) -> String {
         .finalize();
     format!("{sum:x}.json")
 }
-fn load(path: &Path) -> Option<Profile> {
+fn load(path: &Path, android: bool) -> Option<Profile> {
     let data = settings::read_config(path).ok()?;
     let p: Profile = serde_json::from_value(data.get("profile")?.clone()).ok()?;
     (p.valid()
-        && matches!(p.fps, 10 | 15 | 24 | 30 | 45 | 60)
+        && (matches!(p.fps, 10 | 15 | 24 | 30 | 45 | 60) || (android && p.fps == 5))
         && matches!(p.quality, 40 | 56 | 72 | 85 | 95))
     .then_some(p)
 }
@@ -30,10 +30,18 @@ fn save(path: &Path, p: Profile) -> std::io::Result<()> {
 impl Desktop {
     pub(super) fn begin_profile(&mut self, row: Option<i32>) {
         self.live.preference = self.preference_path(row);
-        let Some(p) = self.live.preference.as_deref().and_then(load) else {
+        let android = self.live.android_host();
+        self.live.profile = self.live.session_profile(Profile::default());
+        let Some(p) = self
+            .live
+            .preference
+            .as_deref()
+            .and_then(|path| load(path, android))
+        else {
             return;
         };
-        if self.live.modern && p != Profile::default() && !self.live.send_profile(p) {
+        let p = self.live.session_profile(p);
+        if self.live.modern && p != self.live.profile && !self.live.send_profile(p) {
             self.live.profile_notice = Some("传输设置未送达，请重新连接");
             return;
         }
@@ -86,9 +94,13 @@ mod tests {
         };
         let path = std::env::temp_dir().join(format!("lp-video-{}.json", uuid::Uuid::new_v4()));
         save(&path, p).unwrap();
-        assert_eq!(load(&path), Some(p));
+        assert_eq!(load(&path, false), Some(p));
+        let low = Profile { fps: 5, ..p };
+        save(&path, low).unwrap();
+        assert_eq!(load(&path, true), Some(low));
+        assert_eq!(load(&path, false), None);
         save(&path, Profile { height: 0, ..p }).unwrap();
-        assert_eq!(load(&path), None);
+        assert_eq!(load(&path, false), None);
         std::fs::remove_file(path).unwrap();
     }
 }

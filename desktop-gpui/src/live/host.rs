@@ -11,6 +11,8 @@ use std::{
 use super::macos::Host;
 #[cfg(windows)]
 use super::windows::Host;
+#[cfg(windows)]
+use crate::second_display::{ScreenLease, Selection};
 
 #[cfg(any(windows, target_os = "macos", test))]
 mod encoder;
@@ -29,6 +31,7 @@ const TAILNET: u8 = 3;
 struct Flow {
     #[cfg(windows)]
     pacer: Option<pacer::Pacer>,
+    watch: bool,
     avc: std::sync::atomic::AtomicBool,
     refresh: std::sync::atomic::AtomicBool,
     idr: std::sync::atomic::AtomicBool,
@@ -116,6 +119,9 @@ impl Grant {
     }
 
     pub(super) fn deliver(&self, event: Input) -> bool {
+        if self.flow.watch {
+            return false;
+        }
         let ok = self.input.try_send(event).is_ok();
         self.wake();
         ok
@@ -213,7 +219,12 @@ impl Grant {
         modern: bool,
         same: bool,
         codecs: Codecs,
+        #[cfg(windows)] display: Option<Selection>,
     ) -> Result<Self, String> {
+        #[cfg(windows)]
+        if display.is_some() && (!watch || !modern) {
+            return Err("无线副屏只支持新版只读连接".into());
+        }
         let Codecs {
             regions,
             atlas,
@@ -222,6 +233,7 @@ impl Grant {
         #[cfg(not(any(windows, target_os = "macos", test)))]
         let _ = (regions, atlas);
         let flow = Arc::new(Flow {
+            watch,
             // Older Windows releases do not implement high-resolution timers.
             #[cfg(windows)]
             pacer: pacer::Pacer::new().ok(),
@@ -241,7 +253,16 @@ impl Grant {
         let handle = std::thread::Builder::new()
             .name("shared-desktop".into())
             .spawn(move || {
-                if let Err(error) = stream(&sid, watch, rx, output, updates, &state, modern) {
+                if let Err(error) = stream(
+                    &sid,
+                    rx,
+                    output,
+                    updates,
+                    &state,
+                    modern,
+                    #[cfg(windows)]
+                    display,
+                ) {
                     let _ = events.send_blocking(Update::HostFailure(sid, error));
                 }
             })
@@ -266,7 +287,6 @@ impl Drop for Grant {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn stream(
     _: &str,
-    _: bool,
     _: async_channel::Receiver<Input>,
     _: async_channel::Sender<Outbound>,
     _: async_channel::Receiver<Profile>,
@@ -279,19 +299,37 @@ fn stream(
 #[cfg(any(windows, target_os = "macos"))]
 fn stream(
     sid: &str,
-    watch: bool,
     rx: async_channel::Receiver<Input>,
     out: async_channel::Sender<Outbound>,
     updates: async_channel::Receiver<Profile>,
     flow: &Flow,
     modern: bool,
+    #[cfg(windows)] display: Option<Selection>,
 ) -> Result<(), String> {
+    let watch = flow.watch;
     let mut profile = encoder::bounded(Profile::default(), modern);
-    let initial = encoder::ceiling(profile.height, modern);
     if rx.is_closed() || out.is_closed() {
         return Ok(());
     }
-    let host = Host::new(watch, initial, profile.fps)?;
+    #[cfg(windows)]
+    let extended = display.is_some();
+    #[cfg(target_os = "macos")]
+    let extended = false;
+    #[cfg(windows)]
+    let host = {
+        // The grant can end while Windows is bringing a new output online.
+        // Keep the lease on the capture thread, including all early returns.
+        let cancelled = || rx.is_closed() || out.is_closed();
+        let lease = display
+            .map(|selection| ScreenLease::acquire(selection, cancelled))
+            .transpose();
+        if cancelled() {
+            return Ok(());
+        }
+        Host::new(watch, lease?)
+    };
+    #[cfg(target_os = "macos")]
+    let host = Host::new(watch, encoder::ceiling(profile.height, modern), profile.fps)?;
     let retry = &AtomicBool::new(false);
     std::thread::scope(|scope| {
         let (tx, frames) = async_channel::bounded(1);
@@ -313,6 +351,10 @@ fn stream(
             let mut path = PENDING;
             let mut adaptive = encoder::Pressure::default();
             while !rx.is_closed() && !out.is_closed() && !tx.is_closed() {
+                #[cfg(windows)]
+                if extended && crate::second_display::shutting_down() {
+                    return Ok(());
+                }
                 while let Ok(event) = rx.try_recv() {
                     if rx.is_closed() || out.is_closed() {
                         return Ok(());
@@ -354,7 +396,11 @@ fn stream(
 
                 // Avoid producing another full frame when the network is
                 // already carrying a backlog. Input is still serviced above.
-                let profile = encoder::for_path(profile, path == DIRECT);
+                let profile = if extended {
+                    encoder::for_mobile_display(profile, path == DIRECT)
+                } else {
+                    encoder::for_path(profile, path == DIRECT)
+                };
                 let blocked = !out.is_empty();
                 let effective = adaptive.tick(profile, blocked, now);
                 let period = Duration::from_secs_f64(1.0 / f64::from(effective.fps));
@@ -461,6 +507,25 @@ fn stream(
         let result = worker.join().map_err(|_| "桌面编码意外终止")?;
         capture.and(result)
     })
+}
+
+#[test]
+fn read_only_grant_rejects_input_before_queueing() {
+    let (input, pending) = async_channel::bounded(2);
+    let (settings, _) = async_channel::bounded(1);
+    let grant = Grant {
+        input,
+        settings,
+        worker: std::thread::current(),
+        flow: Arc::new(Flow {
+            watch: true,
+            ..Default::default()
+        }),
+    };
+    assert!(!grant.deliver(Input::Move { x: 1, y: 1 }));
+    #[cfg(windows)]
+    assert!(!grant.deliver(Input::Text { text: "试".into() }));
+    assert!(pending.is_empty());
 }
 
 #[test]

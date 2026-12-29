@@ -1,9 +1,11 @@
-//! Primary monitor only. The live session owns this host for the duration of
-//! the user's grant. Capture never switches desktops or changes privileges.
+//! The live grant owns the primary desktop or one explicitly leased output.
+//! Capture never switches desktops or changes privileges.
 mod duplication;
+mod extended;
 mod rows;
 mod scale;
 use super::Input;
+use crate::second_display::ScreenLease;
 use duplication::{Sample, Stream};
 use image::RgbImage;
 use std::sync::Arc;
@@ -32,19 +34,25 @@ pub(super) struct Host {
     pressed: Vec<VIRTUAL_KEY>,
     surface: Option<Surface>,
     primary: Option<Primary>,
+    display: Option<ScreenLease>,
 }
 
 impl Host {
-    pub(super) fn new(watch: bool, _: (u32, u32), _: u8) -> Result<Self, String> {
-        Ok(Self {
+    pub(super) fn new(watch: bool, display: Option<ScreenLease>) -> Self {
+        Self {
             watch,
             pressed: Vec::new(),
             surface: None,
             primary: None,
-        })
+            display,
+        }
     }
 
     pub(super) fn source_size(&self) -> Option<(u32, u32)> {
+        if let Some(lease) = &self.display {
+            let screen = lease.screen();
+            return Some((screen.width as u32, screen.height as u32));
+        }
         self.primary
             .as_ref()
             .map(|p| (p.physical.0 as u32, p.physical.1 as u32))
@@ -56,6 +64,9 @@ impl Host {
         repair: bool,
         mut previous: Option<&mut Arc<RgbImage>>,
     ) -> Result<Option<RgbImage>, String> {
+        if let Some(lease) = &self.display {
+            return extended::frame(lease, &mut self.surface, ceiling, previous);
+        }
         duplication::check_desktop()?;
         let screen = Screen::acquire()?;
         let source = self.primary.as_ref().map(|p| p.physical);
@@ -101,7 +112,7 @@ impl Host {
     }
 
     pub(super) fn input(&mut self, event: &Input) -> Result<(), String> {
-        if self.watch {
+        if self.watch || self.display.is_some() {
             return Ok(());
         }
         match *event {
@@ -121,6 +132,22 @@ impl Host {
                     return Ok(());
                 };
                 self.change(key, down, None)
+            }
+            Input::Text { ref text } => {
+                let Some(events) = unicode_events(text) else {
+                    return Ok(());
+                };
+                let sent = unsafe { SendInput(&events, size_of::<INPUT>() as i32) } as usize;
+                if sent == events.len() {
+                    return Ok(());
+                }
+                // Release an unmatched packet key without replaying any text.
+                if sent % 2 == 1
+                    && let Some(up) = events.get(sent)
+                {
+                    send(*up)?;
+                }
+                Err(INPUT_ERROR.into())
             }
             Input::Release => self.release(),
             Input::Scroll { .. } => Ok(()),
@@ -234,11 +261,12 @@ fn fit(w: i32, h: i32, ceiling: (u32, u32)) -> (i32, i32) {
 struct Screen {
     prior: DPI_AWARENESS_CONTEXT,
     dc: HDC,
+    created: bool,
 }
 
 impl Screen {
-    fn acquire() -> Result<Self, String> {
-        let mut screen = Self {
+    fn per_monitor() -> Result<Self, String> {
+        let screen = Self {
             prior: unsafe {
                 SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
             },
@@ -247,6 +275,11 @@ impl Screen {
         if screen.prior.0.is_null() {
             return Err(CAPTURE_ERROR.into());
         }
+        Ok(screen)
+    }
+
+    fn acquire() -> Result<Self, String> {
+        let mut screen = Self::per_monitor()?;
         screen.dc = unsafe { GetDC(None) };
         if screen.dc.is_invalid() {
             return Err(CAPTURE_ERROR.into());
@@ -259,7 +292,11 @@ impl Drop for Screen {
     fn drop(&mut self) {
         unsafe {
             if !self.dc.is_invalid() {
-                ReleaseDC(None, self.dc);
+                if self.created {
+                    let _ = DeleteDC(self.dc);
+                } else {
+                    ReleaseDC(None, self.dc);
+                }
             }
             if !self.prior.0.is_null() {
                 SetThreadDpiAwarenessContext(self.prior);
@@ -272,6 +309,7 @@ impl Drop for Screen {
 // size change. It never outlives its DC, including on early allocation errors.
 #[derive(Default)]
 struct Surface {
+    origin: (i32, i32),
     size: (i32, i32),
     dib_size: (i32, i32),
     area: Option<(scale::Scale, Vec<u8>)>,
@@ -432,7 +470,7 @@ impl Surface {
                 return Err(CAPTURE_ERROR.into());
             }
             let drawn = if sample != Sample::Composited {
-                draw_cursor(memory, w, h, width, height, &mut self.cursor)
+                draw_cursor(memory, self.origin, (w, h), self.dib_size, &mut self.cursor)
             } else {
                 None
             };
@@ -540,12 +578,17 @@ fn current_cursor() -> Option<CURSORINFO> {
     Some(cursor)
 }
 
+fn local_point((x, y): (i32, i32), origin: (i32, i32), (w, h): (i32, i32)) -> Option<(i32, i32)> {
+    let x = x.checked_sub(origin.0)?;
+    let y = y.checked_sub(origin.1)?;
+    ((0..w).contains(&x) && (0..h).contains(&y)).then_some((x, y))
+}
+
 fn draw_cursor(
     dc: HDC,
-    w: i32,
-    h: i32,
-    width: i32,
-    height: i32,
+    origin: (i32, i32),
+    (w, h): (i32, i32),
+    (width, height): (i32, i32),
     cached: &mut Option<CursorMetrics>,
 ) -> Option<CURSORINFO> {
     let Some(cursor) = current_cursor() else {
@@ -553,10 +596,12 @@ fn draw_cursor(
         return None;
     };
     let p = cursor.ptScreenPos;
-    if cursor.flags != CURSOR_SHOWING || !(0..w).contains(&p.x) || !(0..h).contains(&p.y) {
+    let Some((x, y)) =
+        local_point((p.x, p.y), origin, (w, h)).filter(|_| cursor.flags == CURSOR_SHOWING)
+    else {
         *cached = None;
         return Some(cursor);
-    }
+    };
     let now = Instant::now();
     if cached
         .as_ref()
@@ -565,8 +610,8 @@ fn draw_cursor(
         *cached = CursorMetrics::read(cursor.hCursor, now);
     }
     if let Some(m) = cached {
-        let (left, cw) = cursor_axis(p.x, m.hotspot.0, m.size.0, w, width);
-        let (top, ch) = cursor_axis(p.y, m.hotspot.1, m.size.1, h, height);
+        let (left, cw) = cursor_axis(x, m.hotspot.0, m.size.0, w, width);
+        let (top, ch) = cursor_axis(y, m.hotspot.1, m.size.1, h, height);
         if unsafe {
             DrawIconEx(
                 dc,
@@ -595,6 +640,30 @@ fn send(input: INPUT) -> Result<(), String> {
     } else {
         Err(INPUT_ERROR.into())
     }
+}
+
+// Send the committed text as one UTF-16 batch. This avoids both keyboard
+// layout translation and touching either device's clipboard.
+fn unicode_events(text: &str) -> Option<Vec<INPUT>> {
+    if !super::mobile::valid_text(text) {
+        return None;
+    }
+    let mut events = Vec::with_capacity(text.len() * 2);
+    for unit in text.encode_utf16() {
+        for flags in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
+            events.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wScan: unit,
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            });
+        }
+    }
+    Some(events)
 }
 
 fn pointer(x: u16, y: u16, flags: MOUSE_EVENT_FLAGS, data: u32) -> INPUT {
@@ -786,6 +855,27 @@ mod tests {
             unsafe { release.Anonymous.ki.dwFlags },
             KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
         );
+    }
+
+    #[test]
+    fn mobile_text_uses_paired_utf16_packets_and_rejects_control_keys() {
+        let text = "资料🧭+";
+        let events = unicode_events(text).unwrap();
+        assert_eq!(events.len(), text.encode_utf16().count() * 2);
+        for (pair, unit) in events.chunks_exact(2).zip(text.encode_utf16()) {
+            for input in pair {
+                assert_eq!(input.r#type, INPUT_KEYBOARD);
+                let key = unsafe { input.Anonymous.ki };
+                assert_eq!((key.wVk, key.wScan), (VIRTUAL_KEY(0), unit));
+            }
+            assert_eq!(unsafe { pair[0].Anonymous.ki.dwFlags }, KEYEVENTF_UNICODE);
+            assert_eq!(
+                unsafe { pair[1].Anonymous.ki.dwFlags },
+                KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+            );
+        }
+        assert!(unicode_events("回车\r").is_none());
+        assert!(unicode_events("\t").is_none());
     }
 
     #[test]

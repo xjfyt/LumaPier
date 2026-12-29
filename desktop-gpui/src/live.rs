@@ -11,6 +11,7 @@ mod host;
 mod lan;
 #[cfg(target_os = "macos")]
 mod macos;
+mod mobile;
 #[cfg(feature = "office-observer")]
 mod office;
 mod preferences;
@@ -30,6 +31,7 @@ use gpui_kit::{
     prelude::*,
     rgb,
 };
+use mobile::MobileGrant;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
@@ -56,6 +58,12 @@ enum Input {
     Key {
         key: String,
         down: bool,
+    },
+    // Only a separate, authorized WSS text message can produce this input.
+    #[cfg(windows)]
+    #[serde(skip)]
+    Text {
+        text: String,
     },
     Release,
 }
@@ -203,6 +211,9 @@ pub(super) struct Live {
     target: String,
     watch: bool,
     same: bool,
+    mobile: MobileGrant,
+    #[cfg(windows)]
+    displays: Vec<crate::second_display::Selection>,
     profile: Profile,
     preference: Option<std::path::PathBuf>,
     profile_notice: Option<&'static str>,
@@ -252,7 +263,7 @@ impl Live {
         self.signal(value)
     }
     fn send_input(&self, event: Input) {
-        if self.viewing() && !self.watch {
+        if self.viewing() && self.input_permitted() {
             self.enqueue(Outbound::Input {
                 sid: self.sid.clone(),
                 epoch: self.input_epoch,
@@ -263,6 +274,7 @@ impl Live {
     fn auto_accept(&self) -> bool {
         self.phase == Phase::Offered
             && self.same
+            && !self.mobile.mobile
             && self.allow
             && cfg!(any(windows, target_os = "macos"))
     }
@@ -292,6 +304,9 @@ impl Live {
         self.peer.clear();
         self.same = false;
         self.watch = false;
+        self.mobile = Default::default();
+        #[cfg(windows)]
+        self.displays.clear();
         self.controls = Default::default();
         self.input_epoch = 0;
         self.stats = Stats::default();
@@ -466,14 +481,25 @@ impl Desktop {
                 name,
                 same,
                 watch,
+                mobile,
             }) => {
                 if self.live.engaged()
                     || self.task_busy()
                     || id == self.live.id
                     || !account::valid_id(&id)
+                    || !mobile.permits_offer(same, watch)
                     || !cfg!(any(windows, target_os = "macos"))
                 {
                     self.live.signal(json!({"type":"end","sid":sid}));
+                    return;
+                }
+                #[cfg(windows)]
+                if mobile.display
+                    && let Err(error) = self.live.prepare_displays()
+                {
+                    self.live.signal(json!({"type":"end","sid":sid}));
+                    self.notice = error;
+                    self.foreground(cx);
                     return;
                 }
                 self.chrome.dismiss();
@@ -483,6 +509,7 @@ impl Desktop {
                 self.live.sid = sid;
                 self.live.watch = watch;
                 self.live.same = same;
+                self.live.mobile = mobile;
                 self.live.phase = Phase::Offered;
                 self.foreground(cx);
                 if self.live.auto_accept() {
@@ -496,17 +523,29 @@ impl Desktop {
                 regions,
                 atlas,
                 avc,
+                mobile,
                 ..
-            }) if sid == self.live.sid => {
+            }) if sid == self.live.sid
+                && matches!(self.live.phase, Phase::Waiting | Phase::Accepted) =>
+            {
+                if !self.live.permits_start(mobile, same, v) {
+                    self.stop_live(cx);
+                    self.notice = "连接权限与本次请求不一致，已停止连接".into();
+                    return;
+                }
+                self.live.mobile = mobile;
                 self.live.modern = v == 2;
                 self.live.regions = self.live.modern && regions;
                 self.live.atlas = self.live.regions && atlas;
                 match self.live.phase {
                     Phase::Waiting => {
                         self.live.phase = Phase::Viewing;
-                        self.live.stats.negotiating = self.live.modern && same;
+                        self.live.stats.negotiating = self.live.modern && same && mobile.try_lan();
                         self.live.same = same;
                         let id = self.live.target.clone();
+                        if mobile.mobile {
+                            self.live.peer = format!("Android · {id}");
+                        }
                         let row = self
                             .directory
                             .devices
@@ -533,12 +572,14 @@ impl Desktop {
                                 self.live.watch,
                                 link,
                                 self.live.modern,
-                                self.live.same && same,
+                                self.live.same && same && mobile.try_lan(),
                                 host::Codecs {
                                     regions: self.live.regions,
                                     atlas: self.live.atlas,
                                     avc,
                                 },
+                                #[cfg(windows)]
+                                self.live.displays.first().cloned(),
                             ) {
                                 Ok(grant) => {
                                     self.live.sharing = Some(grant);
@@ -569,14 +610,15 @@ impl Desktop {
                 .into();
             }
             Update::Message(Signal::Input { sid, event })
-                if self.live.sid == sid && !self.live.watch =>
+                if self.live.sid == sid && self.live.input_permitted() =>
             {
-                if let Some(host) = &self.live.sharing
-                    && !host.deliver(event)
-                {
-                    self.stop_live(cx);
-                    self.notice = "输入通道异常，共享已停止".into();
-                }
+                self.deliver_input(event, cx);
+            }
+            #[cfg(windows)]
+            Update::Message(Signal::Text { sid, text })
+                if self.live.allows_text(&sid) && mobile::valid_text(&text) =>
+            {
+                self.deliver_input(Input::Text { text }, cx);
             }
             Update::Path(sid, path) if sid == self.live.sid => {
                 if let Some(host) = &self.live.sharing {
@@ -673,6 +715,15 @@ impl Desktop {
         }
     }
 
+    fn deliver_input(&mut self, event: Input, cx: &mut Context<Self>) {
+        if let Some(host) = &self.live.sharing
+            && !host.deliver(event)
+        {
+            self.stop_live(cx);
+            self.notice = "输入通道异常，共享已停止".into();
+        }
+    }
+
     fn install_frame(
         &mut self,
         image: Arc<RenderImage>,
@@ -746,6 +797,7 @@ impl Desktop {
         if !self.live.viewing() || !profile.valid() {
             return;
         }
+        let profile = self.live.session_profile(profile);
         if self.live.modern && !self.live.send_profile(profile) {
             self.live.profile_notice = Some("传输设置未送达，请重新连接");
         } else {
@@ -787,6 +839,10 @@ impl Desktop {
             && let Some(target) = &self.live.redial
         {
             return self.redial_banner(target, cx);
+        }
+        #[cfg(windows)]
+        if self.live.mobile.mobile {
+            return self.mobile_banner(cx);
         }
         let incoming = self.live.phase == Phase::Offered;
         let mode = if self.live.watch {
@@ -932,9 +988,9 @@ mod tests {
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["watch"]==true));
             let sid=uuid::Uuid::new_v4().to_string();
             v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
-            v.receive_live(Update::Message(Signal::Started{avc_recovery:false,avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid:"stale".into()}),cx);
+            v.receive_live(Update::Message(Signal::Started{mobile:Default::default(),avc_recovery:false,avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid:"stale".into()}),cx);
             assert!(!v.live.viewing());
-            v.receive_live(Update::Message(Signal::Started{avc_recovery:false,avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{mobile:Default::default(),avc_recovery:false,avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid:sid.clone()}),cx);
             assert!(v.live.viewing());
             v.live.send_input(Input::Move{x:10,y:20});
             assert!(actions.is_empty());
@@ -942,9 +998,9 @@ mod tests {
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="end"));
             v.live.allow=true;
             if cfg!(any(windows,target_os="macos")){
-                v.receive_live(Update::Message(Signal::Offer{sid:sid.clone(),id:other.into(),name:"Visitor".into(),same:false,watch:false}),cx);
+                v.receive_live(Update::Message(Signal::Offer{mobile:Default::default(),sid:sid.clone(),id:other.into(),name:"Visitor".into(),same:false,watch:false}),cx);
                 assert!(actions.is_empty());
-                v.receive_live(Update::Message(Signal::Started{avc_recovery:false,avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid}),cx);
+                v.receive_live(Update::Message(Signal::Started{mobile:Default::default(),avc_recovery:false,avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:1,same:false,sid}),cx);
                 assert!(v.live.sharing.is_none());
                 v.stop_live(cx);
             }
@@ -982,7 +1038,7 @@ mod tests {
             v.power=crate::power::Power::Waiting{sid:Some(sid.clone())};
             v.call_live(other.into(),"Remote".into(),false,cx);
             assert!(actions.is_empty());
-            v.receive_live(Update::Message(Signal::Offer{sid:sid.clone(),id:other.into(),name:"Work".into(),same:true,watch:false}),cx);
+            v.receive_live(Update::Message(Signal::Offer{mobile:Default::default(),sid:sid.clone(),id:other.into(),name:"Work".into(),same:true,watch:false}),cx);
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="end"));
             assert!(!v.live.engaged());
             v.reset_tasks();
@@ -1007,7 +1063,7 @@ mod tests {
             v.open_remote_app(app.clone(),cx);
             assert!(matches!(actions.try_recv(),Ok(Outbound::Signal(msg)) if msg["type"]=="call" && msg["id"]==mac));
             v.receive_live(Update::Message(Signal::Waiting{sid:sid.clone()}),cx);
-            v.receive_live(Update::Message(Signal::Started{avc_recovery:false,avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:2,same:true,sid:sid.clone()}),cx);
+            v.receive_live(Update::Message(Signal::Started{mobile:Default::default(),avc_recovery:false,avc:false,tailnet:false,feedback:false,atlas:false,regions:false,v:2,same:true,sid:sid.clone()}),cx);
             assert!(actions.is_empty());
             for _ in 0..2 {
                 let frame=Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(8,8))]));

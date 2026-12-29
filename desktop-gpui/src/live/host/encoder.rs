@@ -64,6 +64,23 @@ pub(super) fn for_path(p: Profile, direct: bool) -> Profile {
     }
 }
 
+// A profile can arrive before the path change or linger after fallback.
+// Limit each capture to the active route without raising a smaller request.
+pub(super) fn for_mobile_display(p: Profile, direct: bool) -> Profile {
+    let (height, fps, quality) = if direct {
+        (1080, 15, 80)
+    } else {
+        (720, 20, 70)
+    };
+    Profile {
+        height: p.height.min(height),
+        fps: p.fps.min(fps),
+        quality: p.quality.min(quality),
+        auto: true,
+        mbps: 0,
+    }
+}
+
 // React only to sustained producer / network pressure. Do not reconfigure
 // a display stream on every transient spike or exceed the viewer's settings.
 #[derive(Default)]
@@ -603,6 +620,42 @@ mod tests {
     }
 
     #[test]
+    fn mobile_display_switches_between_hd_and_relay_without_upscaling() {
+        let hd = Profile {
+            height: 1080,
+            fps: 15,
+            quality: 80,
+            auto: true,
+            mbps: 0,
+        };
+        let relay = for_mobile_display(hd, false);
+        assert_eq!(ceiling(relay.height, true), (1280, 720));
+        assert_eq!(relay.quality, 70);
+        assert_eq!(for_mobile_display(hd, true), hd);
+        assert_eq!(ceiling(hd.height, true), (1920, 1080));
+        let high = Profile {
+            height: 2160,
+            fps: 60,
+            quality: 95,
+            ..hd
+        };
+        assert_eq!(for_mobile_display(high, true), hd);
+        assert_eq!(
+            for_mobile_display(high, false),
+            Profile { fps: 20, ..relay }
+        );
+        let smaller = Profile {
+            height: 540,
+            quality: 55,
+            fps: 10,
+            ..hd
+        };
+        for direct in [true, false] {
+            assert_eq!(for_mobile_display(smaller, direct), smaller);
+        }
+    }
+
+    #[test]
     fn legacy_frame_envelope_and_user_caps() {
         let high = Profile {
             height: 2160,
@@ -831,7 +884,7 @@ mod tests {
 
     #[test]
     fn noisy_hd_and_qhd_keep_all_pixels_within_the_wire_budget() {
-        for (width, height) in [(1920, 1080), (2560, 1440)] {
+        for (width, height, quality) in [(1920, 1080, 80), (1920, 1080, 95), (2560, 1440, 95)] {
             let sid = "00000000-0000-0000-0000-000000000001";
             let mut image = RgbImage::new(width, height);
             let mut state = 1u32;
@@ -841,7 +894,7 @@ mod tests {
             }
             let mut budget = Budget::default();
             let packet = budget
-                .encode(sid, &image, 95, Some((width, height)), true)
+                .encode(sid, &image, quality, Some((width, height)), true)
                 .unwrap();
             assert!(budget.penalty > 0, "fixture must exercise the retry path");
             assert!(packet.len() <= sid.len() + MAX_JPEG);
