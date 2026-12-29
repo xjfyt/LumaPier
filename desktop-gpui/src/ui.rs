@@ -192,7 +192,7 @@ impl Desktop {
             card = card
                 .child(title("等待浏览器授权"))
                 .child(hint("请核对站点与当前账号。授权成功后会自动返回设备列表。"));
-        } else {
+        } else if let Some(origin) = origin {
             card = card
                 .child(h_flex().justify_center().child(title("登录 LumaPier")))
                 .child(
@@ -207,7 +207,7 @@ impl Desktop {
                                 .truncate()
                                 .text_size(px(13.))
                                 .text_color(rgb(BLUE))
-                                .child(origin.as_deref().unwrap_or("设置登录站点").to_owned()),
+                                .child(origin),
                         )
                         .accessibility_label("设置登录站点")
                         .disabled(self.busy())
@@ -256,11 +256,7 @@ impl Desktop {
                         .h(px(50.))
                         .rounded(px(14.))
                         .text_size(px(16.))
-                        .label(if origin.is_some() {
-                            "登录"
-                        } else {
-                            "设置登录站点"
-                        })
+                        .label("登录")
                         .disabled(self.busy())
                         .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
                 );
@@ -292,6 +288,27 @@ impl Desktop {
                         .on_click(cx.listener(move |this, _, _, cx| this.sso(provider.clone(), cx)))
                 }));
             }
+        } else {
+            // Changing the origin clears login fields. Ask for it before
+            // collecting credentials so first-time users never type them twice.
+            card = card
+                .child(h_flex().justify_center().child(title("欢迎使用 LumaPier")))
+                .child(
+                    hint("先设置登录站点，再使用该站点的账号登录。要连接自己的电脑，请在两台设备上使用同一站点。")
+                        .line_height(px(21.))
+                        .mt_2(),
+                )
+                .when(!self.notice.is_empty() || self.busy(), |card| card.child(feedback))
+                .child(
+                    Button::new("first-site")
+                        .primary()
+                        .mt_3()
+                        .h(px(50.))
+                        .rounded(px(14.))
+                        .label("设置登录站点")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|v, _, _, cx| v.open_network(cx))),
+                );
         }
         if self.challenge.is_some() || self.waiting_browser {
             card = card.child(

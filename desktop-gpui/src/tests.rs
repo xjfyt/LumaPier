@@ -81,6 +81,7 @@ fn render_gallery(width: u32, height: u32) {
     std::fs::create_dir(&out).unwrap();
     println!("离线预览 {width} {}", out.display());
     for (name, page) in [
+        ("first-site", Page::Login),
         ("login", Page::Login),
         ("login-network", Page::Settings),
         ("devices", Page::Directory),
@@ -106,9 +107,12 @@ fn render_gallery(width: u32, height: u32) {
             .update(&mut cx, |v, w, cx| {
                 if page == Page::Login {
                     v.settings.reduce_motion = true;
-                    v.site.update(cx, |input, cx| {
-                        input.set_value("https://example.org", w, cx)
-                    });
+                    let site = if name == "first-site" {
+                        ""
+                    } else {
+                        "https://example.org"
+                    };
+                    v.site.update(cx, |input, cx| input.set_value(site, w, cx));
                 } else if name == "login-network" {
                     v.open_network(cx);
                     return;
