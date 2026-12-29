@@ -144,6 +144,38 @@ void main() {
     expect(find.text('Laptop'), findsOneWidget);
   });
 
+  testWidgets(
+      'device groups remember collapsed state only in their own directory',
+      (tester) async {
+    final directory = ValueNotifier('one');
+    addTearDown(directory.dispose);
+    await render(
+        tester,
+        ValueListenableBuilder<String>(
+          valueListenable: directory,
+          builder: (_, name, __) => CustomScrollView(
+            key: PageStorageKey(name),
+            slivers: const [
+              MobileDeviceGroup(
+                key: PageStorageKey('online'),
+                title: 'Online',
+                count: 1,
+                grid: SliverToBoxAdapter(child: Text('Computer')),
+              ),
+            ],
+          ),
+        ));
+    await tester.tap(find.text('Online  1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Computer'), findsNothing);
+    directory.value = 'two';
+    await tester.pumpAndSettle();
+    expect(find.text('Computer'), findsOneWidget);
+    directory.value = 'one';
+    await tester.pumpAndSettle();
+    expect(find.text('Computer'), findsNothing);
+  });
+
   testWidgets('large text stays inside narrow cards and header',
       (tester) async {
     await render(
@@ -174,10 +206,95 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final width in [320.0, 1024.0]) {
+    testWidgets(
+        'computer entry explains modes and defers host consent at $width',
+        (tester) async {
+      var opened = 0;
+      final phone = width < 600;
+      await render(
+        tester,
+        ListView(padding: const EdgeInsets.all(16), children: [
+          MobileComputerEntry(
+            title: '连接电脑',
+            modes: '操作、观看、用作副屏',
+            transport: '局域网优先',
+            signInHint: '登录与电脑相同的站点账号',
+            receiveHint: phone ? '登录后可允许电脑连接手机' : null,
+            onTap: () => opened++,
+          ),
+        ]),
+        size: Size(width, 720),
+        brightness: phone ? Brightness.dark : Brightness.light,
+        scale: phone ? 2 : 1,
+      );
+      expect(find.text('登录后可允许电脑连接手机'), phone ? findsOneWidget : findsNothing);
+      expect(find.text('局域网优先'), findsOneWidget);
+      expect(opened, 0);
+      await tester.tap(find.text('操作、观看、用作副屏'));
+      await tester.pumpAndSettle();
+      expect(opened, 1);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+      'inline suggestions fill the ID without submitting or covering controls',
+      (tester) async {
+    final controller = IDTextEditingController();
+    final focus = FocusNode();
+    addTearDown(controller.dispose);
+    addTearDown(focus.dispose);
+    final submitted = <String>[];
+    final field = MobilePartnerField(
+      controller: controller,
+      focusNode: focus,
+      hint: 'Partner ID',
+      clearLabel: 'Clear',
+      matches: (value) => [
+        (id: '123456789', name: 'Studio', online: true),
+        (id: '123456780', name: 'Laptop', online: false),
+      ],
+      onSubmit: () => submitted.add(controller.id),
+    );
+    await render(
+        tester,
+        ListView(children: [
+          field,
+          const Text('Confirm'),
+        ]),
+        size: const Size(320, 568),
+        scale: 1.5);
+    await tester.enterText(find.byType(TextField), '123');
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('Confirm')).dy,
+        greaterThan(tester.getBottomLeft(find.text('Studio')).dy));
+    await tester.tap(find.text('Studio'));
+    await tester.pumpAndSettle();
+    expect(submitted, isEmpty);
+    expect(focus.hasFocus, isFalse);
+    expect(controller.text, '123 456 789');
+    expect(find.text('Studio'), findsNothing);
+    await tester.tap(find.byTooltip('Clear'));
+    await tester.pumpAndSettle();
+    expect(focus.hasFocus, isTrue);
+    expect(controller.id, isEmpty);
+    await tester.testTextInput.receiveAction(TextInputAction.go);
+    await tester.pumpAndSettle();
+    expect(submitted, isEmpty);
+    await tester.enterText(find.byType(TextField), 'desktop.local:21118');
+    await tester.testTextInput.receiveAction(TextInputAction.go);
+    await tester.pumpAndSettle();
+    expect(submitted, ['desktop.local:21118']);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('assist keeps ID grouping and hostnames and rejects blanks',
       (tester) async {
     final controller = IDTextEditingController();
     addTearDown(controller.dispose);
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
     final submitted = <String>[];
     await render(
         tester,
@@ -187,9 +304,13 @@ void main() {
             description: 'Enter a device ID',
             label: 'Connect',
             controller: controller,
-            field: TextField(
+            field: MobilePartnerField(
                 controller: controller,
-                inputFormatters: [IDTextInputFormatter()]),
+                focusNode: focus,
+                hint: 'Partner ID',
+                clearLabel: 'Clear',
+                matches: (_) => const [],
+                onSubmit: () => submitted.add(controller.id)),
             onConnect: () => submitted.add(controller.id),
           ),
         ]),

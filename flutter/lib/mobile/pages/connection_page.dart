@@ -243,11 +243,13 @@ class _ConnectionPageState extends State<ConnectionPage> {
           padding: const EdgeInsets.only(bottom: 10),
           child: MobileAction(
             icon: Icons.mobile_screen_share_rounded,
-            title: translate('Share screen'),
-            onTap: widget.onShare!,
-            subtitle: translate(server.isStart
-                ? 'Service is running'
-                : 'Service is not running'),
+            title: translate('Share screen by ID'),
+            onTap: () {
+              _idFocusNode.unfocus();
+              widget.onShare!();
+            },
+            subtitle:
+                'RustDesk · ${translate(server.isStart ? 'Service is running' : 'Service is not running')}',
             trailing: !server.isStart
                 ? null
                 : IconButton(
@@ -265,15 +267,13 @@ class _ConnectionPageState extends State<ConnectionPage> {
     );
   }
 
-  List<Peer> _shortcuts(PeerTabIndex tab) {
+  Iterable<Peer> _shortcuts(PeerTabIndex tab) {
     if (!_enabled(tab)) return const [];
     final peers = tab == PeerTabIndex.fav
         ? gFFI.favoritePeersModel.peers
         : gFFI.recentPeersModel.peers;
-    return peers
-        .where((peer) =>
-            peer.id.isNotEmpty && peer.id != '...' && peer.id != _localId)
-        .toList();
+    return peers.where((peer) =>
+        peer.id.isNotEmpty && peer.id != '...' && peer.id != _localId);
   }
 
   Future<void> _pickPeer(PeerTabIndex tab, String title) async {
@@ -292,7 +292,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
         child: AnimatedBuilder(
           animation: _directoryModels,
           builder: (_, __) {
-            final peers = _shortcuts(tab);
+            final peers = _shortcuts(tab).toList(growable: false);
             return Column(mainAxisSize: MainAxisSize.min, children: [
               MobileHeader(
                 title: title,
@@ -333,66 +333,115 @@ class _ConnectionPageState extends State<ConnectionPage> {
         !_shortcuts(tab).any((peer) => identical(peer, selected))) return;
     // Explicit confirmation stays in the form, including for stored favorites.
     _idController.id = selected.id;
-    _idEditingController.text = _idController.text;
+  }
+
+  bool _openingComputer = false;
+
+  Widget? _computerEntry({bool compact = false}) {
+    final viewer = desktopViewerBuilder;
+    if (viewer == null ||
+        !(isAndroid || isIOS) ||
+        bind.isDisableAccount() ||
+        bind.isIncomingOnly()) return null;
+    return MobileComputerEntry(
+      title: translate('Connect to a computer'),
+      modes: translate('Control, watch or use as a second display'),
+      transport: translate('LAN preferred'),
+      signInHint: compact
+          ? null
+          : translate('Use the same site account as your computer'),
+      receiveHint: !compact && isAndroid && !bind.isOutgoingOnly()
+          ? translate(
+              'After signing in, you can allow a computer to connect to this phone.')
+          : null,
+      onTap: () async {
+        if (_openingComputer) return;
+        _openingComputer = true;
+        _idFocusNode.unfocus();
+        try {
+          await Navigator.of(context)
+              .push(MaterialPageRoute<void>(builder: viewer));
+        } finally {
+          _openingComputer = false;
+        }
+      },
+    );
   }
 
   Widget _assistance() {
+    final split = MediaQuery.sizeOf(context).width >= 860;
+    final entry = _computerEntry(compact: !split);
+    final form = AnimatedBuilder(
+      animation: _directoryModels,
+      builder: (_, field) => MobileAssistance(
+        title: translate('Connect by ID'),
+        // Preserve the protocol name across customized client brands.
+        description: translate(
+                "Enter the partner's %protocol% ID and follow the prompts.")
+            .replaceAll('%protocol%', 'RustDesk'),
+        fieldLabel: translate('Partner device ID'),
+        label: translate('Start assistance'),
+        controller: _idController,
+        field: field!,
+        onConnect: onConnect,
+        shortcuts: [
+          for (final entry in const {
+            PeerTabIndex.recent: 'Recent connections',
+            PeerTabIndex.fav: 'Favorite devices',
+          }.entries)
+            if (_shortcuts(entry.key).isNotEmpty)
+              TextButton(
+                style: TextButton.styleFrom(
+                    foregroundColor: MobilePalette.of(context).primary),
+                onPressed: () => _pickPeer(entry.key, translate(entry.value)),
+                child: Text(translate(entry.value),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w400)),
+              ),
+        ],
+      ),
+      child: _buildRemoteIDTextField(),
+    );
+    final actions = Column(
+      children: [
+        if (entry != null) entry,
+        if (widget.onShare != null && split) ...[
+          const SizedBox(height: 12),
+          _shareService(),
+        ],
+      ],
+    );
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640),
+        constraints:
+            BoxConstraints(maxWidth: split && entry != null ? 1080 : 640),
         child: ListView(
           key: const PageStorageKey('mobile-assistance'),
-          padding: EdgeInsets.zero,
+          padding: const EdgeInsets.only(bottom: 24),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           children: [
             MobileHeader(
-              title: translate('Remote assistance'),
-              actions: widget.appBarActions,
-            ),
+                title: translate('Remote assistance'),
+                actions: widget.appBarActions),
             Padding(
               padding: EdgeInsets.symmetric(horizontal: _inset),
-              child: Column(
-                children: [
-                  AnimatedBuilder(
-                    animation: _directoryModels,
-                    builder: (_, field) => MobileAssistance(
-                      title: translate('Control a partner device'),
-                      // Preserve the protocol name across customized client brands.
-                      description: translate(
-                              "Enter the partner's %protocol% ID and follow the prompts.")
-                          .replaceAll('%protocol%', 'RustDesk'),
-                      fieldLabel: translate('Partner device ID'),
-                      label: translate('Start assistance'),
-                      controller: _idController,
-                      field: field!,
-                      onConnect: onConnect,
-                      shortcuts: [
-                        for (final entry in const {
-                          PeerTabIndex.recent: 'Recent connections',
-                          PeerTabIndex.fav: 'Favorite devices',
-                        }.entries)
-                          if (_shortcuts(entry.key).isNotEmpty)
-                            TextButton(
-                              style: TextButton.styleFrom(
-                                  foregroundColor:
-                                      MobilePalette.of(context).primary),
-                              onPressed: () =>
-                                  _pickPeer(entry.key, translate(entry.value)),
-                              child: Text(translate(entry.value),
-                                  style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w400)),
-                            ),
+              child: split && entry != null
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                          Expanded(child: form),
+                          const SizedBox(width: 24),
+                          Expanded(child: actions),
+                        ])
+                  : Column(children: [
+                      if (entry != null) ...[entry, const SizedBox(height: 12)],
+                      form,
+                      if (widget.onShare != null) ...[
+                        const SizedBox(height: 12),
+                        _shareService(),
                       ],
-                    ),
-                    child: _buildRemoteIDTextField(),
-                  ),
-                  if (widget.onShare != null) ...[
-                    const SizedBox(height: 12),
-                    _shareService(),
-                  ],
-                ],
-              ),
+                    ]),
             ),
           ],
         ),
@@ -411,14 +460,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
           children: [
             MobileHeader(
               title: translate('My devices'),
-              actions: [
-                IconButton(
-                  tooltip: translate('All devices'),
-                  icon: const Icon(Icons.grid_view_rounded),
-                  onPressed: _openLibrary,
-                ),
-                ...widget.appBarActions,
-              ],
+              actions: widget.appBarActions,
             ),
             Expanded(
               child: RefreshIndicator(
@@ -480,7 +522,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
       if (peers.isEmpty) return const [];
       return [
         MobileDeviceGroup(
-            key: ValueKey(title),
+            key: PageStorageKey(title),
             title: translate(title),
             count: peers.length,
             initiallyExpanded: title != 'Offline devices' || online.isEmpty,
@@ -530,7 +572,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
       ];
     }
 
-    final viewer = desktopViewerBuilder;
+    final entry = _computerEntry();
     final empty = owned.isEmpty && recent.isEmpty && saved.isEmpty;
     return CustomScrollView(
       key: PageStorageKey('mobile-devices-$account'),
@@ -545,16 +587,44 @@ class _ConnectionPageState extends State<ConnectionPage> {
                   if (!bind.isCustomClient() && !isIOS)
                     Obx(() => _buildUpdateUI(stateGlobal.updateUrl.value)),
                   if (widget.onShare != null) _shareService(activeOnly: true),
-                  if (viewer != null &&
-                      (isAndroid || isIOS) &&
-                      !bind.isDisableAccount())
-                    MobileAction(
-                      icon: Icons.desktop_windows_outlined,
-                      title: translate('View a Windows PC'),
-                      subtitle: translate('Same site account · View only'),
-                      onTap: () => Navigator.of(context)
-                          .push(MaterialPageRoute<void>(builder: viewer)),
+                  if (entry != null) ...[
+                    entry,
+                    const SizedBox(height: 10),
+                  ],
+                  Row(children: [
+                    Expanded(
+                      child: Text('RustDesk ID',
+                          style: TextStyle(
+                            fontSize: 16,
+                            color: colors.ink,
+                            fontWeight: FontWeight.w500,
+                          )),
                     ),
+                    Expanded(
+                        child: Align(
+                            alignment: AlignmentDirectional.centerEnd,
+                            child: TextButton(
+                              style: TextButton.styleFrom(
+                                foregroundColor: colors.dark
+                                    ? const Color(0xff8bb7ff)
+                                    : const Color(0xff205fc9),
+                                padding:
+                                    const EdgeInsetsDirectional.only(start: 10),
+                              ),
+                              onPressed: _openLibrary,
+                              child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                        child: Text(translate('All devices'),
+                                            textAlign: TextAlign.end,
+                                            style:
+                                                const TextStyle(fontSize: 13))),
+                                    const Icon(Icons.chevron_right_rounded,
+                                        size: 18),
+                                  ]),
+                            ))),
+                  ]),
                   if (loading)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 10),
@@ -575,7 +645,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                       padding: const EdgeInsets.only(top: 10),
                       child: MobileAction(
                         icon: Icons.swap_horiz_rounded,
-                        title: translate('Start assistance'),
+                        title: translate('Connect by ID'),
                         subtitle: 'RustDesk · ${translate('Enter Remote ID')}',
                         onTap: widget.onAssist!,
                       ),
@@ -587,17 +657,6 @@ class _ConnectionPageState extends State<ConnectionPage> {
             ...section('Offline devices', offline, PeerTabIndex.group),
             ...section('Recent connections', recent, PeerTabIndex.recent),
             ...section('Favorite devices', saved, PeerTabIndex.fav),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: TextButton.icon(
-                  icon: const Icon(Icons.grid_view_rounded, size: 16),
-                  label: Text(translate('All devices')),
-                  style: TextButton.styleFrom(foregroundColor: colors.primary),
-                  onPressed: _openLibrary,
-                ),
-              ),
-            ),
           ]),
         ),
       ],
@@ -614,17 +673,28 @@ class _ConnectionPageState extends State<ConnectionPage> {
   }
 
   void onFocusChanged() {
-    _idEmpty.value = _idEditingController.text.isEmpty;
-    if (_idFocusNode.hasFocus) {
-      if (_allPeersLoader.needLoad) {
-        _allPeersLoader.getAllPeers();
-      }
+    final controller =
+        widget.assistance == null ? _idEditingController : _idController;
+    _idEmpty.value = controller.text.isEmpty;
+    if (!_idFocusNode.hasFocus) return;
+    if (_allPeersLoader.needLoad) _allPeersLoader.getAllPeers();
+    controller.selection =
+        TextSelection(baseOffset: 0, extentOffset: controller.text.length);
+  }
 
-      final textLength = _idEditingController.value.text.length;
-      // Select all to facilitate removing text, just following the behavior of address input of chrome.
-      _idEditingController.selection =
-          TextSelection(baseOffset: 0, extentOffset: textLength);
-    }
+  Iterable<Peer> _matches(String text) {
+    final query = int.tryParse(trimID(text)) != null
+        ? trimID(text)
+        : text.trim().toLowerCase();
+    if (query.isEmpty) return const [];
+    return _allPeersLoader.peers.where((peer) =>
+        peer.id != '...' &&
+        peer.id.isNotEmpty &&
+        peer.id != _localId &&
+        (peer.id.toLowerCase().contains(query) ||
+            peer.username.toLowerCase().contains(query) ||
+            peer.hostname.toLowerCase().contains(query) ||
+            peer.alias.toLowerCase().contains(query)));
   }
 
   /// UI for software update.
@@ -683,22 +753,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
           );
           _autocompleteOpts = [emptyPeer];
         } else {
-          String textWithoutSpaces = textEditingValue.text.replaceAll(" ", "");
-          if (int.tryParse(textWithoutSpaces) != null) {
-            textEditingValue = TextEditingValue(
-              text: textWithoutSpaces,
-              selection: textEditingValue.selection,
-            );
-          }
-          String textToFind = textEditingValue.text.toLowerCase();
-
-          _autocompleteOpts = _allPeersLoader.peers
-              .where((peer) =>
-                  peer.id.toLowerCase().contains(textToFind) ||
-                  peer.username.toLowerCase().contains(textToFind) ||
-                  peer.hostname.toLowerCase().contains(textToFind) ||
-                  peer.alias.toLowerCase().contains(textToFind))
-              .toList();
+          _autocompleteOpts = _matches(textEditingValue.text).toList();
           _allPeersLoader.queryOnlines(_autocompleteOpts);
         }
         return _autocompleteOpts;
@@ -713,54 +768,6 @@ class _ConnectionPageState extends State<ConnectionPage> {
         if (fieldTextEditingController.text != _idController.text) {
           updateTextAndPreserveSelection(
               fieldTextEditingController, _idController.text);
-        }
-        if (widget.assistance != null) {
-          final colors = MobilePalette.of(context);
-          return TextField(
-            controller: fieldTextEditingController,
-            focusNode: fieldFocusNode,
-            autocorrect: false,
-            enableSuggestions: false,
-            keyboardType: TextInputType.visiblePassword,
-            inputFormatters: [IDTextInputFormatter()],
-            textInputAction: TextInputAction.go,
-            onChanged: (text) => _idController.id = text,
-            onSubmitted: (_) => onConnect(),
-            style: TextStyle(color: colors.ink, fontSize: 16, height: 1.25),
-            cursorColor: colors.primary,
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: colors.subtle,
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide.none,
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide.none,
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-                borderSide: BorderSide(color: colors.primary),
-              ),
-              hintText: translate('Enter Remote ID'),
-              hintStyle: TextStyle(fontSize: 15, color: colors.muted),
-              suffixIcon: Obx(() => _idEmpty.value
-                  ? const SizedBox.shrink()
-                  : IconButton(
-                      onPressed: () {
-                        _idController.clear();
-                        fieldTextEditingController.clear();
-                        fieldFocusNode.requestFocus();
-                      },
-                      tooltip: translate('Clear'),
-                      icon: Icon(Icons.cancel_rounded,
-                          size: 18, color: colors.muted),
-                    )),
-            ),
-          );
         }
         return AutoSizeTextField(
           controller: fieldTextEditingController,
@@ -857,8 +864,20 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Search for a peer and connect to it if the id exists.
   Widget _buildRemoteIDTextField() {
     if (widget.assistance != null) {
-      return LayoutBuilder(
-          builder: (_, constraints) => _autocomplete(constraints.maxWidth));
+      return MobilePartnerField(
+        controller: _idController,
+        focusNode: _idFocusNode,
+        hint: translate('Enter Remote ID'),
+        clearLabel: translate('Clear'),
+        onSubmit: onConnect,
+        matches: (value) => _matches(value).map((peer) => (
+              id: peer.id,
+              name: peer.alias.isEmpty ? peer.hostname : peer.alias,
+              online: peer.online,
+            )),
+        onChanged: (value) =>
+            _allPeersLoader.queryOnlines(_matches(value).take(5)),
+      );
     }
     final theme = Theme.of(context);
     final accent = connectionAccent(theme);

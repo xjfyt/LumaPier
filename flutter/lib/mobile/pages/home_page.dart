@@ -54,6 +54,7 @@ class HomePageState extends State<HomePage> {
 
   Future<void> showChat(BuildContext context) async {
     if (!_canHost || _chatOpen) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     _chatOpen = true;
     final chat = gFFI.chatModel;
     chat.hideChatIconOverlay();

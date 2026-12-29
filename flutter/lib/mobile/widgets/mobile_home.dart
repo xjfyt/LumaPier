@@ -156,6 +156,159 @@ class MobileHeader extends StatelessWidget {
   }
 }
 
+/// One action opens the site account flow. Modes and incoming invitations
+/// are chosen only after signing in, never inferred from a legacy device ID.
+class MobileComputerEntry extends StatelessWidget {
+  const MobileComputerEntry({
+    super.key,
+    required this.title,
+    required this.modes,
+    required this.transport,
+    required this.onTap,
+    this.signInHint,
+    this.receiveHint,
+  });
+
+  final String title;
+  final String modes;
+  final String transport;
+  final VoidCallback onTap;
+  final String? signInHint;
+  final String? receiveHint;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = MobilePalette.of(context);
+    final accent =
+        colors.dark ? const Color(0xff8bb7ff) : const Color(0xff205fc9);
+    final compact = MediaQuery.textScalerOf(context).scale(13) * 11 + 144 >
+        MediaQuery.sizeOf(context).width;
+    final heading = Row(children: [
+      Container(
+        width: compact ? 30 : 42,
+        height: compact ? 30 : 42,
+        decoration: BoxDecoration(
+          color: colors.primary,
+          borderRadius: BorderRadius.circular(compact ? 8 : 12),
+        ),
+        child: Icon(Icons.desktop_windows_rounded,
+            color: Colors.white, size: compact ? 18 : 24),
+      ),
+      SizedBox(width: compact ? 8 : 12),
+      Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(title,
+                    style: TextStyle(
+                        fontSize: 17,
+                        height: 22 / 17,
+                        fontWeight: FontWeight.w600,
+                        color: colors.ink)),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.primary.withOpacity(.1),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    child: Text(transport,
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 14 / 11,
+                          color: accent,
+                          fontWeight: FontWeight.w500,
+                        )),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Text(modes,
+                style: TextStyle(
+                  color: colors.ink,
+                  fontSize: 13,
+                  height: 18 / 13,
+                )),
+          ],
+        ),
+      ),
+    ]);
+    Widget hint(IconData icon, String label) => Row(children: [
+          Icon(icon, size: 15, color: colors.muted),
+          const SizedBox(width: 7),
+          Expanded(
+              child: Text(label,
+                  style: TextStyle(
+                    color: colors.muted,
+                    fontSize: 12,
+                    height: 17 / 12,
+                  ))),
+        ]);
+    final details = Column(children: [
+      if (signInHint != null) hint(Icons.account_circle_outlined, signInHint!),
+      if (receiveHint != null) ...[
+        const SizedBox(height: 5),
+        hint(Icons.phone_android_rounded, receiveHint!),
+      ],
+    ]);
+    final arrow = Icon(Icons.chevron_right_rounded,
+        color: accent, size: compact ? 18 : 24);
+    return Semantics(
+      button: true,
+      child: Material(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: Ink(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [
+                colors.primary.withOpacity(colors.dark ? .18 : .09),
+                colors.primary.withOpacity(.01)
+              ],
+            ),
+          ),
+          child: InkWell(
+            onTap: onTap,
+            child: LayoutBuilder(builder: (context, constraints) {
+              final split = signInHint != null &&
+                  constraints.maxWidth >= 680 &&
+                  MediaQuery.textScalerOf(context).scale(17) <= 22;
+              return Padding(
+                padding: compact
+                    ? const EdgeInsets.all(12)
+                    : const EdgeInsetsDirectional.fromSTEB(16, 16, 12, 16),
+                child: Column(children: [
+                  Row(children: [
+                    Expanded(child: heading),
+                    if (split) ...[
+                      const SizedBox(width: 20),
+                      Expanded(child: details),
+                    ],
+                    const SizedBox(width: 6),
+                    arrow,
+                  ]),
+                  if (!split && signInHint != null) ...[
+                    const SizedBox(height: 14),
+                    details,
+                  ],
+                ]),
+              );
+            }),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class MobileDeviceGroup extends StatefulWidget {
   const MobileDeviceGroup({
     super.key,
@@ -174,7 +327,23 @@ class MobileDeviceGroup extends StatefulWidget {
 }
 
 class _MobileDeviceGroupState extends State<MobileDeviceGroup> {
-  late bool expanded = widget.initiallyExpanded;
+  late bool expanded;
+
+  @override
+  void initState() {
+    super.initState();
+    final saved = widget.key is PageStorageKey
+        ? PageStorage.maybeOf(context)?.readState(context)
+        : null;
+    expanded = saved is bool ? saved : widget.initiallyExpanded;
+  }
+
+  void _toggle() {
+    setState(() => expanded = !expanded);
+    if (widget.key is PageStorageKey) {
+      PageStorage.maybeOf(context)?.writeState(context, expanded);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -183,27 +352,30 @@ class _MobileDeviceGroupState extends State<MobileDeviceGroup> {
       SliverToBoxAdapter(
         child: Material(
           color: Colors.transparent,
-          child: InkWell(
-            onTap: () => setState(() => expanded = !expanded),
-            borderRadius: BorderRadius.circular(8),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 46),
-              child: Row(children: [
-                Expanded(
-                    child: Text('${widget.title}  ${widget.count}',
-                        style: TextStyle(
-                            fontSize: 13,
-                            height: 18 / 13,
-                            color: colors.muted))),
-                AnimatedRotation(
-                  turns: expanded ? .5 : 0,
-                  duration: Duration(
-                      milliseconds:
-                          MediaQuery.disableAnimationsOf(context) ? 0 : 180),
-                  child: Icon(Icons.keyboard_arrow_down_rounded,
-                      color: colors.muted, size: 20),
-                ),
-              ]),
+          child: Semantics(
+            expanded: expanded,
+            child: InkWell(
+              onTap: _toggle,
+              borderRadius: BorderRadius.circular(8),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 46),
+                child: Row(children: [
+                  Expanded(
+                      child: Text('${widget.title}  ${widget.count}',
+                          style: TextStyle(
+                              fontSize: 13,
+                              height: 18 / 13,
+                              color: colors.muted))),
+                  AnimatedRotation(
+                    turns: expanded ? .5 : 0,
+                    duration: Duration(
+                        milliseconds:
+                            MediaQuery.disableAnimationsOf(context) ? 0 : 180),
+                    child: Icon(Icons.keyboard_arrow_down_rounded,
+                        color: colors.muted, size: 20),
+                  ),
+                ]),
+              ),
             ),
           ),
         ),
@@ -286,6 +458,9 @@ class MobileDeviceTile extends StatelessWidget {
     // A null label means no presence information. The empty string is
     // reserved for a confirmed offline device.
     final offline = online == '';
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = !vertical &&
+        width < 220 + MediaQuery.textScalerOf(context).scale(12) * 7;
     final title = Text(
       name,
       maxLines: 1,
@@ -297,10 +472,14 @@ class MobileDeviceTile extends StatelessWidget {
         fontWeight: FontWeight.w400,
       ),
     );
+    final star =
+        Icon(Icons.star_rounded, color: Colors.amber.shade700, size: 18);
     final cover = Stack(
       fit: StackFit.expand,
       children: [
         CustomPaint(painter: _DeviceCover(seed, offline)),
+        if (compact && favorite)
+          PositionedDirectional(bottom: 4, end: 4, child: star),
         if (online != null && !offline)
           PositionedDirectional(
             start: 4,
@@ -352,9 +531,8 @@ class MobileDeviceTile extends StatelessWidget {
     );
     final arrow =
         Icon(Icons.chevron_right_rounded, color: colors.muted, size: 20);
-    final star =
-        Icon(Icons.star_rounded, color: Colors.amber.shade700, size: 18);
-    return Material(
+    return MergeSemantics(
+        child: Material(
       color: colors.surface,
       borderRadius: BorderRadius.circular(10),
       clipBehavior: Clip.antiAlias,
@@ -379,11 +557,10 @@ class MobileDeviceTile extends StatelessWidget {
             Row(children: [
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 124),
-                child: SizedBox(
-                    width: MediaQuery.sizeOf(context).width * .34,
-                    child: cover),
+                child:
+                    SizedBox(width: compact ? 68 : width * .34, child: cover),
               ),
-              const SizedBox(width: 16),
+              SizedBox(width: compact ? 10 : 16),
               Expanded(
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -405,13 +582,13 @@ class MobileDeviceTile extends StatelessWidget {
                                   color: colors.muted)),
                         ),
                       ],
-                      if (favorite) star,
+                      if (favorite && !compact) star,
                     ]),
                   ],
                 ),
               ),
               Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 12),
                   child: arrow),
             ]),
           Material(
@@ -420,7 +597,7 @@ class MobileDeviceTile extends StatelessWidget {
           ),
         ],
       ),
-    );
+    ));
   }
 }
 
