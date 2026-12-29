@@ -4,7 +4,7 @@
 > **维护提示** — 新增、迁移或停用编号文档时，同步更新本索引。<br>
 > **最后验证** — 2026-12-29（本地开发版与 v0.1.3 正式包分开记录）
 
-**本地开发版**　[本轮改动](08-progress/01-changelog.md)涵盖桌面、手机与连接恢复。手机从「我的设备」打开「观看 Windows 电脑」，登录配套开发版站点。首期只看本人电脑，开通条件与验证范围见[移动观看约定](10-developer-api/01-client.md)。已发布的 v0.1.3 附件未变更。
+**本地开发版**　手机从「连接电脑」进入，同账号下可观看或操作 Windows，也能用作只读无线副屏。Windows 可向已开启接听的 Android 发起协助。详见[操作步骤和选路条件](10-developer-api/01-client.md)与[本轮验证](08-progress/01-changelog.md)。已发布的 v0.1.3 附件未变更。
 
 **在电脑间连接**　请先升级服务端，再将参与连接的电脑都升级到桌面版 v0.1.3。按[下载指南](02-getting-started/01-download.md)选包。登录同一站点和账号后，查看「我的设备」或在「开始协助」复制本机 ID。保持登录、设备工具、控制中心、系统权限及故障排查见[桌面使用说明](../desktop-gpui/README.md)。
 
@@ -33,7 +33,7 @@
 ## 二、来源与历史
 
 - [RustDesk 基线与官方便携程序](07-inspired/projects/rustdesk.md)记录源码、运行版本、上游入口与画质控制参考。
-- [OpenRemote](07-inspired/projects/open-remote.md)记录桌面与手机交互、本人电脑观看和弱网关键帧预算的参考范围。
+- [OpenRemote](07-inspired/projects/open-remote.md)记录桌面与手机交互、双向协助和副屏和弱网关键帧预算的参考范围。
 - [Windows 硬件编码离线验证](../desktop-gpui/tools/mf-probe/README.md)记录合成画面、硬件编解码边界和码率实测。
 - [TailRemote 会话码率](07-inspired/projects/tailremote.md)与 [KuKu Remote 网络配置](07-inspired/projects/kuku-remote.md)分别记录传输反馈和按路径设置带宽的源码参考。
 - [ICE 候选配对](07-inspired/projects/ice.md)与 [Tailscale 路径判断](07-inspired/projects/tailscale.md)说明跨子网握手与中转位置的区别。
