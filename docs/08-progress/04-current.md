@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 新版原生客户端回归范围与历次构建证据<br>
 > **对应代码** — [被控端权限](../../src/server/managed_permissions.rs)、[连接入口](../../flutter/lib/desktop/pages/connection_page.dart)、[Windows 启动器](../../tools/lumapier-windows/Window.xaml)、[制品验收](../../.github/scripts/verify_source.py)、[发布检查](../../tools/github-release.py)<br>
 > **维护提示** — 源码构建结束、独立验收完成或发布候选版本变化时，按提交和运行编号补记证据与未覆盖项。<br>
-> **最后验证** — 2026-12-29（桌面正式版三平台构建和公开下载核验，历史验收按原日期）
+> **最后验证** — 2026-12-29（桌面正式版与移动预发行版的构建、验收及公开下载核验，历史验收按原日期）
 
 Windows 安装、设备首页与登录改动见第九节。第十节保留桌面工程的历史检查。最新 Windows 直连、画质、连续滚动及断线关闭对照见[双机实测](07-desktop-lab.md)。
 
@@ -422,5 +422,13 @@ macOS 仅独立检查 Rust 缓冲区逻辑，未用 Apple SDK 编译 Objective-C
 在本地 Windows 上，默认配置通过 384 项，启用 `office-observer` 后通过 390 项，两轮各有 13 项未运行。覆盖设备搜索、分组恢复等操作。各轮配置的用例有重叠，不能累加为不同的测试。
 
 发布前核对三份工作流归档、平台清单和桌面包。发布后从公开发行页取回[总清单](https://github.com/xjfyt/LumaPier/releases/download/v0.1.4/SHA256SUMS)与五个安装文件，逐个核对字节数、SHA-256 和归档完整性。未覆盖安装用户电脑，也未复测实体双机和虚拟显示器热插拔。参阅[升级说明](10-release-014.md)和[服务端发行页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.4)。
+
+### 17、v0.1.4-beta.1 移动端预发行版
+
+[移动构建 #52488603075](https://github.com/xjfyt/LumaPier/actions/runs/52488603075) 与桌面正式版共用 [886c79f6142d](https://github.com/xjfyt/LumaPier/commit/886c79f6142d13bf6c74201b66a4013891e49021) 的源码。Flutter 测试在托管环境通过 410 项、跳过 2 项，本地 Windows 通过 409 项、跳过 3 项。两轮用例重叠。交互回归覆盖分段设备号搜索、双指右击、缩放取消及等待邀请时复制编号。
+
+[独立验收 #52496331020](https://github.com/xjfyt/LumaPier/actions/runs/52496331020) 核对四份 Android 测试签名包的来源、架构、包名、版本、签名和摘要。x64 与通用版还在离线 Android 14 模拟器上完成安装、前台保持、返回桌面后恢复、冷启动和卸载。启动过程中未检测到控制服务。iOS 仅检查未签名的 arm64 真机包结构和版本。
+
+[主分支预检](https://github.com/xjfyt/LumaPier/actions/runs/52496838684)通过后，在[发布作业](https://github.com/xjfyt/LumaPier/actions/runs/52496948974)再次验收并发布[移动预发行版](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.4-beta.1)。从发行页核对八份公开附件，复算包体摘要，核对构建来源。桌面 v0.1.4 保持为最新正式版。真机双向远控、实际网络切换和虚拟副屏热插拔仍需单独验证。参阅[手机安装与连接说明](11-beta1.md)。
 
 [beta.11](06-beta11.md) · [历史变更记录](01-changelog.md) · [beta.10](05-beta10.md) · [历史 beta.9](03-beta9.md) · [返回文档中心](../README.md)

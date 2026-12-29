@@ -10,7 +10,7 @@
 
 **桌面 v0.1.4**　参阅[版本说明](08-progress/10-release-014.md)、[上版说明](08-progress/08-release-013.md)与[已知问题和规避办法](08-progress/09-known-issues.md)。局域网和 Tailscale 选路、接收反馈、区域更新、滚动复用及视频恢复见[会话协议与回退规则](10-developer-api/01-client.md)。[回归记录](08-progress/04-current.md)保留各阶段的测试条件和本版公开附件的核验结果。
 
-**移动端 v0.1.4-beta.1**　[安装与操作说明](08-progress/11-beta1.md)列出四份 Android 测试包和未签名的 iOS 开发包，说明手机和 Windows 互连所需的授权。
+**[移动端 v0.1.4-beta.1](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.4-beta.1)**　[安装与操作说明](08-progress/11-beta1.md)列出四份 Android 测试包和未签名的 iOS 开发包，说明手机和 Windows 互连所需的授权。
 
 ## 一、按需要阅读
 

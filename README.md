@@ -1,6 +1,6 @@
 # LumaPier 客户端
 
-[桌面版 v0.1.4](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.4) · [桌面使用与构建](desktop-gpui/README.md) · [移动端构建与验收](docs/06-build/02-source.md) · [服务端和管理台](https://github.com/xjfyt/LumaPierServer) · [文档中心](docs/README.md) · [开源许可](LICENCE)
+[桌面版 v0.1.4](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.4) · [桌面使用与构建](desktop-gpui/README.md) · [移动端 v0.1.4-beta.1](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.4-beta.1) · [服务端和管理台](https://github.com/xjfyt/LumaPierServer) · [文档中心](docs/README.md) · [开源许可](LICENCE)
 
 LumaPier 是基于 RustDesk 的开源远程桌面项目。桌面应用使用独立的 Rust 工作区。登录后可查看本人设备、收藏常用设备或发起协助。
 
@@ -44,7 +44,9 @@ Windows 和 macOS 可接受协助，Linux 可发起连接。三者都可收发�
 
 ## 三、移动端与历史版本
 
-移动端单独预发行。配套移动版可请求观看、操作同账号的 Windows 电脑，或作为只读副屏。Android 主动开启接听后，也可以由 Windows 请求观看或控制手机。每次请求都需要对端同意。详见[手机连接与授权](docs/10-developer-api/01-client.md)。
+从[移动端发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.4-beta.1)下载对应架构的测试包。不清楚 Android 架构时可选[通用 APK](https://github.com/xjfyt/LumaPier/releases/download/v0.1.4-beta.1/LumaPier-android-universal-886c79f6142d.apk)。安装与接听步骤见[移动端说明](docs/08-progress/11-beta1.md)。
+
+配套移动版可请求观看、操作同账号的 Windows 电脑，或作为只读副屏。Android 主动开启接听后，也可以由 Windows 请求观看或控制手机。每次请求都需要对端同意。详见[手机连接与授权](docs/10-developer-api/01-client.md)。
 
 [移动构建](.github/workflows/lumapier-source.yml)生成使用临时测试签名的 Android APK 和未签名的 iOS IPA，后者无法直接安装到真机。请按[构建与验收指南](docs/06-build/02-source.md)核对来源与摘要。
 
@@ -69,4 +71,3 @@ Windows 和 macOS 可接受协助，Linux 可发起连接。三者都可收发�
 > **状态** — CURRENT · 现行客户端说明<br>
 > **维护提示** — 发布版本、平台支持、启动方式或签名范围变化时同步更新首页和下载指南。<br>
 > **最后验证** — 2026-12-26（v0.1.3 源码、打包流程和 Windows 双机实测范围）
-

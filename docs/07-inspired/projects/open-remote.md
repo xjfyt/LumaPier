@@ -1,6 +1,6 @@
 # OpenRemote 的设备界面、会话操作与发送预算
 
-> **状态** — CURRENT · 客户端开发版源码对照<br>
+> **状态** — CURRENT · 桌面 v0.1.4 与移动端 v0.1.4-beta.1 源码对照<br>
 > **对应代码** — [桌面样式](../../../desktop-gpui/src/ui.rs) · [手机导航](../../../flutter/lib/mobile/pages/home_page.dart) · [关键帧实验](../../../desktop-gpui/src/live/avc/motion/idr.rs)<br>
 > **维护提示** — 更换参考版本、修改页面布局、观看权限或编码器切换条件时复核。<br>
 > **最后验证** — 2026-12-29（本地源码，未运行 OpenRemote）

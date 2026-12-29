@@ -7,7 +7,7 @@
 
 **使用桌面版 v0.1.4**　先由管理员备份并升级站点，再按[下载和安装说明](02-getting-started/01-download.md)选择系统和架构。在「设置 → 网络」核对站点，再登录账号。若只看到本机，请逐台确认版本、站点和账号。在「开始协助」可以查看本机 ID、输入对方 ID 或选常用设备回填编号。核对后选择「仅观看」或「请求控制」。保持登录、文件传输、快速启动和连接质量说明见[桌面使用说明](../desktop-gpui/README.md)。
 
-**搭配手机使用**　移动端单独预发行，Android 使用测试签名，iOS 未签名。用手机操作 Windows、把平板作为只读副屏、从 Windows 连接 Android 的要求见[手机连接与授权](10-developer-api/01-client.md)。
+**搭配手机使用**　可下载[配套的移动预发行版](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.4-beta.1)，Android 使用测试签名，iOS 未签名。用手机操作 Windows、把平板作为只读副屏、从 Windows 连接 Android 的要求见[手机连接与授权](10-developer-api/01-client.md)。
 
 **使用独立 Windows 启动器**　下文对应 `LumaPier-Windows-x64.zip`。选择服务器后，登录、地址簿和远程桌面仍在官方 RustDesk 1.5.5 窗口中使用。服务端和管理台由 [LumaPierServer](https://github.com/xjfyt/LumaPierServer) 提供。
 

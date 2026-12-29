@@ -48,10 +48,10 @@
 
 ### 2、配套移动预发行版
 
-在[全部发行记录](https://github.com/xjfyt/LumaPier/releases)中单独查找移动端 `v0.1.4-beta.1`，以实际发布的附件为准。桌面正式包不含手机应用。移动包请按该预发行版自己的 `SHA256SUMS` 和 `BUILDINFO.json` 检查摘要与构建来源。Android APK 使用临时测试签名，可能无法覆盖安装旧版。iOS IPA 未签名，不能直接安装到真机。
+[移动端 v0.1.4-beta.1](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.4-beta.1) 提供四种 Android APK 和一份 iOS IPA。按[移动版选包说明](../08-progress/11-beta1.md)选择架构，或直接下载 [Android 通用 APK](https://github.com/xjfyt/LumaPier/releases/download/v0.1.4-beta.1/LumaPier-android-universal-886c79f6142d.apk)。桌面正式包不含手机应用。移动包请按该预发行版自己的 `SHA256SUMS` 和 `BUILDINFO.json` 检查摘要与构建来源。Android APK 使用临时测试签名，可能无法覆盖安装旧版。iOS IPA 未签名，不能直接安装到真机。
 
-- **手机连接 Windows**　手机从「连接电脑」登录同一 HTTPS 站点和账号，点电脑名称选择观看、操作或只读副屏。使用副屏需有独立扩展屏或已安装兼容的虚拟屏驱动。
-- **Windows 连接 Android**　手机先打开「允许电脑连接」，在等待页复制本机 ID 并保持前台。电脑在「开始协助」输入该 ID，核对后选择模式。每次请求都需手机确认。仅观看无需开启无障碍输入服务。
+- **手机连接 Windows**　手机从「连接电脑」登录同一 HTTPS 站点和账号，点电脑名称选择观看、操作或只读副屏。副屏仅显示电脑选定的独立扩展屏。新建虚拟副屏需先启用 RustDeskIddDriver。
+- **Windows 连接 Android**　手机登录后退出搜索，在「我的电脑」打开「允许电脑连接」，复制本机 ID 并保持接听页在前台。电脑在「开始协助」输入该 ID，核对后选择模式。每次请求都需手机确认，通知可用后再接受系统屏幕共享请求。控制还需 Android 7 及以上、整屏共享和无障碍服务 LumaPier Input。
 
 以上功能需配套的 Windows 桌面端和站点。真机双向控制和虚拟屏插拔尚未完整验证，具体授权与限制见[手机连接与无线副屏](../10-developer-api/01-client.md)。
 
