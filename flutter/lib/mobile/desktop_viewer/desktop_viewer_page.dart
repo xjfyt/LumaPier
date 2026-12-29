@@ -1,15 +1,24 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 
 import '../widgets/mobile_palette.dart';
+import 'android_host/android_host_page.dart';
 import 'desktop_viewer_service.dart';
-import 'viewer_picture.dart';
+import 'viewer_session.dart';
 
-/// A separate account and a view-only session, scoped to this route.
+/// Desktop registration is separate from the legacy mobile account.
 class DesktopViewerPage extends StatefulWidget {
   const DesktopViewerPage(
-      {super.key, this.initialSite = '', this.createService});
+      {super.key,
+      this.initialSite = '',
+      this.allowHost = false,
+      this.setAwake,
+      this.createService});
 
   final String initialSite;
+  final bool allowHost;
+  final void Function(UniqueKey, bool)? setAwake;
   final DesktopViewerService Function()? createService;
 
   @override
@@ -23,16 +32,31 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
   final _account = TextEditingController();
   final _password = TextEditingController();
   final _code = TextEditingController();
+  final _awakeKey = UniqueKey();
+  bool _awake = false;
+
+  void _syncAwake() {
+    _setAwake(_service.phase == ViewerPhase.watching && _service.frame != null);
+  }
+
+  void _setAwake(bool active) {
+    if (_awake == active) return;
+    _awake = active;
+    widget.setAwake?.call(_awakeKey, active);
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _service.addListener(_syncAwake);
+    _syncAwake();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
+      if (_service.controlling) _service.release();
       _service.background();
       _password.clear();
       _code.clear();
@@ -42,6 +66,8 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _service.removeListener(_syncAwake);
+    _setAwake(false);
     _service.dispose();
     _site.dispose();
     _account.dispose();
@@ -74,61 +100,61 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
           final colors = MobilePalette.of(context);
           final verify = _service.phase == ViewerPhase.verification;
           final directory = _service.phase == ViewerPhase.directory;
-          final session =
-              !verify && !directory && _service.phase != ViewerPhase.signedOut;
+          if (!verify &&
+              !directory &&
+              _service.phase != ViewerPhase.signedOut) {
+            return ViewerSession(
+              key: ValueKey(_service.generation),
+              service: _service,
+            );
+          }
           return PopScope<void>(
-            canPop: !session && !verify,
+            canPop: !verify,
             onPopInvokedWithResult: (popped, _) {
               if (popped) return;
-              if (session) _service.stop();
               if (verify) _cancelVerification();
             },
-            child: session
-                ? _WatchScreen(service: _service)
-                : Scaffold(
-                    backgroundColor: colors.background,
-                    appBar: AppBar(
-                      backgroundColor: colors.background,
-                      foregroundColor: colors.ink,
-                      elevation: 0,
-                      leading: verify
-                          ? BackButton(onPressed: _cancelVerification)
-                          : null,
-                      title: Text(
-                          verify
-                              ? '两步验证'
-                              : directory
-                                  ? '我的电脑'
-                                  : '观看电脑',
-                          style: TextStyle(color: colors.ink, fontSize: 18)),
-                      actions: directory
-                          ? [
-                              IconButton(
-                                tooltip: '刷新设备',
-                                onPressed:
-                                    _service.busy ? null : _service.refresh,
-                                icon: const Icon(Icons.refresh_rounded),
-                              ),
-                              IconButton(
-                                tooltip: '退出观看账号',
-                                onPressed: _service.signOut,
-                                icon: const Icon(Icons.logout_rounded),
-                              ),
-                            ]
-                          : null,
-                    ),
-                    body: SafeArea(
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 560),
-                          child: directory
-                              ? _directory(colors)
-                              : _login(colors, verify),
+            child: Scaffold(
+              backgroundColor: colors.background,
+              appBar: AppBar(
+                backgroundColor: colors.background,
+                foregroundColor: colors.ink,
+                elevation: 0,
+                leading:
+                    verify ? BackButton(onPressed: _cancelVerification) : null,
+                title: Text(
+                    verify
+                        ? '两步验证'
+                        : directory
+                            ? '我的电脑'
+                            : '连接电脑',
+                    style: TextStyle(color: colors.ink, fontSize: 18)),
+                actions: directory
+                    ? [
+                        IconButton(
+                          tooltip: '刷新设备',
+                          onPressed: _service.busy ? null : _service.refresh,
+                          icon: const Icon(Icons.refresh_rounded),
                         ),
-                      ),
-                    ),
+                        IconButton(
+                          tooltip: '退出登录',
+                          onPressed: _service.signOut,
+                          icon: const Icon(Icons.logout_rounded),
+                        ),
+                      ]
+                    : null,
+              ),
+              body: SafeArea(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 560),
+                    child:
+                        directory ? _directory(colors) : _login(colors, verify),
                   ),
+                ),
+              ),
+            ),
           );
         },
       );
@@ -166,7 +192,7 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
         Text(
           verify
               ? (_service.totp ? '请输入验证器中的动态码' : '请输入邮箱收到的验证码')
-              : '请使用与 Windows 电脑相同的站点和账号登录。手机仅能观看，离开此页后需重新登录。',
+              : '使用电脑上的站点和账号登录，即可观看、操作 Windows 电脑或把本机用作副屏。离开此页后需重新登录。',
           style: TextStyle(color: colors.muted, height: 1.5),
         ),
         const SizedBox(height: 22),
@@ -242,18 +268,67 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                      color: colors.ink, fontWeight: FontWeight.w600)),
+                      color: colors.ink,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 18)),
+              const SizedBox(height: 4),
               Text(_service.site,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: colors.muted)),
               const SizedBox(height: 14),
+              if (Platform.isAndroid && widget.allowHost)
+                Material(
+                  color: colors.surface,
+                  borderRadius: BorderRadius.circular(16),
+                  clipBehavior: Clip.antiAlias,
+                  child: ListTile(
+                    enabled: !_service.busy && !_service.hosting,
+                    leading: Icon(Icons.phone_android_rounded,
+                        color: colors.primary),
+                    minLeadingWidth: 24,
+                    horizontalTitleGap: 12,
+                    title: const Text('允许电脑连接'),
+                    subtitle: const Text('同账号电脑可请求观看或操作此手机，每次都需你确认。'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => AndroidHostPage(service: _service),
+                      ),
+                    ),
+                  ),
+                ),
               if (_service.busy) const LinearProgressIndicator(),
-              if (_service.error != null) _error(),
-              if (!_service.busy &&
-                  _service.error == null &&
-                  _service.devices.isEmpty)
-                const Text('暂无 Windows 电脑。请先在电脑上登录相同的站点和账号，再下拉刷新。'),
+              if (_service.error != null)
+                Row(children: [
+                  Expanded(child: _error()),
+                  TextButton(
+                    onPressed: _service.busy ? null : _service.refresh,
+                    child: const Text('刷新'),
+                  ),
+                ])
+              else if (!_service.busy && _service.devices.isEmpty) ...[
+                const SizedBox(height: 36),
+                Icon(Icons.desktop_windows_rounded,
+                    size: 46, color: colors.muted),
+                const SizedBox(height: 12),
+                Text('还没有 Windows 电脑',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        fontWeight: FontWeight.w600, color: colors.ink)),
+                const SizedBox(height: 6),
+                Text('请先在电脑上登录相同的站点和账号。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: colors.muted)),
+                TextButton(
+                    onPressed: _service.refresh, child: const Text('重新加载')),
+              ],
+              if (online.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text('操作和副屏需新版电脑端确认。副屏模式不发送键鼠输入。',
+                      style: TextStyle(color: colors.muted, fontSize: 13)),
+                ),
             ]),
           ),
           for (final group in [online, offline])
@@ -269,148 +344,94 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
               ),
               SliverList.builder(
                 itemCount: group.length,
-                itemBuilder: (_, index) {
-                  final device = group[index];
-                  return Card(
-                    color: colors.surface,
-                    elevation: 0,
-                    margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(16)),
-                    clipBehavior: Clip.antiAlias,
-                    child: ListTile(
-                      enabled: device.online && !_service.busy,
-                      onTap: () => _service.watch(device),
-                      minLeadingWidth: 24,
-                      horizontalTitleGap: 12,
-                      leading: Icon(Icons.desktop_windows_outlined,
-                          color: device.online ? colors.primary : colors.muted),
-                      title: Text(device.name,
-                          maxLines: 1, overflow: TextOverflow.ellipsis),
-                      subtitle: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: AlignmentDirectional.centerStart,
-                        child: Text('ID  ${device.id}'),
-                      ),
-                      trailing: device.online
-                          ? Text('观看', style: TextStyle(color: colors.primary))
-                          : null,
-                    ),
-                  );
-                },
+                itemBuilder: (_, index) => _computer(colors, group[index]),
               ),
             ],
         ],
       ),
     );
   }
-}
 
-class _WatchScreen extends StatefulWidget {
-  const _WatchScreen({required this.service});
-  final DesktopViewerService service;
-
-  @override
-  State<_WatchScreen> createState() => _WatchScreenState();
-}
-
-class _WatchScreenState extends State<_WatchScreen> {
-  final _zoom = TransformationController();
-
-  @override
-  void dispose() {
-    _zoom.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final service = widget.service;
-    final landscape =
-        MediaQuery.orientationOf(context) == Orientation.landscape;
-    final ready =
-        service.phase == ViewerPhase.watching && service.frame != null;
-    final message = switch (service.phase) {
-      ViewerPhase.connecting => '正在连接电脑…',
-      ViewerPhase.waiting => '等待电脑同意观看…',
-      _ => '正在接收首帧…',
-    };
-    final axis = landscape ? Axis.vertical : Axis.horizontal;
-    return Scaffold(
-      backgroundColor: Colors.black,
-      body: SafeArea(
-        child: Flex(
-          direction: landscape ? Axis.horizontal : Axis.vertical,
-          children: [
-            Expanded(
-              child: ready
-                  ? InteractiveViewer(
-                      transformationController: _zoom,
-                      maxScale: 6,
-                      child: SizedBox.expand(
-                        child: ViewerPicture(
-                          key: ValueKey(service.target?.id),
-                          service: service,
-                        ),
-                      ),
-                    )
-                  : Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(service.target?.name ?? '',
-                              style: const TextStyle(
-                                  color: Colors.white, fontSize: 18),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis),
-                          const SizedBox(height: 8),
-                          Text(message,
-                              style: const TextStyle(color: Colors.white70)),
-                        ],
-                      ),
-                    ),
-            ),
-            Container(
-              margin: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: const Color(0xf21a2436),
-                border: Border.all(color: const Color(0x26ffffff)),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Flex(
-                direction: axis,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Tooltip(
-                    message: '仅观看',
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: landscape
-                          ? const Icon(Icons.visibility_outlined,
-                              color: Color(0xffa9cbff))
-                          : const Text('仅观看',
-                              style: TextStyle(color: Color(0xfff4f7ff))),
-                    ),
-                  ),
-                  if (ready)
-                    IconButton(
-                      tooltip: '还原画面',
-                      color: const Color(0xffa9cbff),
-                      icon: const Icon(Icons.fit_screen_rounded),
-                      onPressed: () => _zoom.value = Matrix4.identity(),
-                    ),
-                  IconButton(
-                    tooltip: ready ? '结束观看' : '取消连接',
-                    color: const Color(0xffffaaaa),
-                    icon: const Icon(Icons.close_rounded),
-                    onPressed: service.stop,
-                  ),
-                ],
-              ),
-            ),
-          ],
+  Widget _computer(MobilePalette colors, ViewerDevice device) {
+    final available = device.online && !_service.busy && !_service.hosting;
+    Widget action(String label, IconData icon, VoidCallback onTap,
+        {bool primary = false}) {
+      return Expanded(
+        child: TextButton(
+          onPressed: available ? onTap : null,
+          style: TextButton.styleFrom(
+            foregroundColor: primary ? Colors.white : colors.ink,
+            backgroundColor:
+                primary && available ? colors.primary : colors.subtle,
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            minimumSize: const Size(48, 48),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, size: 18),
+              const SizedBox(width: 5),
+              Text(label),
+            ]),
+          ),
         ),
-      ),
+      );
+    }
+
+    return Card(
+      color: colors.surface,
+      elevation: 0,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      clipBehavior: Clip.antiAlias,
+      child: Column(children: [
+        ListTile(
+          enabled: available,
+          onTap: () => _service.watch(device),
+          minLeadingWidth: 24,
+          horizontalTitleGap: 12,
+          leading: Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: device.online
+                  ? colors.primary.withOpacity(.1)
+                  : colors.subtle,
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Icon(Icons.desktop_windows_rounded,
+                color: device.online ? colors.primary : colors.muted),
+          ),
+          title: Text(device.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child: Text('ID  ${device.id}'),
+          ),
+          trailing: Icon(Icons.circle,
+              size: 10, color: device.online ? colors.online : colors.muted),
+        ),
+        if (device.online)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            child: Row(children: [
+              action('观看', Icons.visibility_outlined,
+                  () => _service.watch(device)),
+              const SizedBox(width: 6),
+              action(
+                  '操作', Icons.touch_app_rounded, () => _service.control(device),
+                  primary: true),
+              const SizedBox(width: 6),
+              action('副屏', Icons.tablet_android_rounded,
+                  () => _service.display(device)),
+            ]),
+          ),
+      ]),
     );
   }
 }

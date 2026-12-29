@@ -5,12 +5,20 @@ import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart';
 
 import 'desktop_viewer_service.dart';
+import 'viewer_touch.dart';
 
 /// Keeps remote pixels out of Flutter's shared image cache.
 class ViewerPicture extends StatefulWidget {
-  const ViewerPicture({super.key, required this.service});
+  const ViewerPicture({
+    super.key,
+    required this.service,
+    this.transform,
+    this.inputEnabled = false,
+  });
 
   final DesktopViewerService service;
+  final TransformationController? transform;
+  final bool inputEnabled;
 
   @override
   State<ViewerPicture> createState() => _ViewerPictureState();
@@ -96,6 +104,24 @@ class _ViewerPictureState extends State<ViewerPicture> {
 
   @override
   Widget build(BuildContext context) {
-    return RawImage(image: _image, fit: BoxFit.contain);
+    final image = _image;
+    final picture = RawImage(image: image, fit: BoxFit.contain);
+    final transform = widget.transform;
+    if (transform == null) return picture;
+    return ViewerTouch(
+      service: widget.service,
+      transform: transform,
+      // Only use the dimensions of a frame that was actually decoded.
+      sourceSize: image == null
+          ? Size.zero
+          : Size(image.width.toDouble(), image.height.toDouble()),
+      enabled: widget.inputEnabled && image != null,
+      child: image == null
+          ? const Center(
+              child: Text('正在解码首帧…',
+                  textDirection: TextDirection.ltr,
+                  style: TextStyle(color: Color(0xfff4f7ff))))
+          : picture,
+    );
   }
 }

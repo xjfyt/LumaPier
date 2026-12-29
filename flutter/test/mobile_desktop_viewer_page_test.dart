@@ -1,10 +1,33 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/desktop_viewer_page.dart';
 import 'package:flutter_hbb/mobile/desktop_viewer/desktop_viewer_service.dart';
+import 'package:flutter_hbb/mobile/desktop_viewer/viewer_touch.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 class _Viewer extends DesktopViewerService {
+  String mode = 'watch';
+  final texts = <String>[];
+  int releases = 0;
+  bool lan = false;
+  @override
+  bool get controlRequested => mode == 'control';
+  @override
+  bool get displayRequested => mode == 'display';
+  @override
+  bool get controlling =>
+      controlRequested && phase == ViewerPhase.watching && frame != null;
+  @override
+  bool get direct => lan;
+  @override
+  bool text(String text) {
+    texts.add(text);
+    return true;
+  }
+
+  @override
+  void release() => releases++;
+
   _Viewer() {
     devices = const [
       ViewerDevice(id: '0000000001', name: 'Office', online: false),
@@ -26,12 +49,60 @@ class _Viewer extends DesktopViewerService {
 
   @override
   Future<void> watch(ViewerDevice device) async {
+    mode = 'watch';
     target = device;
     show(ViewerPhase.waiting);
+  }
+
+  @override
+  Future<void> control(ViewerDevice device) async {
+    mode = 'control';
+    target = device;
+    show(ViewerPhase.waiting);
+  }
+
+  @override
+  Future<void> display(ViewerDevice device) async {
+    mode = 'display';
+    target = device;
+    show(ViewerPhase.waiting);
+  }
+
+  void receivePicture() {
+    latestFrame.value = img.encodeJpg(img.Image(width: 16, height: 8));
+    show(ViewerPhase.watching);
   }
 }
 
 void main() {
+  testWidgets('the display holds one wake lock only while presenting frames',
+      (tester) async {
+    final viewer = _Viewer()..phase = ViewerPhase.directory;
+    final calls = <bool>[];
+    final keys = <UniqueKey>{};
+    await tester.pumpWidget(MaterialApp(
+      home: DesktopViewerPage(
+        createService: () => viewer,
+        setAwake: (key, active) {
+          keys.add(key);
+          calls.add(active);
+        },
+      ),
+    ));
+    await viewer.display(viewer.devices.last);
+    expect(calls, isEmpty);
+    viewer.receivePicture();
+    viewer.receivePicture();
+    expect(calls, [true]);
+    viewer.background();
+    expect(calls, [true, false]);
+    await viewer.display(viewer.devices.last);
+    viewer.receivePicture();
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(calls, [true, false, true, false]);
+    expect(keys, hasLength(1));
+  });
+
   testWidgets('two-step verification clears the password on return',
       (tester) async {
     final viewer = _Viewer();
@@ -81,11 +152,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Studio'), findsOneWidget);
     expect(find.text('正在接收首帧…'), findsNothing);
-    expect(find.byType(InteractiveViewer), findsNothing);
+    expect(find.byType(ViewerTouch), findsNothing);
     viewer.show(ViewerPhase.directory, '对方已拒绝观看');
     await tester.pump();
     expect(find.text('对方已拒绝观看'), findsOneWidget);
-    await tester.tap(find.byTooltip('退出观看账号'));
+    await tester.tap(find.byTooltip('退出登录'));
     await tester.pumpAndSettle();
     expect(find.text('密码'), findsOneWidget);
   });
@@ -98,9 +169,10 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: DesktopViewerPage(createService: () => viewer),
     ));
-    final canvas =
-        tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
-    final zoom = canvas.transformationController!;
+    final canvas = tester.widget<ViewerTouch>(find.byType(ViewerTouch));
+    final zoom = canvas.transform;
+    expect(canvas.enabled, isFalse);
+    expect(find.byTooltip('键盘与快捷键'), findsNothing);
     zoom.value = Matrix4.diagonal3Values(2, 2, 1);
     await tester.tap(find.byTooltip('还原画面'));
     expect(zoom.value.isIdentity(), isTrue);
@@ -108,6 +180,123 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Studio'), findsOneWidget);
     expect(find.byTooltip('结束观看'), findsNothing);
+    expect(viewer.frame, isNull);
+  });
+
+  testWidgets(
+      'control tools follow host approval, route, pause and text confirmation',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final viewer = _Viewer()..phase = ViewerPhase.directory;
+    await tester.pumpWidget(MaterialApp(
+      home: DesktopViewerPage(createService: () => viewer),
+    ));
+    expect(find.text('操作'), findsOneWidget);
+    await tester.tap(find.text('操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('等待电脑同意操作…'), findsOneWidget);
+    expect(find.byTooltip('键盘与快捷键'), findsNothing);
+    viewer.lan = true;
+    viewer.receivePicture();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('局域网直连'), findsOneWidget);
+    await tester.tap(find.byTooltip('暂停操作'));
+    await tester.pumpAndSettle();
+    expect(viewer.releases, greaterThan(0));
+    expect(
+        tester.widget<ViewerTouch>(find.byType(ViewerTouch)).enabled, isFalse);
+    await tester.tap(find.byTooltip('恢复操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('键盘与快捷键'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('发送文本'));
+    await tester.pumpAndSettle();
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+      text: 'nihao',
+      selection: TextSelection.collapsed(offset: 5),
+      composing: TextRange(start: 0, end: 5),
+    ));
+    await tester.pump();
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+    expect(viewer.texts, isEmpty);
+    await tester.enterText(find.byType(TextField), '界' * 86);
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+    expect(viewer.texts, isEmpty);
+    await tester.enterText(find.byType(TextField), '你好，世界');
+    expect(viewer.texts, isEmpty);
+    await tester.tap(find.text('发送'));
+    await tester.pumpAndSettle();
+    expect(viewer.texts, ['你好，世界']);
+    expect(find.byType(TextField), findsNothing);
+    viewer.lan = false;
+    viewer.show(ViewerPhase.watching);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('站点中转'), findsOneWidget);
+    await tester.tap(find.byTooltip('结束操作'));
+    await tester.pumpAndSettle();
+    expect(viewer.frame, isNull);
+    expect(find.text('我的电脑'), findsOneWidget);
+  });
+
+  testWidgets('covering a control session drops drafts and pauses input',
+      (tester) async {
+    final viewer = _Viewer()
+      ..mode = 'control'
+      ..receivePicture();
+    await tester.pumpWidget(MaterialApp(
+      home: DesktopViewerPage(createService: () => viewer),
+    ));
+    await tester.tap(find.byTooltip('键盘与快捷键'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('发送文本'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '未确认内容');
+    final releases = viewer.releases;
+    final dialog = showDialog<void>(
+      context: tester.element(find.byType(DesktopViewerPage)),
+      builder: (_) => const AlertDialog(title: Text('临时提示')),
+    );
+    await tester.pumpAndSettle();
+    expect(viewer.releases, greaterThan(releases));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await dialog;
+    expect(viewer.texts, isEmpty);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.byTooltip('恢复操作'), findsOneWidget);
+    expect(
+        tester.widget<ViewerTouch>(find.byType(ViewerTouch)).enabled, isFalse);
+  });
+
+  testWidgets(
+      'second display stays view-only in landscape with a collapsible toolbar',
+      (tester) async {
+    final viewer = _Viewer()..phase = ViewerPhase.directory;
+    await tester.pumpWidget(MaterialApp(
+      home: DesktopViewerPage(createService: () => viewer),
+    ));
+    await tester.tap(find.text('副屏'));
+    await tester.pumpAndSettle();
+    expect(find.text('等待电脑同意副屏共享…'), findsOneWidget);
+    viewer.receivePicture();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('无线副屏'), findsOneWidget);
+    expect(find.byTooltip('键盘与快捷键'), findsNothing);
+    expect(
+        tester.widget<ViewerTouch>(find.byType(ViewerTouch)).enabled, isFalse);
+    await tester.tap(find.byTooltip('收起工具栏'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('结束副屏'), findsNothing);
+    await tester.tap(find.byTooltip('展开工具栏'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('结束副屏'));
+    await tester.pumpAndSettle();
+    expect(viewer.releases, 0);
     expect(viewer.frame, isNull);
   });
 }
