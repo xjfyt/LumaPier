@@ -3,15 +3,17 @@
 > **状态** — CURRENT · 原生客户端入口和 Windows x64 接入工具<br>
 > **对应代码** — [配置和导出](../tools/lumapier-windows/Profile.cs)、[启动流程](../tools/lumapier-windows/Client.cs)、[检测 API](../tools/lumapier-windows/ApiHealth.cs)<br>
 > **维护提示** — 升级原版、调整启动选项或服务器配置格式后，重新核对本页步骤。<br>
-> **最后验证** — 2026-12-26（桌面版 v0.1.3 升级说明）
+> **最后验证** — 2026-12-29（桌面版 v0.1.4 与历史启动器入口）
 
-**使用桌面版 v0.1.3**　按[下载和安装说明](02-getting-started/01-download.md)选择系统和架构。在「设置 → 网络」核对站点，再登录账号。若只看到本机，请逐台确认版本、站点和账号。在「开始协助」应能看到本机 ID，也可输入对方 ID 发起连接。保持登录、文件传输、快速启动和连接质量说明见[桌面使用说明](../desktop-gpui/README.md)。
+**使用桌面版 v0.1.4**　先由管理员备份并升级站点，再按[下载和安装说明](02-getting-started/01-download.md)选择系统和架构。在「设置 → 网络」核对站点，再登录账号。若只看到本机，请逐台确认版本、站点和账号。在「开始协助」可以查看本机 ID、输入对方 ID 或选常用设备回填编号。核对后选择「仅观看」或「请求控制」。保持登录、文件传输、快速启动和连接质量说明见[桌面使用说明](../desktop-gpui/README.md)。
+
+**搭配手机使用**　移动端单独预发行，Android 使用测试签名，iOS 未签名。用手机操作 Windows、把平板作为只读副屏、从 Windows 连接 Android 的要求见[手机连接与授权](10-developer-api/01-client.md)。
 
 **使用独立 Windows 启动器**　下文对应 `LumaPier-Windows-x64.zip`。选择服务器后，登录、地址簿和远程桌面仍在官方 RustDesk 1.5.5 窗口中使用。服务端和管理台由 [LumaPierServer](https://github.com/xjfyt/LumaPierServer) 提供。
 
 其他系统请先阅读[下载、首次启动和卸载指南](02-getting-started/01-download.md)。本页的「打开文件」「查看诊断」等按钮只在 LumaPier Windows 启动器内提供。
 
-## 一、第一次使用
+## 一、第一次使用独立启动器
 
 1. 在[LumaPier 预发布页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.11)查找 `LumaPier-Windows-x64.zip` 与 `LumaPier-Windows-x64.zip.sha256`。按[下载说明](02-getting-started/01-download.md)核对文件，或从[构建页](06-build/01-windows.md)取得测试包。完整解压 ZIP，保持 `LumaPier.exe` 和 `runtime` 同级。使用普通用户双击 `LumaPier.exe`。
 2. 点击「打开文件」选择管理员提供的 JSON 或 TXT，也可以点击「粘贴配置串」，或手动填写。请通过可信渠道核对 ID 服务器、API 根地址和公钥。

@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 原生客户端、Windows 工具与 RustDesk 1.5.5 接入约定<br>
 > **对应代码** — [桌面账号](../../desktop-gpui/src/account.rs)、[桌面通道](../../desktop-gpui/src/account/socket.rs)、[原生首次接入](../../src/public_profile.rs)、[构建校验](../../src/public_profile/format.rs)、[Profile.cs](../../tools/lumapier-windows/Profile.cs)、[Client.cs](../../tools/lumapier-windows/Client.cs)、[ApiHealth.cs](../../tools/lumapier-windows/ApiHealth.cs)<br>
 > **维护提示** — 配置字段、路径、权限、健康响应或原版客户端版本变化时复测。<br>
-> **最后验证** — 2026-12-29（移动连接、授权与副屏按开发版源码核对，双机记录按原日期）
+> **最后验证** — 2026-12-29（移动连接、授权与副屏按 v0.1.4 配套源码核对，双机记录按原日期）
 
 ## 一、配置输入与输出
 
@@ -304,7 +304,7 @@ Windows 仅在新实例持续出图至少十秒且最近连续 30 张为预测�
 
 ### 1、手机连接 Windows
 
-从手机「我的设备」或「远程协助」打开「连接电脑」，在 Android 或 iOS 使用电脑上的 HTTPS 站点及同一账号登录，按需要完成邮箱或验证器校验。手机端、Windows 原生桌面和站点需匹配本轮开发版。已发布的 v0.1.3 附件不含此功能。原有 RustDesk 编号、协助和 Android 共享服务沿用原入口。
+从手机「我的设备」或「远程协助」打开「连接电脑」，在 Android 或 iOS 使用电脑上的 HTTPS 站点及同一账号登录，按需要完成邮箱或验证器校验。Windows 桌面和服务端需使用 v0.1.4，手机需安装配套移动端预发行版。已发布的 v0.1.3 附件不含此功能。原有 RustDesk 编号、协助和 Android 共享服务沿用原入口。
 
 [移动连接服务](../../flutter/lib/mobile/desktop_viewer/desktop_viewer_service.dart)用 `lumapier-viewer:` 与独立 UUIDv4 登记。每个站点的安装标识保存在应用支持目录，令牌只存内存，离开连接页面时尝试注销。手机不进入电脑目录，可以在「登录设备」撤销。旧版只能观看的手机不会因站点升级获得操作能力。新版 Windows 逐次确认带有移动标记的邀请，同账号电脑的免确认设置不代替手机授权。
 

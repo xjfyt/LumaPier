@@ -1,32 +1,32 @@
 # 从下载到第一次打开 LumaPier 客户端
 
-> **状态** — CURRENT · 桌面版 v0.1.3 下载、升级与历史选包指南<br>
+> **状态** — CURRENT · 桌面版 v0.1.4 下载、升级与历史选包指南<br>
 > **对应代码** — [桌面客户端](../../desktop-gpui/README.md) · [桌面构建](../../.github/workflows/lumapier-gpui.yml) · [移动构建](../../.github/workflows/lumapier-source.yml) · [移动制品验收](../../.github/workflows/lumapier-verify.yml)<br>
 > **维护提示** — 下载入口、包名、签名、安装行为或平台验证范围变化时更新本页。<br>
-> **最后验证** — 2026-12-29（开发版手机入口按源码核对，v0.1.3 正式附件和 Windows 双机实测见 2026-12-26）
+> **最后验证** — 2026-12-29（v0.1.4 桌面打包和手机入口按源码核对，先前双机实测见 2026-12-26）
 
 ## 一、选择适合设备的包
 
 ### 1、当前桌面客户端
 
-正式包以[桌面版 v0.1.3 发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3)列出的附件为准。请同时下载该版本的 [SHA256SUMS](https://github.com/xjfyt/LumaPier/releases/download/v0.1.3/SHA256SUMS)。[v0.1.2](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.2) 和更早的版本见[全部发行记录](https://github.com/xjfyt/LumaPier/releases)。
+正式包以[桌面版 v0.1.4 发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.4)列出的附件为准。请同时下载该版本的 [SHA256SUMS](https://github.com/xjfyt/LumaPier/releases/download/v0.1.4/SHA256SUMS)。[v0.1.3](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3) 和更早的版本见[全部发行记录](https://github.com/xjfyt/LumaPier/releases)。
 
-| 平台 | v0.1.3 桌面包 |
+| 平台 | v0.1.4 桌面包 |
 | --- | --- |
-| Windows x64 | 建议使用 `LumaPierSetup.exe` 安装。另有 `LumaPier.msi` 和免安装压缩包 `LumaPier-windows-x64.zip` |
-| macOS Apple 芯片 | `LumaPier-macos-arm64.zip` |
-| Linux x86_64 | `LumaPier-linux-x86_64.tar.gz` |
+| Windows x64 | 任选[中文安装向导](https://github.com/xjfyt/LumaPier/releases/download/v0.1.4/LumaPierSetup.exe)、[MSI](https://github.com/xjfyt/LumaPier/releases/download/v0.1.4/LumaPier.msi) 或[免安装 ZIP](https://github.com/xjfyt/LumaPier/releases/download/v0.1.4/LumaPier-windows-x64.zip) |
+| macOS Apple 芯片 | [LumaPier-macos-arm64.zip](https://github.com/xjfyt/LumaPier/releases/download/v0.1.4/LumaPier-macos-arm64.zip) |
+| Linux x86_64 | [LumaPier-linux-x86_64.tar.gz](https://github.com/xjfyt/LumaPier/releases/download/v0.1.4/LumaPier-linux-x86_64.tar.gz) |
 
 **下载后先校验**　将下载文件的 SHA-256 与 `SHA256SUMS` 中的同名条目核对。Windows 在 PowerShell 运行 `Get-FileHash .\LumaPierSetup.exe -Algorithm SHA256`，macOS 用 `shasum -a 256 LumaPier-macos-arm64.zip`，Linux 用 `sha256sum LumaPier-linux-x86_64.tar.gz`。换用其他附件时替换文件名。摘要不一致或缺失时请勿运行。Windows 包没有发布者签名，macOS 应用仅有本地临时签名，未做发行公证。
 
-**升级到 v0.1.3**
+**升级到 v0.1.4**
 
-1. 先结束会话，由管理员备份站点并升级到 [LumaPierServer v0.1.3](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.3)。服务端 beta.11 没有新版桌面登记和实时通道，无法直接建立桌面会话。新带宽设置、区域更新和视频能力需要双方与站点一起协商。
+1. 先结束会话，由管理员备份站点、确认可恢复，再升级到 [LumaPierServer v0.1.4](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.4)。服务端 beta.11 没有新版桌面登记和实时通道，无法直接建立桌面会话。新能力需要双方与站点共同支持。
 2. 完全退出两台电脑上的旧客户端。Windows 默认关闭到托盘，需右键托盘图标选择「退出」。
-3. 主控和被控都升级至 v0.1.3。Windows 任选安装向导、MSI 或在新目录完整解压 ZIP。安装版按当前用户安装，免安装包不注册协议，两者共用同一 Windows 用户的设置和身份。Mac 将 `LumaPier.app` 拖入「应用程序」。Linux 解压后运行 `LumaPier/bin/LumaPier`。
-4. 重新启动，在「设置 → 常规」核对版本，在「设置 → 网络」核对站点。首次启动若未预填站点，从右上角「网络设置」填写可信的 HTTPS 站点。开发包也可能显示 0.1.3，除核对下载摘要外，还可在 Windows 任务管理器通过「打开文件所在的位置」确认正在运行的程序。
+3. 主控和被控都升级至 v0.1.4。Windows 任选安装向导、MSI 或在新目录完整解压 ZIP。安装版按当前用户安装，免安装包不注册协议，两者共用同一 Windows 用户的设置和身份。Mac 将 `LumaPier.app` 拖入「应用程序」。Linux 解压后运行 `LumaPier/bin/LumaPier`。
+4. 重新启动，在「设置 → 常规」核对版本，在「设置 → 网络」核对站点。首次启动若未预填站点，按提示填写可信的 HTTPS 站点。如果电脑里保留了多个版本，可在 Windows 任务管理器通过「打开文件所在的位置」确认正在运行的程序。
 
-**与 v0.1.2 的区别**　新版增加同账号跨子网双向直连、按设备保存画质和带宽、文件队列与失败重试。Windows 另有采集、H.264 编解码、文字显示和断线关窗改动。参见[双机实测](../08-progress/07-desktop-lab.md)和[已知问题](../08-progress/09-known-issues.md)。
+**从 v0.1.3 升级后**　在「全部设备」或「收藏设备」按 Ctrl+F，Mac 按 ⌘F，可用名称或分段编号搜索。点设备名称查看详情，点「观看」只请求查看画面，点「进入桌面」请求控制。详见[本版升级说明](../08-progress/10-release-014.md)。先前的 [Windows 双机实测](../08-progress/07-desktop-lab.md)和[已知问题](../08-progress/09-known-issues.md)保留了当时的版本和测试条件。
 
 **测试构建**
 
@@ -40,15 +40,22 @@
 
 **实收画面小于预期**　打开「控制中心 → 显示屏 1」，核对「对方屏幕」和「当前画面」。v0.1.1 被控端共享 16:9 主屏时最高传 1600 × 900。v0.1.2 可能在拥堵时自动降低分辨率。v0.1.3 保留所选分辨率档位，但不会放大原屏，单帧仍超限时也可能缩小。若已收到 1080p 而小字模糊，切到「窗口 → 实际大小」核对。详见[控制中心与连接质量](../../desktop-gpui/README.md)。
 
-**开始连接**　各台电脑用同一个账号登录，在「开始协助」查看本机 ID，在「我的设备」选择另一台在线电脑。Windows 和 macOS 可发起和接收协助，Linux 仅可发起。三平台均可在两端空闲时收发文件。v0.1.3 发送端一次可选 1 至 32 个非空普通文件，每个最多 64 MiB，接收方逐个确认。
+**开始连接**　各台电脑用同一个账号登录，在「开始协助」查看本机 ID，在「我的设备」选择另一台在线电脑。Windows 和 macOS 可发起和接收协助，Linux 仅可发起。三平台均可在两端空闲时收发文件。发送端一次可选 1 至 32 个非空普通文件，每个最多 64 MiB，接收方逐个确认。
 
 **保留登录状态**　从 v0.1.1 升级需要先登录一次。Windows 和 macOS 默认开启「保持登录」，后续覆盖安装前退出程序即可。保留原系统用户、配置和系统凭据库，重启后会向服务端核验会话。新版站点支持的桌面专用会话在使用时自动续期，连续 30 天未使用需重新登录。旧站点或管理台确认的网页授权仍按原时限。退出登录或安全锁定会清除保存的登录信息。
 
 **Mac 被控权限**　将 `LumaPier.app` 拖入「应用程序」后再启动。打开「设置 → 安全 → Mac 权限」，按需分别允许录屏和键鼠控制。若升级后显示「仅可观看」，请核对键鼠控制许可并重新检测。系统版本对应的权限名称及故障排查见[桌面使用说明](../../desktop-gpui/README.md)。
 
-### 2、移动端与历史桌面包
+### 2、配套移动预发行版
 
-**开发版手机连接**　试用触控板、Android 接听或无线副屏，请使用匹配的手机、Windows 和站点开发版。手机从「连接电脑」登录同一 HTTPS 站点和账号，点电脑名称查看可用方式。详见[移动连接与授权步骤](../10-developer-api/01-client.md#九开发版移动远控无线副屏与掉线恢复)。v0.1.3 正式附件和下表中的历史包不含本轮功能。
+在[全部发行记录](https://github.com/xjfyt/LumaPier/releases)中单独查找移动端 `v0.1.4-beta.1`，以实际发布的附件为准。桌面正式包不含手机应用。移动包请按该预发行版自己的 `SHA256SUMS` 和 `BUILDINFO.json` 检查摘要与构建来源。Android APK 使用临时测试签名，可能无法覆盖安装旧版。iOS IPA 未签名，不能直接安装到真机。
+
+- **手机连接 Windows**　手机从「连接电脑」登录同一 HTTPS 站点和账号，点电脑名称选择观看、操作或只读副屏。使用副屏需有独立扩展屏或已安装兼容的虚拟屏驱动。
+- **Windows 连接 Android**　手机先打开「允许电脑连接」，在等待页复制本机 ID 并保持前台。电脑在「开始协助」输入该 ID，核对后选择模式。每次请求都需手机确认。仅观看无需开启无障碍输入服务。
+
+以上功能需配套的 Windows 桌面端和站点。真机双向控制和虚拟屏插拔尚未完整验证，具体授权与限制见[手机连接与无线副屏](../10-developer-api/01-client.md)。
+
+### 3、历史桌面包与旧版移动包
 
 以下表格和后续旧桌面使用说明适用于 [beta.11](../08-progress/06-beta11.md) 等历史版本。beta.11 的 Windows EXE 是安装程序，[beta.10](../08-progress/05-beta10.md) 的 EXE 是便携版。新版移动包另见[移动构建与校验](../06-build/02-source.md)。
 
@@ -64,7 +71,7 @@
 
 ## 二、下载并核对文件
 
-### 1、从发行页下载
+### 1、从 beta.11 历史发行页下载
 
 1. 确认[发行页](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.0-beta.11)所属仓库为 `xjfyt/LumaPier`，标签为 `v0.1.0-beta.11`。展开「附件」（`Assets`），阅读该版本的中文说明 `RELEASE.zh-CN.md`。GitHub 自动生成的「源代码」（`Source code`）压缩包用于开发，里面没有可直接启动的程序。
 2. 选择上表中的文件。带启动器的 ZIP 同时下载 `LumaPier-Windows-x64.zip.sha256`。下载原生客户端时，同时取得 `SHA256SUMS` 和 `BUILDINFO.json`，对照所选文件名核实构建来源。暂未列出所需附件时，可改用下节的测试制品。

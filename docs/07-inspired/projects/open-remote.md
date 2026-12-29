@@ -30,6 +30,17 @@ Android、iOS 的[连接服务](../../../flutter/lib/mobile/desktop_viewer/deskt
 | 减少遮挡 | [会话工具条](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/session/session_toolbar.dart)、[控制中心](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/session/control_center.dart) | [桌面工具条](../../../desktop-gpui/src/live/screen/toolbar.rs)增加暂停、恢复和网络状态收起。检查关闭浮层后的连续点击，防止第二次点击落入远端 |
 | 腾出触控区 | [手机会话画布](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/phone_session_stage.dart)、[按键面板](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/phone_keys.dart) | 手机工具栏可收起并拖至两侧。组合键显示实际键位，工具栏与画布同时按下时取消未完成的远端点击 |
 | 断开后恢复 | [手机重连](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/phone_session.dart#L257) | 由用户点击重新邀请，先刷新本人目录，再按原模式发送新邀请。保留对端本次确认，离开前台即取消待处理的重邀 |
+| 在电脑上打开右键菜单 | [双指抬起处理](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/phone_session_input.dart#L802) | [触控实现](../../../flutter/lib/mobile/desktop_viewer/viewer_touch.dart)在最后一指抬起时判定。直接触控取两指中点，触控板使用原指针。移动超限、长按、第三指、取消及操作权限变化均放弃本次右击 |
+
+桌面端把手机目录的临时展开行为带到[全部与收藏列表](../../../desktop-gpui/src/directory.rs)，支持 Ctrl+F 或 ⌘F。搜索只改变当前筛选结果。清空后恢复用户原来的分组，设备的数字名称仍按原文本匹配。手机接听页仅在等待邀请时提供「复制 ID」，收到邀请后突出显示对方身份。
+
+### 2、尚未采用的操作方式
+
+| 参考功能 | 当前边界与后续验证 |
+|---|---|
+| [配对过的局域网设备](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/device_list.dart#L40) | 目前站点负责身份、邀请与撤权，直连只改变数据路径。离线配对涉及独立的身份和撤销机制，需要验证设备移交、取消配对和断网后的授权行为 |
+| [原生多点触摸](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/phone_session_input.dart#L794) | 现有手机手势对应鼠标操作和本地缩放。原生触摸需单独协商能力，验证旋转、窗口缩放、取消及系统触点释放，避免同一手势同时作用于两端 |
+| [外设与手柄](https://github.com/pepedd864/open-remote/blob/cde297effcdcad1f51556e9c8cffcb93df3fd3d2/apps/openremote/lib/pages/phone_session_panels.dart#L145) | 目前手机操作覆盖触控、触控板和键盘。引入手柄前应在实际设备核对按键映射、摇杆死区和断连后复位。当前包不提供这项功能 |
 
 ## 三、弱网实验与验证边界
 

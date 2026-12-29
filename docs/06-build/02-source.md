@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行 GitHub Actions 测试构建<br>
 > **对应代码** — [源码构建](../../.github/workflows/lumapier-source.yml) · [构建目标与打包](../../.github/scripts/lumapier_source.py) · [独立验收](../../.github/workflows/lumapier-verify.yml) · [来源与摘要验证](../../.github/scripts/verify_source.py)<br>
 > **维护提示** — 调整平台、工具链、上游补丁、安装包格式、签名方式或发布条件时更新本页，按影响范围重跑验证。<br>
-> **最后验证** — 2026-12-26（桌面版 v0.1.3 发行来源与校验，历史记录保留原验证日期）
+> **最后验证** — 2026-12-29（桌面版 v0.1.4 发行来源与校验，历史记录保留原验证日期）
 
 ## 一、选一次构建
 
@@ -25,15 +25,15 @@
 
 ## 二、下载和核对
 
-### 1、桌面版 v0.1.3 的发行文件
+### 1、桌面版 v0.1.4 的发行文件
 
-[本次发行](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.3)提供五个安装文件和一份总清单。仅下载某个平台时，按[平台指南](../02-getting-started/01-download.md)比较清单中同名文件的 SHA-256。桌面包使用固定文件名，不含旧版启动器或 `BUILDINFO.json`。与开发包版本号相同时，以正式附件的摘要为准。
+[本次发行](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.4)提供五个安装文件和一份总清单。仅下载某个平台时，按[平台指南](../02-getting-started/01-download.md)比较清单中同名文件的 SHA-256。桌面包使用固定文件名，不含旧版启动器或 `BUILDINFO.json`。与开发包版本号相同时，以正式附件的摘要为准。
 
 重新核对本次发布时按以下顺序区分两层校验。
 
-1. 核对 [Actions 运行 51950743631](https://github.com/xjfyt/LumaPier/actions/runs/51950743631) 的来源仓库、分支和完整提交。标签 `v0.1.3` 指向[同一提交](https://github.com/xjfyt/LumaPier/commit/204491bd97eea27b88f3acf38f017d10df231198)。三平台的测试、构建、打包与上传作业均应成功。
+1. 核对 [Actions 运行 52488603000](https://github.com/xjfyt/LumaPier/actions/runs/52488603000) 的来源仓库、分支和完整提交。标签 `v0.1.4` 指向[同一提交](https://github.com/xjfyt/LumaPier/commit/886c79f6142d13bf6c74201b66a4013891e49021)。三平台的测试、构建、打包与上传作业均应成功。
 2. 在制品保留期内，核对三份 Actions 外层 ZIP 的字节数和摘要，再分别解压到独立目录。Windows 清单覆盖 EXE、MSI 和 ZIP，macOS、Linux 清单各覆盖一份归档。不要用外层 ZIP 的摘要校验安装包，也不要让同名清单相互覆盖。
-3. 比较每个平台内层清单、[发行总清单](https://github.com/xjfyt/LumaPier/releases/download/v0.1.3/SHA256SUMS)与实际安装文件。清单应恰好覆盖全部五个文件，每个文件仅出现一次。打包检查和真实桌面的验证范围见[回归记录](../08-progress/04-current.md)。
+3. 比较每个平台内层清单、[发行总清单](https://github.com/xjfyt/LumaPier/releases/download/v0.1.4/SHA256SUMS)与实际安装文件。清单应恰好覆盖全部五个文件，每个文件仅出现一次。打包检查和真实桌面的验证范围见[回归记录](../08-progress/04-current.md)。
 
 ### 2、历史发行页的单个文件
 

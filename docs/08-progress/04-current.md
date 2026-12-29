@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 新版原生客户端回归范围与历次构建证据<br>
 > **对应代码** — [被控端权限](../../src/server/managed_permissions.rs)、[连接入口](../../flutter/lib/desktop/pages/connection_page.dart)、[Windows 启动器](../../tools/lumapier-windows/Window.xaml)、[制品验收](../../.github/scripts/verify_source.py)、[发布检查](../../tools/github-release.py)<br>
 > **维护提示** — 源码构建结束、独立验收完成或发布候选版本变化时，按提交和运行编号补记证据与未覆盖项。<br>
-> **最后验证** — 2026-12-26（桌面正式版三平台构建和公开下载核验，历史验收按原日期）
+> **最后验证** — 2026-12-29（桌面正式版三平台构建和公开下载核验，历史验收按原日期）
 
 Windows 安装、设备首页与登录改动见第九节。第十节保留桌面工程的历史检查。最新 Windows 直连、画质、连续滚动及断线关闭对照见[双机实测](07-desktop-lab.md)。
 
@@ -408,5 +408,19 @@ macOS 仅独立检查 Rust 缓冲区逻辑，未用 Apple SDK 编译 Objective-C
 每个平台另有 11 项媒体契约测试通过。表中按需单跑的用例未计入托管通过数，Windows 本地单跑结果见[双机实测与开发包记录](07-desktop-lab.md)。托管构建采用仓库公开站点预设，三份主程序均未检出实验标记。
 
 从 Actions 下载三份归档，逐一核对 GitHub 提供的字节数、SHA-256、ZIP 完整性和包内清单。从公开发行页重新下载全部六个附件，校验五个安装文件与 [SHA256SUMS](https://github.com/xjfyt/LumaPier/releases/download/v0.1.3/SHA256SUMS)，并与发布前的文件逐份比较。未在已有电脑上覆盖安装正式包，也未用本次公开附件重复全部双机实验。实际环境与未覆盖项见[已知问题](09-known-issues.md)。
+
+### 16、v0.1.4 正式版的三平台构建与下载
+
+[桌面版 v0.1.4](https://github.com/xjfyt/LumaPier/releases/tag/v0.1.4) 与[三平台构建 #52488603000](https://github.com/xjfyt/LumaPier/actions/runs/52488603000)对应[同一份源码](https://github.com/xjfyt/LumaPier/commit/886c79f6142d13bf6c74201b66a4013891e49021)。macOS 作业首次排队取消，重新运行后通过。各平台另有 11 项媒体契约测试通过。
+
+| 桌面测试 | 通过 | 默认跳过 |
+| --- | ---: | ---: |
+| Windows x64 | 385 | 16 |
+| macOS arm64 | 281 | 3 |
+| Linux x86_64 | 279 | 2 |
+
+在本地 Windows 上，默认配置通过 384 项，启用 `office-observer` 后通过 390 项，两轮各有 13 项未运行。覆盖设备搜索、分组恢复等操作。各轮配置的用例有重叠，不能累加为不同的测试。
+
+发布前核对三份工作流归档、平台清单和桌面包。发布后从公开发行页取回[总清单](https://github.com/xjfyt/LumaPier/releases/download/v0.1.4/SHA256SUMS)与五个安装文件，逐个核对字节数、SHA-256 和归档完整性。未覆盖安装用户电脑，也未复测实体双机和虚拟显示器热插拔。参阅[升级说明](10-release-014.md)和[服务端发行页](https://github.com/xjfyt/LumaPierServer/releases/tag/v0.1.4)。
 
 [beta.11](06-beta11.md) · [历史变更记录](01-changelog.md) · [beta.10](05-beta10.md) · [历史 beta.9](03-beta9.md) · [返回文档中心](../README.md)
