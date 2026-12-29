@@ -1,14 +1,17 @@
 //! Desktop preferences. No credentials, identity material or account data.
 use super::*;
+use crate::ui::{BLUE, DIVIDER, INK, LINE, MUTED, PAPER, WASH};
 use component::{
-    Disableable, IconName as Glyph,
-    button::{Button, ButtonVariants},
+    Disableable, Icon, IconName as Glyph, Sizable,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     h_flex,
     input::Input,
+    scroll::ScrollableElement,
     switch::Switch,
     v_flex,
 };
 use gpui_kit::prelude::*;
+use gpui_kit_assets::IconName as TabIcon;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -16,14 +19,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const BLUE: u32 = 0x2869da;
-const MUTED: u32 = 0x526580;
 const DEFAULT_KEYS: [u8; 4] = [1, 2, 3, 4];
-const BINDINGS: [(&str, Page, Glyph); 4] = [
-    ("全部设备", Page::Directory, Glyph::LayoutDashboard),
-    ("收藏设备", Page::Favorites, Glyph::Star),
-    ("开始协助", Page::Assist, Glyph::Network),
-    ("设置", Page::Settings, Glyph::Settings),
+const BINDINGS: [(&str, Page); 4] = [
+    ("全部设备", Page::Directory),
+    ("收藏设备", Page::Favorites),
+    ("开始协助", Page::Assist),
+    ("设置", Page::Settings),
 ];
 const HOMES: [(&str, Page); 3] = [
     ("全部设备", Page::Directory),
@@ -40,15 +41,17 @@ enum Tab {
     Network,
 }
 
-const TABS: [(Tab, &str); 4] = [
-    (Tab::General, "常规"),
-    (Tab::Security, "安全"),
-    (Tab::Keyboard, "键盘"),
-    (Tab::Network, "网络"),
+gpui_kit_assets::icon_assets!(SettingsAssets, [SlidersHorizontal, Shield, Keyboard, Globe]);
+const TABS: [(Tab, &str, TabIcon); 4] = [
+    (Tab::General, "常规", TabIcon::SlidersHorizontal),
+    (Tab::Security, "安全", TabIcon::Shield),
+    (Tab::Keyboard, "键盘", TabIcon::Keyboard),
+    (Tab::Network, "网络", TabIcon::Globe),
 ];
 
 pub(super) struct Settings {
     tab: Tab,
+    return_page: Page,
     home_index: usize,
     pub(super) reduce_motion: bool,
     pub(super) show_offline: bool,
@@ -70,6 +73,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             tab: Tab::General,
+            return_page: Page::Directory,
             home_index: 0,
             reduce_motion: false,
             show_offline: true,
@@ -165,6 +169,13 @@ impl Settings {
     fn select_tab(&mut self, tab: Tab) {
         self.tab = tab;
         self.editing = None;
+    }
+
+    pub(super) fn set_return_page(&mut self, page: Page) {
+        if page != Page::Settings {
+            self.return_page = page;
+            self.editing = None;
+        }
     }
 
     pub(super) fn load() -> Self {
@@ -284,59 +295,128 @@ impl Settings {
     }
 }
 
-fn caption(text: impl Into<SharedString>) -> Div {
+pub(super) fn caption(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
+        .line_height(px(16.))
         .text_color(rgb(MUTED))
         .child(text.into())
 }
 
+pub(super) fn group() -> Div {
+    v_flex()
+        .flex_none()
+        .w_full()
+        .bg(white())
+        .border_1()
+        .border_color(rgb(LINE))
+        .rounded(px(14.))
+}
+
+pub(super) fn divider() -> Div {
+    div().ml(px(16.)).h(px(1.)).flex_none().bg(rgb(DIVIDER))
+}
+
 pub(super) fn item(
-    icon: Glyph,
     title: &'static str,
     note: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> Div {
+    let note = note.into();
     h_flex()
         .w_full()
-        .min_h(px(70.))
+        .min_h(px(44.))
         .flex_none()
         .px(px(16.))
-        .py(px(12.))
-        .gap(px(14.))
-        .bg(white())
-        .border_1()
-        .border_color(rgb(0xdfe6ef))
-        .rounded(px(5.))
-        .child(ui::glyph(icon, ui::INK).size(px(20.)))
+        .py(px(7.))
+        .gap(px(12.))
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap_1()
-                .child(title)
-                .child(caption(note)),
+                .gap(px(2.))
+                .child(div().text_size(px(14.)).line_height(px(18.)).child(title))
+                .when(!note.is_empty(), |row| row.child(caption(note))),
         )
-        .child(control)
+        .child(h_flex().flex_none().child(control))
+}
+
+pub(super) fn action(id: impl Into<ElementId>, label: &'static str) -> Button {
+    Button::new(id)
+        .label(label)
+        .rounded(px(15.))
+        .h(px(30.))
+        .px(px(12.))
+        .text_size(px(13.))
+}
+
+fn sections() -> Div {
+    v_flex().w_full().flex_none().gap(px(16.))
+}
+
+fn tab_icon(glyph: TabIcon) -> Icon {
+    match SettingsAssets.load(&glyph.path()) {
+        Ok(Some(data)) => Icon::default().data(&data),
+        _ => Icon::new(glyph),
+    }
 }
 
 impl Desktop {
+    pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Settings {
+            return;
+        }
+        self.settings.editing = None;
+        if self.session.is_none() {
+            self.discard_site_draft(window, cx);
+            let page = if self.settings.return_page == Page::Displays {
+                Page::Displays
+            } else {
+                Page::Login
+            };
+            self.go(page, cx);
+            return;
+        }
+        let page = match self.settings.return_page {
+            Page::Login | Page::Settings => Page::Directory,
+            Page::Device if self.directory.selected().is_none() => Page::Directory,
+            page => page,
+        };
+        self.go(page, cx);
+    }
+
     pub(super) fn settings_page(&self, cx: &Context<Self>) -> Div {
         let tab = self.settings.tab;
-        const SLOT: f32 = 64.;
-        const GAP: f32 = 8.;
-        const MARK: f32 = 24.;
-        let mut tabs = h_flex().relative().gap(px(GAP)).pb(px(3.)).flex_none();
-        for (index, (key, label)) in TABS.into_iter().enumerate() {
+        let mut tabs = h_flex().justify_center().gap(px(4.)).flex_none();
+        for (index, (key, label, icon)) in TABS.into_iter().enumerate() {
+            let selected = key == tab;
+            let color = if selected { BLUE } else { MUTED };
+            let style = ButtonCustomVariant::new(cx)
+                .foreground(rgb(color).into())
+                .hover(rgb(if selected { 0xe2edff } else { 0xecf1f6 }).into())
+                .active(rgb(0xdbe9ff).into());
             tabs = tabs.child(
                 Button::new(("settings-tab", index))
-                    .ghost()
-                    .w(px(SLOT))
+                    .custom(style)
+                    .when(selected, |button| button.bg(rgb(0xe6efff)))
+                    .w(px(72.))
+                    .h(px(58.))
+                    .px_0()
+                    .rounded(px(10.))
+                    .toggled(selected)
                     .accessibility_label(label)
                     .child(
-                        div()
-                            .text_color(rgb(if key == tab { BLUE } else { ui::INK }))
-                            .child(label),
+                        v_flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(tab_icon(icon).size(px(22.)).text_color(rgb(color)))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(label),
+                            ),
                     )
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if v.settings.tab != key {
@@ -346,54 +426,76 @@ impl Desktop {
                     })),
             );
         }
-        let target = (SLOT - MARK) / 2. + f32::from(tab as u8) * (SLOT + GAP);
-        let mark = div()
-            .absolute()
-            .bottom_0()
-            .h(px(3.))
-            .w(px(MARK))
-            .rounded_full()
-            .bg(rgb(BLUE));
-        let tabs = if self.settings.reduce_motion {
-            tabs.child(mark.left(px(target)))
-        } else {
-            tabs.child(mark.with_spring(
-                "settings-underline",
-                ui::move_to(target).with_epsilon(0.2),
-                |d, x| d.left(px(x)),
-            ))
-        };
         let content = match tab {
             Tab::General => self.settings_general(cx),
             Tab::Security => self.settings_security(cx),
             Tab::Keyboard => self.settings_keyboard(cx),
             Tab::Network => self.settings_network(cx),
         };
-        v_flex()
-            .flex_1()
-            .min_h_0()
+        let heading = h_flex()
+            .relative()
+            .justify_center()
+            .flex_none()
+            .h(px(24.))
+            .mb(px(12.))
+            .text_size(px(16.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child("设置")
+            .child(
+                div().absolute().right(px(-8.)).top(px(-4.)).child(
+                    Button::new("settings-close")
+                        .ghost()
+                        .icon(Glyph::Close)
+                        .rounded(px(16.))
+                        .size(px(32.))
+                        .accessibility_label("关闭设置")
+                        .tooltip("关闭设置 (Esc)")
+                        .on_click(cx.listener(|v, _, w, cx| v.close_settings(w, cx))),
+                ),
+            );
+        let panel = v_flex()
             .size_full()
-            .gap(px(15.))
-            .child(
-                div()
-                    .text_size(px(24.))
-                    .font_weight(FontWeight::BOLD)
-                    .child("设置"),
-            )
+            .max_w(px(620.))
+            .max_h(px(480.))
+            .min_h_0()
+            .p(px(24.))
+            .pt(px(16.))
+            .rounded(px(20.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .shadow(vec![BoxShadow {
+                color: rgba(0x1023382e).into(),
+                offset: point(px(0.), px(16.)),
+                blur_radius: px(40.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+            .bg(rgb(PAPER))
+            .text_color(rgb(INK))
+            .child(heading)
             .child(tabs)
-            .when_some(self.settings.warning, |d, msg| d.child(caption(msg)))
+            .when_some(self.settings.warning, |d, msg| {
+                d.child(caption(msg).mt(px(8.)).text_color(rgb(0x96540d)))
+            })
             .child(
-                v_flex()
-                    .id(("settings-list", tab as usize))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(ui::reveal(
-                        content,
-                        ("settings-content", tab as usize),
-                        self.settings.reduce_motion,
-                    )),
-            )
+                div().mt(px(16.)).mr(px(-14.)).flex_1().min_h_0().child(
+                    v_flex()
+                        .size_full()
+                        .pr(px(14.))
+                        .child(ui::reveal(
+                            content,
+                            ("settings-content", tab as usize),
+                            self.settings.reduce_motion,
+                        ))
+                        .overflow_y_scrollbar()
+                        .id(("settings-list", tab as usize)),
+                ),
+            );
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .child(panel)
     }
 
     pub(super) fn change_preference(
@@ -414,199 +516,189 @@ impl Desktop {
     fn preference_toggle(
         &self,
         cx: &Context<Self>,
-        icon: Glyph,
         name: &'static str,
         note: &'static str,
         field: fn(&mut Settings) -> &mut bool,
         enabled: bool,
     ) -> Div {
-        let control = h_flex()
-            .flex_none()
-            .gap_3()
-            .child(if enabled { "开" } else { "关" })
-            .child(
-                Switch::new(name)
-                    .accessibility_label(name)
-                    .checked(enabled)
-                    .color(rgb(0x377fee))
-                    .on_click(cx.listener(move |v, checked: &bool, _, cx| {
-                        v.change_preference(cx, |s| *field(s) = *checked);
-                    })),
-            );
-        item(icon, name, note, control)
+        let control = Switch::new(name)
+            .large()
+            .accessibility_label(name)
+            .checked(enabled)
+            .color(rgb(BLUE))
+            .on_click(cx.listener(move |v, checked: &bool, _, cx| {
+                v.change_preference(cx, |s| *field(s) = *checked);
+            }));
+        item(name, note, control)
     }
 
     fn settings_general(&self, cx: &Context<Self>) -> Div {
         let s = &self.settings;
-        let mut home = h_flex().gap_1().flex_wrap();
+        let mut home = h_flex()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded(px(10.))
+            .bg(rgb(0xeff3f8));
         for (i, (label, _)) in HOMES.iter().copied().enumerate() {
+            let selected = i == s.home_index;
+            let style = ButtonCustomVariant::new(cx)
+                .foreground(rgb(if selected { BLUE } else { MUTED }).into())
+                .hover(rgb(if selected { 0xffffff } else { 0xe5ebf3 }).into())
+                .active(rgb(0xe2edff).into());
             home = home.child(
                 Button::new(("home", i))
+                    .custom(style)
+                    .when(selected, |button| button.bg(white()))
                     .label(label)
-                    .when(i == s.home_index, |b| b.primary())
+                    .toggled(selected)
+                    .h(px(28.))
+                    .rounded(px(8.))
+                    .text_size(px(13.))
+                    .px(px(10.))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.change_preference(cx, |s| s.home_index = i)
                     })),
             );
         }
-        let mut page = v_flex()
-            .flex_none()
-            .gap(px(6.))
-            .child(item(
-                Glyph::LayoutDashboard,
-                "登录首页",
-                "登录后自动打开",
-                home,
-            ))
+        let device_list = group()
+            .child(item("登录首页", "登录后自动打开的页面", home))
+            .child(divider())
             .child(self.preference_toggle(
                 cx,
-                Glyph::Eye,
                 "显示离线设备",
-                "关闭后隐藏已离线的设备",
+                "在设备列表中保留已离线的设备",
                 |s| &mut s.show_offline,
                 s.show_offline,
             ))
+            .child(divider())
             .child(self.preference_toggle(
                 cx,
-                Glyph::RefreshCw,
                 "自动刷新设备",
-                "浏览设备时每 10 秒同步列表、收藏和在线状态",
+                "浏览时自动同步设备列表、收藏和在线状态",
                 |s| &mut s.auto_refresh,
                 s.auto_refresh,
-            ))
+            ));
+        let window = group()
             .child(self.preference_toggle(
                 cx,
-                Glyph::Pause,
                 "减少动态效果",
                 "简化页面、菜单和控制中心的切换动画",
                 |s| &mut s.reduce_motion,
                 s.reduce_motion,
             ))
-            .when(cfg!(windows), |page| {
-                page.child(self.preference_toggle(
+            .when(cfg!(windows), |section| {
+                section.child(divider()).child(self.preference_toggle(
                     cx,
-                    Glyph::LayoutDashboard,
                     "关闭时最小化到托盘",
                     "单击托盘图标恢复窗口，右键可锁定或退出",
                     |s| &mut s.close_to_tray,
                     s.close_to_tray,
                 ))
             })
+            .child(divider())
             .child(item(
-                Glyph::Play,
                 "画面自检",
                 "用本机测试图检查缩放、切屏和断屏恢复",
-                Button::new("video-check")
-                    .label("开始自检")
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        if let Err(reason) = media::open(cx) {
-                            v.notice = reason;
-                            cx.notify();
-                        }
-                    })),
+                action("video-check", "开始自检").on_click(cx.listener(|v, _, _, cx| {
+                    if let Err(reason) = media::open(cx) {
+                        v.notice = reason;
+                        cx.notify();
+                    }
+                })),
             ));
+        let mut about = group();
         if let Some(session) = &self.session {
-            page = page.child(item(
-                Glyph::CircleUser,
-                "当前账号",
-                session.username.clone(),
-                Button::new("logout")
-                    .label("退出登录")
-                    .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
-            ));
+            about = about
+                .child(item(
+                    "当前账号",
+                    session.username.clone(),
+                    action("logout", "退出登录").on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
+                ))
+                .child(divider());
         }
-        page.child(item(
-            Glyph::Info,
+        about = about.child(item(
             "关于 LumaPier",
             format!("版本 {}", env!("CARGO_PKG_VERSION")),
-            Button::new("project")
-                .label("项目主页")
+            action("project", "项目主页")
                 .ghost()
                 .on_click(|_, _, cx| cx.open_url("https://github.com/xjfyt/LumaPier")),
-        ))
+        ));
+        sections().child(device_list).child(window).child(about)
     }
 
     fn remember_login_setting(&self, cx: &Context<Self>) -> Div {
         let name = "保持登录";
         let enabled = self.settings.remember_login && account::CAN_REMEMBER;
         let note = if account::CAN_REMEMBER {
-            "关闭程序后保留登录。安全锁定或退出账号后需重新登录。"
+            "退出程序后保留登录。锁定或退出账号后需重新登录。"
         } else {
-            "当前系统暂不支持安全保存登录状态，仅本次运行有效。"
+            "当前系统无法安全保存登录状态，仅本次运行有效。"
         };
-        let control = h_flex()
-            .flex_none()
-            .gap_2()
-            .child(if enabled { "开" } else { "关" })
-            .child(
-                Switch::new("remember-login")
-                    .accessibility_label(name)
-                    .checked(enabled)
-                    .disabled(!account::CAN_REMEMBER || self.busy() || self.live.engaged())
-                    .color(rgb(ui::BLUE))
-                    .on_click(cx.listener(|v, checked: &bool, _, cx| {
-                        if account::CAN_REMEMBER && !v.busy() && !v.live.engaged() {
-                            v.change_preference(cx, |s| s.remember_login = *checked);
-                            v.set_remember_login(*checked, cx);
-                        }
-                    })),
-            );
-        item(Glyph::CircleUser, name, note, control)
+        let control = Switch::new("remember-login")
+            .large()
+            .accessibility_label(name)
+            .checked(enabled)
+            .disabled(!account::CAN_REMEMBER || self.busy() || self.live.engaged())
+            .color(rgb(BLUE))
+            .on_click(cx.listener(|v, checked: &bool, _, cx| {
+                if account::CAN_REMEMBER && !v.busy() && !v.live.engaged() {
+                    v.change_preference(cx, |s| s.remember_login = *checked);
+                    v.set_remember_login(*checked, cx);
+                }
+            }));
+        item(name, note, control)
     }
 
     fn settings_security(&self, cx: &Context<Self>) -> Div {
-        let mut page = v_flex()
-            .gap(px(6.))
-            .flex_none()
+        let access = group()
+            .child(self.local_peer_setting(cx))
+            .child(divider())
+            .child(self.remember_login_setting(cx))
+            .child(divider())
+            .child(self.preference_toggle(
+                cx,
+                "记录最近打开的设备",
+                "仅记录本人设备。关闭后停止新增，可在「最近打开」清空记录。",
+                |s| &mut s.remember_devices,
+                self.settings.remember_devices,
+            ));
+        let account = if let Some(session) = &self.session {
+            group()
+                .child(item(
+                    "登录设备管理",
+                    "查看本账号的登录设备，可单独退出其他会话",
+                    action("sessions", "管理设备")
+                        .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
+                ))
+                .child(divider())
+                .child(item(
+                    "本机应用分享",
+                    "撤销所有设备通过快速启动打开本机应用的权限",
+                    action("revoke-shares", "撤销授权")
+                        .on_click(cx.listener(|v, _, _, cx| v.revoke_shares(cx))),
+                ))
+                .child(divider())
+                .child(item(
+                    "退出当前账号",
+                    format!("{} · 退出后本机将停止接收连接", session.username),
+                    action("security-logout", "退出登录")
+                        .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
+                ))
+        } else {
+            group().child(item(
+                "登录设备管理",
+                "登录后可查看本账号的设备",
+                action("sign-in-security", "去登录")
+                    .primary()
+                    .on_click(cx.listener(|v, _, w, cx| v.return_to_login(w, cx))),
+            ))
+        };
+        sections()
             .when_some(self.mac_access, |page, p| {
                 page.child(self.permission_panel(p, cx))
             })
-            .child(self.local_peer_setting(cx))
-            .child(self.remember_login_setting(cx));
-        if let Some(session) = &self.session {
-            page = page.child(item(
-                Glyph::Network,
-                "登录设备管理",
-                "查看本账号的登录设备，可单独退出其他会话",
-                Button::new("sessions")
-                    .label("管理设备")
-                    .on_click(cx.listener(|v, _, _, cx| v.go(Page::Sessions, cx))),
-            ));
-            page = page.child(item(
-                Glyph::LayoutDashboard,
-                "本机应用分享",
-                "撤销所有设备通过快速启动打开本机应用的权限。",
-                Button::new("revoke-shares")
-                    .label("撤销授权")
-                    .on_click(cx.listener(|v, _, _, cx| v.revoke_shares(cx))),
-            ));
-            page = page.child(item(
-                Glyph::ArrowRight,
-                "退出当前账号",
-                format!("{} · 退出后本机将停止接收连接", session.username),
-                Button::new("security-logout")
-                    .label("退出登录")
-                    .on_click(cx.listener(|v, _, _, cx| v.logout(cx))),
-            ));
-        } else {
-            page = page.child(item(
-                Glyph::CircleUser,
-                "登录设备管理",
-                "登录后可查看本账号的设备",
-                Button::new("sign-in-security")
-                    .primary()
-                    .label("去登录")
-                    .on_click(cx.listener(|v, _, w, cx| v.return_to_login(w, cx))),
-            ));
-        }
-        page.child(self.preference_toggle(
-            cx,
-            Glyph::HardDrive,
-            "记录最近打开的设备",
-            "仅记录本人设备。关闭后停止新增，已有记录可在「最近打开」清空",
-            |s| &mut s.remember_devices,
-            self.settings.remember_devices,
-        ))
+            .child(access)
+            .child(account)
     }
 
     fn settings_keyboard(&self, cx: &Context<Self>) -> Div {
@@ -616,35 +708,45 @@ impl Desktop {
         } else {
             "Ctrl"
         };
-        let mut content = v_flex()
-            .flex_none()
-            .gap(px(6.))
-            .child(self.preference_toggle(
-                cx,
-                Glyph::SquareTerminal,
-                "启用快捷键",
-                "仅在 LumaPier 主窗口内切换页面，不拦截系统按键",
-                |s| &mut s.shortcuts,
-                s.shortcuts,
-            ));
-        for (index, (name, _, icon)) in BINDINGS.into_iter().enumerate() {
+        let enable = self.preference_toggle(
+            cx,
+            "启用快捷键",
+            "仅在 LumaPier 主窗口内切换页面，不拦截系统按键",
+            |s| &mut s.shortcuts,
+            s.shortcuts,
+        );
+        let mut bindings = group();
+        for (index, (name, _)) in BINDINGS.into_iter().enumerate() {
             let edit = s.editing == Some(index) && s.shortcuts;
             let key = format!("{modifier} + {}", s.keys[index]);
-            content = content.child(item(
-                icon,
-                name,
-                key,
-                Button::new(("hotkey", index))
-                    .label(if edit { "收起" } else { "修改" })
-                    .disabled(!s.shortcuts)
-                    .accessibility_label(format!("修改{name}快捷键"))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.settings.editing = (!edit).then_some(index);
-                        cx.notify();
-                    })),
-            ));
+            let controls = h_flex()
+                .gap(px(12.))
+                .child(
+                    caption(key.clone())
+                        .text_color(rgb(if s.shortcuts { INK } else { MUTED }))
+                        .px(px(9.))
+                        .py(px(4.))
+                        .bg(rgb(WASH))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgb(LINE)),
+                )
+                .child(
+                    action(("hotkey", index), if edit { "收起" } else { "修改" })
+                        .ghost()
+                        .disabled(!s.shortcuts)
+                        .toggled(edit)
+                        .accessibility_label(format!("{name}快捷键 {key}"))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.settings.editing = (!edit).then_some(index);
+                            cx.notify();
+                        })),
+                );
+            bindings = bindings
+                .when(index > 0, |d| d.child(divider()))
+                .child(item(name, "", controls));
             if edit {
-                let mut options = h_flex().gap_1().flex_wrap();
+                let mut options = h_flex().gap(px(6.)).flex_wrap();
                 for key in 1..=9 {
                     let conflict = s
                         .keys
@@ -658,36 +760,39 @@ impl Desktop {
                     options = options.child(
                         Button::new(("assign-key", key as usize))
                             .label(label)
+                            .w(px(172.))
+                            .h(px(30.))
+                            .rounded(px(8.))
+                            .text_size(px(13.))
+                            .toggled(s.keys[index] == key)
                             .when(s.keys[index] == key, |b| b.primary())
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.change_preference(cx, |s| s.assign(index, key))
                             })),
                     );
                 }
-                content = content.child(
+                bindings = bindings.child(
                     v_flex()
-                        .gap_2()
-                        .p_3()
-                        .child(caption(
-                            "选择新组合。选中已占用的组合时，两项快捷键会互换。",
-                        ))
+                        .gap(px(8.))
+                        .px(px(16.))
+                        .pb(px(16.))
+                        .child(caption("选择已占用的组合时，两项快捷键会互换。"))
                         .child(options),
                 );
             }
         }
-        content.child(
-            h_flex().justify_end().py_2().child(
-                Button::new("reset-shortcuts")
-                    .label("恢复默认快捷键")
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        v.change_preference(cx, |s| {
-                            s.shortcuts = true;
-                            s.keys = DEFAULT_KEYS;
-                            s.editing = None;
-                        })
-                    })),
-            ),
-        )
+        sections()
+            .child(group().child(enable))
+            .child(bindings)
+            .child(h_flex().justify_end().child(
+                action("reset-shortcuts", "恢复默认快捷键").on_click(cx.listener(|v, _, _, cx| {
+                    v.change_preference(cx, |s| {
+                        s.shortcuts = true;
+                        s.keys = DEFAULT_KEYS;
+                        s.editing = None;
+                    })
+                })),
+            ))
     }
 
     /// Only this editor is bound to the network page. Desktop.site is the
@@ -718,6 +823,11 @@ impl Desktop {
         settings
     }
 
+    pub(super) fn open_general(&mut self, cx: &mut Context<Self>) {
+        self.settings.select_tab(Tab::General);
+        self.go(Page::Settings, cx);
+    }
+
     pub(super) fn open_security(&mut self, cx: &mut Context<Self>) {
         self.settings.select_tab(Tab::Security);
         self.go(Page::Settings, cx);
@@ -732,11 +842,15 @@ impl Desktop {
         if self.session.is_some() {
             return;
         }
+        self.discard_site_draft(window, cx);
+        self.go(Page::Login, cx);
+    }
+
+    fn discard_site_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = &self.settings.site_draft {
             let active = self.settings.site_or_default();
             draft.update(cx, |s, cx| s.set_value(active, window, cx));
         }
-        self.go(Page::Login, cx);
     }
 
     fn can_edit_site(&self) -> bool {
@@ -817,32 +931,33 @@ impl Desktop {
     }
 
     fn settings_network(&self, cx: &Context<Self>) -> Div {
-        let connected = self.session.is_some();
-        let mut card = v_flex()
-            .flex_none()
-            .p_4()
-            .gap_3()
-            .bg(white())
-            .border_1()
-            .border_color(rgb(0xdfe6ef))
-            .rounded(px(6.));
+        let mut card = group().p(px(16.)).gap(px(12.));
         let mut header = h_flex()
-            .gap_3()
-            .child(ui::glyph(Glyph::Globe, BLUE).size(px(20.)))
+            .gap(px(8.))
+            .text_size(px(14.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("登录服务器"))
             .child(div().flex_1());
         if let Some(session) = &self.session {
-            header = header.child(caption("已连接").text_color(rgb(0x008b62)));
+            let (status, color) = if self.live.ready {
+                ("已登录 · 实时通道已连接", 0x078156)
+            } else {
+                ("已登录 · 实时通道未连接", MUTED)
+            };
+            header = header.child(caption(status).text_color(rgb(color)));
             card = card
                 .child(header)
-                .child(div().truncate().child(session.site.clone()))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .truncate()
+                        .child(session.site.clone()),
+                )
                 .child(
                     h_flex()
                         .gap_2()
                         .child(caption("更换服务器前，请先退出当前账号。").flex_1())
                         .child(
-                            Button::new("switch-site")
-                                .label("退出并更换")
+                            action("switch-site", "退出并更换")
                                 .disabled(self.busy())
                                 .on_click(cx.listener(|v, _, _, cx| {
                                     v.logout(cx);
@@ -869,16 +984,15 @@ impl Desktop {
                 caption(status)
                     .px_2()
                     .py_1()
-                    .rounded_md()
-                    .bg(rgb(0xeff5ff))
+                    .rounded_full()
+                    .bg(rgb(0xe6efff))
                     .text_color(rgb(BLUE)),
             );
             let mut buttons = h_flex().gap_2().flex_wrap();
             if !preset.is_empty() && (self.settings.site.is_some() || changed) {
                 buttons = buttons.child(
-                    Button::new("restore-site")
+                    action("restore-site", "恢复预设")
                         .ghost()
-                        .label("恢复预设")
                         .disabled(locked)
                         .on_click(cx.listener(|v, _, w, cx| v.apply_site(true, w, cx))),
                 );
@@ -898,42 +1012,43 @@ impl Desktop {
                 .child(
                     buttons
                         .child(div().flex_1())
+                        .child(action("cancel-site", "返回登录").on_click(cx.listener(
+                            |v, _, w, cx| {
+                                v.return_to_login(w, cx);
+                            },
+                        )))
                         .child(
-                            Button::new("cancel-site")
-                                .label("返回登录")
-                                .on_click(cx.listener(|v, _, w, cx| {
-                                    v.return_to_login(w, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("save-site")
+                            action("save-site", "保存并返回")
                                 .primary()
-                                .label("保存并返回")
                                 .disabled(locked || !changed || value.trim().is_empty())
                                 .on_click(cx.listener(|v, _, w, cx| v.apply_site(false, w, cx))),
                         ),
                 );
         }
-        v_flex().flex_none().gap(px(8.)).child(card).child(item(
-            Glyph::Network,
-            "连接检测",
-            if connected {
-                "仅检测登录服务，不会连接远程设备"
-            } else {
-                "测试输入的地址，不会保存或发送账号信息"
-            },
-            Button::new("test-connection")
-                .label("开始检测")
-                .disabled(self.busy())
-                .on_click(cx.listener(|v, _, _, cx| v.check_site(cx))),
-        ))
+        sections().child(card).child(
+            group().child(item(
+                "连接检测",
+                if self.session.is_some() {
+                    "仅检测登录服务，不会连接远程设备"
+                } else {
+                    "测试输入的地址，不会保存或发送账号信息"
+                },
+                action("test-connection", "开始检测")
+                    .disabled(self.busy())
+                    .on_click(cx.listener(|v, _, _, cx| v.check_site(cx))),
+            )),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_KEYS, Page, Settings, config_dir, read_config, write_config};
-    use gpui_kit::{KeyDownEvent, Keystroke, Modifiers};
+    use super::{
+        DEFAULT_KEYS, Desktop, Page, Settings, Tab, account, config_dir, read_config, write_config,
+    };
+    use gpui_kit::{
+        AppContext, HeadlessAppContext, KeyDownEvent, Keystroke, Modifiers, WindowHandle, px, size,
+    };
     use serde_json::{Value, json};
     use std::{fs, io, path::PathBuf};
 
@@ -1094,10 +1209,7 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
-    #[test]
-    fn network_draft_is_inert_until_saved_and_resets_pending_browser_login() {
-        use super::{Desktop, account};
-        use gpui_kit::{AppContext, HeadlessAppContext, px, size};
+    fn desktop_window() -> (HeadlessAppContext, WindowHandle<Desktop>) {
         use std::sync::Arc;
         let mut cx = HeadlessAppContext::with_asset_source(
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
@@ -1110,6 +1222,65 @@ mod tests {
                 cx.new(|cx| Desktop::new(w, cx))
             })
             .unwrap();
+        (cx, window)
+    }
+
+    #[test]
+    fn closing_settings_returns_to_the_origin_and_drops_shortcut_edits() {
+        let (mut cx, window) = desktop_window();
+        window
+            .update(&mut cx, |v, w, cx| {
+                v.session = Some(account::fixture_session());
+                v.go(Page::Favorites, cx);
+                v.open_security(cx);
+                v.open_general(cx);
+                assert!(v.page == Page::Settings && v.settings.tab == Tab::General);
+                v.settings.select_tab(Tab::Keyboard);
+                v.settings.editing = Some(2);
+                v.close_settings(w, cx);
+                assert!(v.page == Page::Favorites);
+                assert!(v.settings.editing.is_none());
+
+                v.go(Page::Device, cx);
+                v.open_security(cx);
+                v.close_settings(w, cx);
+                assert!(v.page == Page::Directory);
+                v.go(Page::Recent, cx);
+                v.close_settings(w, cx);
+                assert!(v.page == Page::Recent);
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn closing_network_settings_discards_the_draft_and_preserves_pending_login() {
+        let (mut cx, window) = desktop_window();
+        window
+            .update(&mut cx, |v, w, cx| {
+                v.waiting_browser = true;
+                let request = v.requests.start("浏览器授权").unwrap();
+                v.open_network(cx);
+                let draft = v.settings.site_draft.clone().unwrap();
+                draft.update(cx, |field, cx| {
+                    field.set_value("https://other.example.org", w, cx)
+                });
+                v.close_settings(w, cx);
+                assert!(v.page == Page::Login && v.waiting_browser);
+                assert!(v.requests.finish(request));
+                assert!(v.settings.site.is_none());
+                assert_eq!(draft.read(cx).value(), v.site.read(cx).value());
+
+                v.go(Page::Displays, cx);
+                v.open_general(cx);
+                v.close_settings(w, cx);
+                assert!(v.page == Page::Displays);
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn network_draft_is_inert_until_saved_and_resets_pending_browser_login() {
+        let (mut cx, window) = desktop_window();
         window
             .update(&mut cx, |v, w, cx| {
                 v.open_network(cx);

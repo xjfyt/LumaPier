@@ -3,23 +3,29 @@
 use super::*;
 use crate::{
     permissions::{Permission, Status},
-    ui::{BLUE, LINE, glyph, hint},
+    settings::{action, caption, divider, group, item},
+    ui::{BLUE, WASH, glyph, hint},
 };
-use component::{
-    IconName as Glyph,
-    button::{Button, ButtonVariants},
-    h_flex, v_flex,
-};
+use component::{IconName as Glyph, button::ButtonVariants, h_flex, v_flex};
 use gpui_kit::prelude::*;
 
 impl Status {
-    pub(super) fn missing(self) -> Option<&'static str> {
+    fn next_permission(self) -> Option<Permission> {
         match (self.supported, self.screen, self.control) {
-            (false, ..) => Some("这台 Mac 仅可发起连接"),
-            (_, false, _) => Some("待允许录屏"),
-            (_, true, false) => Some("仅可观看"),
+            (true, false, _) => Some(Permission::Screen),
+            (true, true, false) => Some(Permission::Control),
             _ => None,
         }
+    }
+
+    pub(super) fn missing(self) -> Option<&'static str> {
+        if !self.supported {
+            return Some("这台 Mac 仅可发起连接");
+        }
+        self.next_permission().map(|kind| match kind {
+            Permission::Screen => "待允许录屏",
+            Permission::Control => "仅可观看",
+        })
     }
 }
 
@@ -42,64 +48,73 @@ impl Desktop {
         };
         Some(
             h_flex()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .mb_3()
-                .rounded_md()
-                .bg(rgb(0xe9f2ff))
+                .gap(px(10.))
+                .px(px(14.))
+                .py(px(9.))
+                .mb(px(12.))
+                .rounded(px(12.))
+                .bg(rgb(0xe6efff))
                 .child(glyph(Glyph::Info, BLUE))
                 .child(hint(note).flex_1().min_w_0())
                 .child(
-                    Button::new("open-mac-permissions")
-                        .label("Mac 权限")
+                    action("open-mac-permissions", "Mac 权限")
                         .on_click(cx.listener(|v, _, _, cx| v.open_security(cx))),
                 ),
         )
     }
 
     pub(super) fn permission_panel(&self, p: Status, cx: &Context<Self>) -> Div {
-        let mut panel = v_flex()
-            .flex_none()
-            .gap_2()
-            .p_4()
-            .bg(white())
-            .border_1()
-            .border_color(rgb(LINE))
-            .rounded_md()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Mac 权限"),
-                    )
-                    .child(
-                        Button::new("mac-recheck")
-                            .ghost()
-                            .icon(Glyph::RefreshCw)
-                            .label("重新检测")
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.mac_access = permissions::status();
-                                v.notice.clear();
-                                cx.notify();
-                            })),
-                    ),
-            );
+        let recheck = action("mac-recheck", "重新检测")
+            .ghost()
+            .icon(Glyph::RefreshCw)
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.mac_access = permissions::status();
+                v.notice.clear();
+                cx.notify();
+            }));
         if !p.supported {
-            return panel.child(hint(
-                "本机可以连接其他设备。要让其他设备连接本机，请升级到 macOS 12.3 或更高版本。",
+            return group().child(item(
+                "这台 Mac 仅可发起连接",
+                "接收远程连接需要 macOS 12.3 或更高版本。",
+                recheck,
             ));
         }
-        if !p.installed && p.missing().is_some() {
+        let pending = p.next_permission();
+        let note = if pending.is_some() {
+            "仅连接其他设备时无需授权。对方只需观看时，允许录屏即可。".to_string()
+        } else {
+            format!("可在「{}」更改已授予的权限。", p.pane())
+        };
+        let mut panel = group().child(item("Mac 权限", note, recheck));
+        if let Some(kind) = pending {
+            let (step, color) = if p.installed {
+                (
+                    format!(
+                        "前往「{}」，为 LumaPier 开启「{}」。",
+                        p.pane(),
+                        p.label(kind)
+                    ),
+                    BLUE,
+                )
+            } else {
+                (
+                    "请先将 LumaPier 拖入「应用程序」，退出后从那里重新打开，再授权。".to_string(),
+                    0x96540d,
+                )
+            };
             panel = panel.child(
-                hint("请先将 LumaPier 拖入「应用程序」，退出后从那里重新打开，再授权。")
-                    .text_color(rgb(0x96540d)),
-            )
+                h_flex()
+                    .mx(px(16.))
+                    .mb(px(8.))
+                    .px(px(10.))
+                    .py(px(9.))
+                    .gap(px(6.))
+                    .rounded(px(8.))
+                    .bg(rgb(WASH))
+                    .child(glyph(Glyph::Info, color))
+                    .child(caption(step).flex_1().min_w_0()),
+            );
         }
-        panel = panel.child(hint(format!("{}。只连接其他设备时无需授权。", p.pane())));
         for (id, kind, granted, note) in [
             (
                 "mac-screen",
@@ -111,19 +126,21 @@ impl Desktop {
                 "mac-control",
                 Permission::Control,
                 p.control,
-                "允许对方操作键盘和鼠标",
+                "让对方操作本机键盘和鼠标",
             ),
         ] {
-            let action = if granted {
-                div()
+            let control = if granted {
+                h_flex()
+                    .gap(px(4.))
+                    .text_size(px(13.))
                     .text_color(rgb(0x078156))
+                    .child(glyph(Glyph::CircleCheck, 0x078156).size(px(16.)))
                     .child("已允许")
                     .into_any_element()
             } else {
-                Button::new(id)
-                    .label("去授权")
+                action(id, "去授权")
                     .accessibility_label(format!("允许{}", p.label(kind)))
-                    .when(kind == Permission::Screen || p.screen, |b| b.primary())
+                    .when(pending == Some(kind), |b| b.primary())
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.notice = permissions::request(kind).err().unwrap_or_default();
                         v.mac_access = permissions::status();
@@ -131,32 +148,34 @@ impl Desktop {
                     }))
                     .into_any_element()
             };
-            panel = panel.child(
-                h_flex()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .pt_2()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(p.label(kind))
-                            .child(hint(note)),
-                    )
-                    .child(action),
-            );
+            panel = panel
+                .child(divider())
+                .child(item(p.label(kind), note, control));
         }
-        if p.missing().is_some() {
-            panel=panel.child(v_flex().p_3().rounded_md().gap_2().bg(rgb(0xf2f7fc))
-                .child(h_flex().justify_between().child("列表中没有 LumaPier？")
-                    .child(Button::new("mac-reveal").label("在访达中显示")
-                        .on_click(cx.listener(|v,_,_,cx|{
-                            v.notice=permissions::reveal().err().unwrap_or_default();
-                            cx.notify();
-                        }))))
-                .child(hint("点权限列表下方的「＋」，从「应用程序」选择 LumaPier.app，点「打开」并开启开关。"))
-                .child(hint("按系统提示退出并重新打开。若升级后仍未生效，请核对列表中的应用位置并重新添加。")));
+        if pending.is_some() {
+            panel = panel.child(
+                v_flex()
+                    .m(px(12.))
+                    .p(px(12.))
+                    .gap(px(6.))
+                    .rounded(px(10.))
+                    .bg(rgb(0xf0f5fc))
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .text_size(px(14.))
+                            .child("列表中没有 LumaPier？")
+                            .child(
+                                action("mac-reveal", "在访达中显示")
+                                    .on_click(cx.listener(|v, _, _, cx| {
+                                        v.notice = permissions::reveal().err().unwrap_or_default();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(caption("点权限列表下方的「＋」，从「应用程序」选择 LumaPier.app，点「打开」并开启开关。"))
+                    .child(caption("按系统提示退出并重新打开。若升级后仍未生效，请核对列表中的应用位置并重新添加。")),
+            );
         }
         panel
     }
@@ -164,7 +183,27 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::Status;
+    use super::{Permission, Status};
+
+    #[test]
+    fn permission_guide_prioritizes_screen_and_never_prompts_on_an_unsupported_mac() {
+        for control in [false, true] {
+            let mut status = Status {
+                supported: true,
+                control,
+                ..Default::default()
+            };
+            assert_eq!(status.next_permission(), Some(Permission::Screen));
+            status.screen = true;
+            assert_eq!(
+                status.next_permission(),
+                (!control).then_some(Permission::Control)
+            );
+            status.supported = false;
+            assert_eq!(status.next_permission(), None);
+        }
+    }
+
     #[test]
     fn watching_only_needs_screen_access_and_unsupported_versions_never_claim_ready() {
         let mut mac = Status {

@@ -116,6 +116,9 @@ impl Desktop {
         {
             return;
         }
+        if page == Page::Settings && self.page != Page::Settings {
+            self.settings.set_return_page(self.page);
+        }
         self.chrome.dismiss();
         if self.page != page {
             self.notice.clear();
@@ -405,7 +408,15 @@ impl Render for Desktop {
             .text_size(px(14.))
             .text_color(rgb(INK))
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|v, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|v, event: &KeyDownEvent, w, cx| {
+                if v.chrome.menu_open() {
+                    return;
+                }
+                if v.page == Page::Settings && event.keystroke.key == "escape" {
+                    v.close_settings(w, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if let Some(page) = v.settings.handle_key(event)
                     && (v.session.is_some() || page == Page::Settings)
                 {

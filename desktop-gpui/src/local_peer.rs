@@ -4,7 +4,6 @@ use super::*;
 use component::{
     Disableable, IconName as Glyph, Sizable,
     button::{Button, ButtonVariants},
-    h_flex,
     switch::Switch,
 };
 use gpui_kit::prelude::*;
@@ -28,7 +27,9 @@ impl Desktop {
 
     pub(super) fn access_button(&self, key: &'static str, cx: &Context<Self>) -> Button {
         Button::new(key)
-            .small()
+            .h(px(30.))
+            .px(px(12.))
+            .rounded(px(15.))
             .ghost()
             .icon(chrome::extra_icon(gpui_kit_assets::IconName::LockKeyhole))
             .label("访问设置")
@@ -74,7 +75,6 @@ impl Desktop {
     pub(super) fn local_peer_setting(&self, cx: &Context<Self>) -> Div {
         if !HOST_SUPPORTED {
             return settings::item(
-                Glyph::Info,
                 "仅可发起连接",
                 "目前仅 Windows 和 macOS 可以接收远程协助。",
                 div(),
@@ -82,28 +82,18 @@ impl Desktop {
         }
         let enabled = self.settings.allow_account;
         let name = "允许同账号免确认连接本机";
-        let control = h_flex()
-            .flex_none()
-            .gap_2()
-            .child(if enabled { "开" } else { "关" })
-            .child(
-                Switch::new("allow-account-control")
-                    .accessibility_label(name)
-                    .checked(enabled)
-                    .disabled(self.live.engaged() || self.busy())
-                    .color(rgb(ui::BLUE))
-                    .on_click(cx.listener(|v, checked: &bool, _, cx| {
-                        if !v.live.engaged() && !v.busy() {
-                            v.live.allow = *checked && v.session.is_some();
-                            v.change_preference(cx, |s| s.allow_account = *checked);
-                        }
-                    })),
-            );
-        settings::item(
-            Glyph::CircleCheck,
-            name,
-            "自己的设备可直接连接，其他账号仍需你同意。",
-            control,
-        )
+        let control = Switch::new("allow-account-control")
+            .large()
+            .accessibility_label(name)
+            .checked(enabled)
+            .disabled(self.live.engaged() || self.busy())
+            .color(rgb(ui::BLUE))
+            .on_click(cx.listener(|v, checked: &bool, _, cx| {
+                if !v.live.engaged() && !v.busy() {
+                    v.live.allow = *checked && v.session.is_some();
+                    v.change_preference(cx, |s| s.allow_account = *checked);
+                }
+            }));
+        settings::item(name, "自己的设备可直接连接，其他账号仍需你同意。", control)
     }
 }
