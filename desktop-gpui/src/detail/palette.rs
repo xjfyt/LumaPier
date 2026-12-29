@@ -28,17 +28,23 @@ impl Desktop {
         } else {
             DialogEntrance::FadeSlide
         };
-        let page = cx.new(|_| Palette {
-            owner,
-            scope,
-            mode,
-            original: draft.tools,
-            draft,
+        let source = cx.entity();
+        let page = cx.new(|cx| {
+            // A presence refresh can enable or disable tools while the dialog is open.
+            cx.observe(&source, |_: &mut Palette, _, cx| cx.notify())
+                .detach();
+            Palette {
+                owner,
+                scope,
+                mode,
+                original: draft.tools,
+                draft,
+            }
         });
         self.details.menu = false;
         w.open_dialog(cx, move |dialog, w, _| {
             dialog
-                .w(px(496.))
+                .w(px(480.))
                 .margin_top((w.viewport_size().height - dialog_height(w)) / 2.)
                 .p_0()
                 .entrance(entrance)
@@ -65,9 +71,9 @@ impl Palette {
 
     fn tools(&self, cx: &Context<Self>) -> Stateful<Div> {
         let mut list = v_flex()
-            .gap_1()
+            .gap(px(4.))
             .px_6()
-            .py_4()
+            .py(px(12.))
             .id("tool-list")
             .flex_1()
             .min_h_0()
@@ -81,38 +87,76 @@ impl Palette {
         let star = current.is_some_and(|(v, d)| v.directory.star(d));
         for (i, &tool) in self.draft.tools.iter().enumerate() {
             let (key, label, icon) = tool.info(star);
-            let enabled = current.is_some_and(|(v, d)| v.tool_enabled(tool, d));
-            let pinned = i < PINNED;
+            let sorting = self.mode == Mode::Sort;
+            let reason = match current {
+                _ if sorting => None,
+                Some((v, d)) => v.tool_disabled_reason(tool, d),
+                None => Some("设备已变更，请重新选择"),
+            };
+            let enabled = reason.is_none();
+            let description = v_flex()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(14.))
+                        .line_height(px(20.))
+                        .child(label),
+                )
+                .when_some(reason, |column, text| {
+                    column.child(
+                        hint(text)
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .truncate(),
+                    )
+                });
             let row = h_flex()
-                .w_full()
-                .gap_3()
-                .child(icon.size(px(20.)))
-                .child(div().flex_1().child(label));
+                .min_w_0()
+                .gap(px(12.))
+                .text_color(rgb(if enabled { INK } else { MUTED }))
+                .child(icon.size(px(22.)))
+                .child(description);
             let line = h_flex()
-                .h(px(56.))
+                .h(px(52.))
                 .flex_none()
-                .rounded(px(5.))
-                .border_1()
-                .border_color(rgb(0xd9e1e9))
-                .when(pinned, |line| line.bg(rgb(0xf0f5fa)));
-            if self.mode == Mode::Sort {
+                .rounded(px(10.))
+                .bg(rgb(WASH));
+            if sorting {
                 let entry = line
-                    .px_4()
-                    .gap_3()
-                    .child(grip())
+                    .px(px(12.))
+                    .gap(px(12.))
+                    .border_1()
+                    .border_color(rgba(0x00000000))
+                    .when(i < PINNED, |line| line.bg(rgb(0xeaf1ff)))
                     .child(row.flex_1())
-                    .child(arrows(i, self.draft.tools.len(), label, cx));
+                    .child(arrows(i, self.draft.tools.len(), label, cx))
+                    .child(h_flex().size(px(36.)).justify_center().child(grip()));
                 list = list.child(sortable(entry, i, label, cx));
             } else {
+                let end = h_flex()
+                    .size(px(36.))
+                    .flex_none()
+                    .justify_center()
+                    .when(enabled, |slot| {
+                        slot.child(glyph(Glyph::ChevronRight, MUTED).size(px(16.)))
+                    });
                 list = list.child(
                     line.child(
                         Button::new(key)
                             .ghost()
                             .size_full()
-                            .px_4()
+                            .px(px(12.))
+                            .rounded(px(10.))
                             .disabled(!enabled)
-                            .accessibility_label(label)
-                            .child(row.child(glyph(Glyph::ChevronRight, 0x546170)))
+                            .accessibility_label(
+                                reason.map_or_else(
+                                    || label.to_owned(),
+                                    |why| format!("{label}，{why}"),
+                                ),
+                            )
+                            .child(row.w_full().child(end))
                             .on_click(cx.listener(move |v, _, w, cx| v.apply(Some(tool), w, cx))),
                     ),
                 );
@@ -131,14 +175,14 @@ impl Render for Palette {
         let header = h_flex()
             .border_b_1()
             .border_color(rgb(LINE))
-            .h(px(72.))
+            .h(px(64.))
             .flex_none()
             .px_6()
             .justify_between()
             .child(
                 div()
-                    .text_size(px(19.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
             .when(self.mode == Mode::Tools, |row| {
@@ -158,10 +202,9 @@ impl Render for Palette {
         let footer = h_flex()
             .border_t_1()
             .border_color(rgb(LINE))
-            .h(px(72.))
+            .h(px(64.))
             .flex_none()
-            .rounded_b(px(6.))
-            .bg(rgb(0xf8fafc))
+            .rounded_b(px(14.))
             .justify_center()
             .gap_2()
             .when(self.mode != Mode::Tools, |row| {
@@ -170,7 +213,7 @@ impl Render for Palette {
                         .primary()
                         .label("保存")
                         .disabled(self.draft.tools == self.original)
-                        .w(px(220.))
+                        .w(px(210.))
                         .on_click(cx.listener(|v, _, w, cx| v.apply(None, w, cx))),
                 )
             })
@@ -181,16 +224,16 @@ impl Render for Palette {
                     } else {
                         "取消"
                     })
-                    .w(px(220.))
+                    .w(px(210.))
                     .on_click(|_, w, cx| w.close_dialog(cx)),
             );
         v_flex()
             .flex_none()
             .h(dialog_height(w))
             .w_full()
-            .rounded(px(6.))
+            .rounded(px(14.))
             .bg(white())
-            .text_color(rgb(0x172639))
+            .text_color(rgb(INK))
             .text_size(px(14.))
             .child(header)
             .child(body)
@@ -199,7 +242,8 @@ impl Render for Palette {
 }
 
 pub(super) fn dialog_height(w: &Window) -> Pixels {
-    px(598.).min(w.viewport_size().height - px(32.))
+    // Seven 52px rows with 4px gaps, 12px vertical insets and two 64px bars.
+    px(540.).min(w.viewport_size().height - px(32.))
 }
 
 pub(super) trait Sortable: 'static + Sized {

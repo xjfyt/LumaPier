@@ -1,8 +1,9 @@
 //! Remote device detail. A shortcut launches one named app on the selected computer.
 use super::*;
-use crate::ui::{BLUE, LINE, device_name, glyph, hint, status};
+use crate::catalog::AppEntry;
+use crate::ui::{BLUE, INK, LINE, MUTED, WASH, device_name, glyph, hint, status};
 use component::{
-    Disableable, IconName as Glyph,
+    Disableable, Icon, IconName as Glyph,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     h_flex,
     input::Input,
@@ -10,80 +11,66 @@ use component::{
     v_flex,
 };
 use gpui_kit::prelude::*;
-mod apps;
-mod layout;
-use crate::catalog::AppEntry;
-pub(crate) use layout::{app_badge, app_icon};
-mod palette;
-use component::Icon;
 use layout::Layout;
 use palette::Mode;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
+
+mod apps;
+mod cover;
+mod layout;
+mod palette;
+
+pub(super) use apps::{columns as shortcut_columns, shortcut_tile};
+pub(super) use cover::banner_action;
+pub(crate) use layout::{app_badge, app_icon};
 
 // Keep the two device pages aligned without sharing any remote actions with the host.
 pub(super) fn device_badge(text: &'static str, online: bool) -> Div {
     h_flex()
-        .gap(px(5.))
-        .px_2()
-        .h(px(24.))
+        .gap(px(6.))
+        .px(px(10.))
+        .h(px(28.))
         .flex_none()
         .rounded_full()
-        .bg(rgb(0x191b1e))
-        .text_color(white())
-        .text_size(px(12.))
+        .bg(rgb(if online { INK } else { 0xf6f7f9 }))
+        .when(!online, |badge| badge.border_1().border_color(rgb(LINE)))
+        .text_color(rgb(if online { 0xffffff } else { MUTED }))
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
         .child(
             div()
-                .size(px(8.))
+                .size(px(7.))
                 .rounded_full()
-                .bg(rgb(if online { 0x00ecad } else { 0xaabac8 })),
+                .bg(rgb(if online { 0x22c55e } else { 0xa1a7b0 })),
         )
         .child(text)
 }
 
-fn hero_button(id: &'static str, label: &'static str, cx: &App) -> Button {
-    banner_action(id, label, Glyph::ArrowRight, cx)
-}
-
-pub(super) fn banner_action(
-    id: &'static str,
-    label: &'static str,
-    icon: Glyph,
-    cx: &App,
-) -> Button {
-    Button::new(id)
-        .custom(
-            ButtonCustomVariant::new(cx)
-                .foreground(white())
-                .hover(rgba(0xffffff22).into())
-                .active(rgba(0x00000042).into()),
-        )
-        .h(px(44.))
-        .px_5()
-        .accessibility_label(label)
-        .child(div().text_size(px(16.)).text_color(white()).child(label))
-        .child(glyph(icon, 0xffffff).size(px(20.)))
-}
-
 fn separator() -> Div {
-    div().flex_none().w(px(1.)).h(px(22.)).bg(rgb(0xe1e6ea))
+    div().flex_none().w(px(1.)).h(px(24.)).bg(rgb(LINE))
+}
+
+// Four labels of up to four CJK characters, plus the fixed 64px menu.
+// Preserve an 8px gutter on each side at the minimum window width.
+fn tool_metrics(width: Pixels) -> (Pixels, Pixels, Pixels) {
+    if width < px(502.) {
+        (px(18.), px(6.), px(13.))
+    } else {
+        (px(20.), px(8.), px(14.))
+    }
 }
 
 pub(super) fn device_toolbar(buttons: impl IntoIterator<Item = Button>) -> Div {
     let mut bar = h_flex()
-        .h(px(52.))
+        .h(px(48.))
         .flex_none()
-        .border_1()
-        .border_t_0()
-        .border_color(rgb(0xdfe5ea))
-        .rounded_b(px(4.))
-        .px(px(3.))
-        .bg(white());
+        .rounded_b(px(13.))
+        .bg(rgb(0xfafbfc));
     for (i, button) in buttons.into_iter().enumerate() {
         if i > 0 {
             bar = bar.child(separator());
         }
-        bar = bar.child(button.flex_1().min_w_0().px(px(3.)).h(px(42.)));
+        bar = bar.child(button.flex_1().min_w_0().p_0().h_full());
     }
     bar
 }
@@ -158,25 +145,29 @@ impl Tool {
         }
     }
 
-    fn available(self, d: &Device, busy: bool) -> bool {
+    fn disabled_reason(self, d: &Device, busy: bool) -> Option<&'static str> {
         match self {
-            Self::Transfer => {
-                !busy
-                    && matches!(d.platform.as_str(), "Windows" | "macOS" | "Linux")
-                    && d.online == Some(true)
+            Self::Copy | Self::Settings => None,
+            _ if busy => Some("请等待当前操作完成"),
+            Self::Rename if d.favorite.is_none() || d.row_id.is_none() => {
+                Some("此设备暂不支持修改备注")
             }
-            Self::Desktop | Self::Watch | Self::Restart | Self::Shutdown => {
-                !busy && d.can_host() && d.online == Some(true)
+            Self::Rename | Self::Favorite | Self::Refresh => None,
+            Self::Transfer if !matches!(d.platform.as_str(), "Windows" | "macOS" | "Linux") => {
+                Some("此设备暂不支持文件传输")
             }
-            Self::Rename => !busy && d.favorite.is_some() && d.row_id.is_some(),
-            Self::Favorite | Self::Refresh => !busy,
-            _ => true,
+            Self::Desktop | Self::Watch | Self::Restart | Self::Shutdown if !d.can_host() => {
+                Some("此设备暂不支持该操作")
+            }
+            _ if d.online != Some(true) => Some("设备上线后可用"),
+            _ => None,
         }
     }
 }
 
 pub(super) struct DetailState {
-    banner_height: Pixels,
+    pub(super) content_width: Pixels,
+    cover: cover::Cover,
     menu: bool,
     edit: Option<Device>,
     alias: Entity<InputState>,
@@ -200,7 +191,8 @@ impl DetailState {
         })
         .detach();
         Self {
-            banner_height: px(240.),
+            content_width: px(623.),
+            cover: cover::Cover::default(),
             menu: false,
             edit: None,
             alias,
@@ -209,65 +201,36 @@ impl DetailState {
         }
     }
 
-    // Keep the first quick-launch row visible in small windows. Longer
-    // shortcut lists and editors still use the shared page scroll container.
-    pub(super) fn fit_height(&mut self, height: Pixels) {
-        self.banner_height = (height - px(440.)).clamp(px(136.), px(240.));
+    pub(super) fn fit_size(&mut self, content_width: Pixels) {
+        self.content_width = content_width.clamp(px(1.), px(980.));
     }
 
     pub(super) fn reset(&mut self) {
         self.edit = None;
         self.menu = false;
+        self.cover.hovered = false;
     }
 }
 
 impl Desktop {
-    pub(super) fn device_hero(&self, offline: bool, content: impl IntoElement, bar: Div) -> Div {
-        let banner = div()
-            .relative()
-            .w_full()
-            .h(self.details.banner_height)
-            .flex_none()
-            .rounded_t(px(4.))
-            .overflow_hidden()
-            .bg(rgb(0x1a3146))
-            .child(
-                img(self.landscape.clone())
-                    .size_full()
-                    .rounded_t(px(4.))
-                    .object_fit(ObjectFit::Cover),
-            )
-            .child(
-                h_flex()
-                    .absolute()
-                    .inset_0()
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(
-                            rgba(if offline { 0x18243291 } else { 0x06141e00 }),
-                            0.25,
-                        ),
-                        linear_color_stop(rgba(if offline { 0x111c2ce5 } else { 0x071522af }), 1.),
-                    ))
-                    .items_end()
-                    .justify_center()
-                    .pb(px(28.))
-                    .child(content),
-            );
-        v_flex().flex_none().child(banner).child(bar)
+    fn tool_enabled(&self, tool: Tool, d: &Device) -> bool {
+        self.tool_disabled_reason(tool, d).is_none()
     }
 
-    fn tool_enabled(&self, tool: Tool, d: &Device) -> bool {
+    fn tool_disabled_reason(&self, tool: Tool, d: &Device) -> Option<&'static str> {
         // 收藏与备注共享服务端的偏好版本，编辑时先保留当前草稿。
         if self.details.edit.is_some() && matches!(tool, Tool::Rename | Tool::Favorite) {
-            return false;
+            return Some("请先保存或取消备注");
         }
-        tool.available(d, self.busy())
-            && !(self.live.engaged()
-                && matches!(
-                    tool,
-                    Tool::Transfer | Tool::Watch | Tool::Desktop | Tool::Restart | Tool::Shutdown
-                ))
+        if let Some(reason) = tool.disabled_reason(d, self.busy()) {
+            return Some(reason);
+        }
+        (self.live.engaged()
+            && matches!(
+                tool,
+                Tool::Transfer | Tool::Watch | Tool::Desktop | Tool::Restart | Tool::Shutdown
+            ))
+        .then_some("请先结束当前会话")
     }
 
     fn perform_tool(&mut self, tool: Tool, w: &mut Window, cx: &mut Context<Self>) {
@@ -354,20 +317,35 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Button {
         let (_, label, icon) = tool.info(self.directory.star(d));
+        let reason = self.tool_disabled_reason(tool, d);
+        let (icon_size, gap, font) = tool_metrics(self.details.content_width);
         Button::new((area, tool as usize))
             .ghost()
-            .icon(icon)
-            .label(label)
-            .disabled(!self.tool_enabled(tool, d))
-            .when(tool == Tool::Watch, |button| {
+            .accessibility_label(label)
+            .child(
+                h_flex()
+                    .gap(gap)
+                    .min_w_0()
+                    .text_size(font)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(icon.size(icon_size))
+                    .child(div().min_w_0().truncate().child(label)),
+            )
+            .disabled(reason.is_some())
+            .when(tool == Tool::Watch && reason.is_none(), |button| {
                 button.tooltip("观看模式 · 仅查看")
             })
+            .when_some(reason, |button, why| button.tooltip(why))
             .on_click(cx.listener(move |v, _, w, cx| v.perform_tool(tool, w, cx)))
     }
 
-    fn device_heading(&self, d: &Device, cx: &Context<Self>) -> Div {
+    pub(super) fn device_detail_heading(&self, cx: &Context<Self>) -> Div {
+        let Some(d) = self.directory.selected() else {
+            return hint("请重新选择设备");
+        };
         if self.details.edit.is_some() {
             return h_flex()
+                .w_full()
                 .gap_2()
                 .h(px(36.))
                 .child("设备备注")
@@ -444,16 +422,17 @@ impl Desktop {
             .child(actions);
 
         h_flex()
+            .min_w_0()
             .h(px(36.))
-            .gap_2()
+            .gap(px(12.))
             .child(device_badge(text, d.online == Some(true)))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_color(rgb(0x141b24))
-                    .text_size(px(24.))
-                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(INK))
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(device_name(d)),
             )
             .child(menu)
@@ -463,18 +442,8 @@ impl Desktop {
         let Some(d) = self.directory.selected() else {
             return hint("请重新选择设备");
         };
-        let action = Tool::banner_target(d.online);
         let offline = d.online != Some(true);
-        let enter = match d.online {
-            Some(true) if !d.can_host() => hero_button("detail-enter", "此设备仅可主控", cx),
-            Some(true) => hero_button("detail-enter", "进入桌面", cx),
-            Some(false) => banner_action("detail-refresh", "刷新状态", Glyph::RefreshCw, cx)
-                .tooltip("设备离线，请确认已开机并联网"),
-            None => banner_action("detail-refresh", "刷新状态", Glyph::RefreshCw, cx)
-                .tooltip("暂未收到在线状态"),
-        }
-        .disabled(!self.tool_enabled(action, d))
-        .on_click(cx.listener(move |v, _, w, cx| v.perform_tool(action, w, cx)));
+        let enter = self.remote_cover_action(d, cx);
         let Some(scope) = self.detail_scope() else {
             return hint("请重新选择设备");
         };
@@ -485,25 +454,36 @@ impl Desktop {
             .child(
                 Button::new("detail-tools")
                     .ghost()
-                    .icon(Glyph::LayoutDashboard)
-                    .size(px(42.))
-                    .mx(px(2.))
+                    .child(glyph(Glyph::LayoutDashboard, INK).size(px(20.)))
+                    .w(px(64.))
+                    .h_full()
                     .tooltip("更多工具")
                     .accessibility_label("更多工具")
                     .on_click(cx.listener(|v, _, w, cx| v.open_palette(Mode::Tools, w, cx))),
             );
         v_flex()
-            .child(self.device_heading(d, cx).mb(px(20.)))
+            .items_center()
+            .w_full()
+            .flex_none()
             .child(self.device_hero(offline, enter, bar))
             .when(d.can_host(), |page| {
-                page.child(self.shortcut_area(d, &layout, cx).mt_4())
+                page.child(self.shortcut_area(d, &layout, cx).mt(px(24.)))
             })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Tool, account};
+    use super::{Tool, account, px, tool_metrics};
+
+    #[test]
+    fn pinned_tools_keep_four_character_labels_at_minimum_width() {
+        for width in [443., 501., 502., 623., 980.] {
+            let (icon, gap, font) = tool_metrics(px(width));
+            let available = (px(width) - px(2. + 64. + 4.)) / 4.;
+            assert!(icon + gap + font * 4. + px(16.) <= available);
+        }
+    }
 
     #[test]
     fn only_file_transfer_can_target_linux() {
@@ -511,10 +491,10 @@ mod tests {
             let d = account::fixture("1234567890", "Laptop", platform, Some(true));
             for tool in [Tool::Transfer, Tool::Restart, Tool::Shutdown] {
                 assert_eq!(
-                    tool.available(&d, false),
+                    tool.disabled_reason(&d, false).is_none(),
                     d.can_host() || (tool == Tool::Transfer && platform == "Linux")
                 );
-                assert!(!tool.available(&d, true));
+                assert!(tool.disabled_reason(&d, true).is_some());
             }
         }
     }
@@ -525,7 +505,7 @@ mod tests {
             let d = account::fixture("1234567890", "Laptop", platform, Some(true));
             for mode in [Tool::Desktop, Tool::Watch] {
                 assert_eq!(
-                    mode.available(&d, false),
+                    mode.disabled_reason(&d, false).is_none(),
                     matches!(platform, "Windows" | "macOS")
                 );
             }
@@ -545,8 +525,8 @@ mod tests {
             let device = account::fixture("1", "Desk", "Windows", online);
             for busy in [false, true] {
                 assert_eq!(
-                    Tool::Watch.available(&device, busy),
-                    Tool::Desktop.available(&device, busy),
+                    Tool::Watch.disabled_reason(&device, busy),
+                    Tool::Desktop.disabled_reason(&device, busy),
                 );
             }
         }
@@ -555,15 +535,37 @@ mod tests {
     #[test]
     fn offline_targets_do_not_dial_and_unknown_servers_cannot_change_aliases() {
         let mut device = account::fixture("1", "Desk", "Windows", Some(false));
-        assert!(!Tool::Desktop.available(&device, false));
-        assert!(Tool::Copy.available(&device, false));
-        assert!(!Tool::Rename.available(&device, false));
+        assert_eq!(
+            Tool::Desktop.disabled_reason(&device, false),
+            Some("设备上线后可用")
+        );
+        assert!(Tool::Copy.disabled_reason(&device, false).is_none());
+        assert!(Tool::Rename.disabled_reason(&device, false).is_some());
         device.online = None;
-        assert!(!Tool::Desktop.available(&device, false));
+        assert!(Tool::Desktop.disabled_reason(&device, false).is_some());
         device.online = Some(true);
         device.favorite = Some(true);
-        assert!(Tool::Rename.available(&device, false));
-        assert!(Tool::Desktop.available(&device, false));
-        assert!(!Tool::Desktop.available(&device, true));
+        assert!(Tool::Rename.disabled_reason(&device, false).is_none());
+        assert!(Tool::Desktop.disabled_reason(&device, false).is_none());
+        assert!(Tool::Desktop.disabled_reason(&device, true).is_some());
+    }
+
+    #[test]
+    fn tool_explanations_distinguish_platform_limits_from_offline_and_busy_states() {
+        let device = account::fixture("1", "Desk", "Linux", Some(false));
+        assert_eq!(
+            Tool::Desktop.disabled_reason(&device, false),
+            Some("此设备暂不支持该操作")
+        );
+        assert_eq!(
+            Tool::Transfer.disabled_reason(&device, false),
+            Some("设备上线后可用")
+        );
+        assert_eq!(
+            Tool::Transfer.disabled_reason(&device, true),
+            Some("请等待当前操作完成")
+        );
+        assert!(Tool::Copy.disabled_reason(&device, true).is_none());
+        assert!(Tool::Settings.disabled_reason(&device, true).is_none());
     }
 }

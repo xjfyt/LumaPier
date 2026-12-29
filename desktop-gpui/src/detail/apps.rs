@@ -5,6 +5,44 @@ use super::palette::{Sortable, arrows, dialog_height, grip, move_row, sortable};
 use super::*;
 use component::{WindowExt, checkbox::Checkbox, dialog::DialogEntrance};
 
+const TILE_GAP: f32 = 8.;
+const TILE_MAX_WIDTH: f32 = 195.;
+
+pub(crate) fn columns(width: Pixels, empty: bool) -> u16 {
+    if empty {
+        return 1;
+    }
+    // Leave the same gaps on a partial last row as on the full rows above.
+    ((f32::from(width) + TILE_GAP) / (TILE_MAX_WIDTH + TILE_GAP))
+        .ceil()
+        .max(1.) as u16
+}
+
+pub(crate) fn shortcut_tile(button: Button, enabled: bool, add: bool) -> Div {
+    div()
+        .min_w_0()
+        .h(px(126.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(rgb(LINE))
+        .bg(white())
+        .when(add, |tile| tile.group("shortcut-add").border_dashed())
+        .when(enabled, |tile| {
+            tile.hover(|style| style.border_color(rgb(BLUE)))
+        })
+        .when(!enabled, |tile| tile.opacity(0.55))
+        .child(
+            button
+                .ghost()
+                .disabled(!enabled)
+                .when(enabled, |button| button.cursor_pointer())
+                .size_full()
+                .min_w_0()
+                .rounded(px(13.))
+                .p_0(),
+        )
+}
+
 #[derive(PartialEq)]
 enum Stage {
     Confirm,
@@ -30,48 +68,61 @@ pub(super) struct Picker {
 impl Desktop {
     pub(super) fn shortcut_area(&self, d: &Device, layout: &Layout, cx: &Context<Self>) -> Div {
         let empty = layout.apps.is_empty();
-        let enabled = self.tool_enabled(Tool::Desktop, d);
+        let reason = self.tool_disabled_reason(Tool::Desktop, d);
+        let enabled = reason.is_none();
         let heading = h_flex()
-            .h(px(24.))
+            .h(px(28.))
             .justify_between()
-            .child("快速启动")
-            .when(!empty, |row| {
-                row.child(
-                    Button::new("manage")
-                        .compact()
-                        .ghost()
-                        .label("应用管理")
-                        .on_click(cx.listener(|v, _, w, cx| v.open_picker(true, w, cx))),
-                )
-            });
-        let mut body = h_flex().flex_wrap().gap_1().when(empty, |r| {
-            r.h(px(170.))
-                .justify_center()
-                .border_1()
-                .border_dashed()
-                .border_color(rgb(LINE))
-                .rounded(px(4.))
-        });
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(INK))
+                    .child("快速启动"),
+            )
+            .child(
+                Button::new("manage")
+                    .compact()
+                    .ghost()
+                    .h_full()
+                    .disabled(empty)
+                    .label("应用管理")
+                    .on_click(cx.listener(|v, _, w, cx| v.open_picker(true, w, cx))),
+            );
+        let mut body = div()
+            .grid()
+            .w_full()
+            .grid_cols(columns(self.details.content_width, empty))
+            .gap(px(TILE_GAP));
         let scope = self.detail_scope();
         for (i, app) in layout.apps.iter().enumerate() {
             let target = scope.clone();
             let item = app.clone();
             let name = &app.entry.name;
-            body = body.child(
+            body = body.child(shortcut_tile(
                 Button::new(("app", i))
-                    .ghost()
-                    .w(px(94.))
-                    .px_0()
-                    .h(px(96.))
-                    .disabled(!enabled)
-                    .tooltip(format!("在{}上打开{name}", device_name(d)))
+                    .tooltip(reason.map_or_else(
+                        || format!("在{}上打开{name}", device_name(d)),
+                        str::to_owned,
+                    ))
                     .accessibility_label(format!("在对方电脑上打开{name}"))
                     .child(
                         v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .px(px(8.))
                             .items_center()
-                            .gap_2()
-                            .child(app.badge(44.))
-                            .child(div().max_w(px(90.)).truncate().child(name.clone())),
+                            .gap(px(4.))
+                            .child(app.badge(36.))
+                            .child(
+                                div()
+                                    .max_w_full()
+                                    .truncate()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(INK))
+                                    .child(name.clone()),
+                            ),
                     )
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if v.detail_scope() == target
@@ -82,39 +133,50 @@ impl Desktop {
                             v.open_remote_app(item.entry.clone(), cx)
                         }
                     })),
-            );
+                enabled,
+                false,
+            ));
         }
         if layout.apps.len() < LIMIT {
-            body = body.child(
+            body = body.child(shortcut_tile(
                 Button::new("shortcut-add")
-                    .ghost()
                     .accessibility_label("添加远程应用")
-                    .w(px(94.))
-                    .h(px(96.))
-                    .disabled(!enabled)
-                    .tooltip(if d.online == Some(true) {
-                        "添加快速启动应用"
-                    } else {
-                        "请在设备上线后添加应用"
-                    })
+                    .tooltip(reason.unwrap_or("添加快速启动应用"))
                     .child(
                         v_flex()
                             .items_center()
-                            .gap_2()
+                            .gap(px(8.))
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(INK))
                             .child(
                                 h_flex()
                                     .justify_center()
-                                    .size(px(if empty { 48. } else { 44. }))
+                                    .size(px(44.))
                                     .rounded_full()
-                                    .bg(rgb(0xe9edf0))
-                                    .child(glyph(Glyph::Plus, 0x5c6570).size(px(22.))),
+                                    .bg(rgb(WASH))
+                                    .text_color(rgb(MUTED))
+                                    .when(enabled, |ring| {
+                                        ring.group_hover("shortcut-add", |ring| {
+                                            ring.bg(rgb(0xeaf1ff)).text_color(rgb(BLUE))
+                                        })
+                                    })
+                                    .child(Icon::new(Glyph::Plus).size(px(22.))),
                             )
-                            .child(div().text_color(rgb(BLUE)).child("添加")),
+                            .child("添加"),
                     )
                     .on_click(cx.listener(|v, _, w, cx| v.open_picker(false, w, cx))),
-            );
+                enabled,
+                true,
+            ));
         }
-        v_flex().gap(px(6.)).child(heading).child(body)
+        v_flex()
+            .w_full()
+            .max_w(px(980.))
+            .flex_none()
+            .gap(px(12.))
+            .child(heading)
+            .child(body)
     }
 
     fn open_picker(&mut self, manage: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -179,7 +241,7 @@ impl Desktop {
             let (width, height) = if confirm {
                 (px(446.), px(230.))
             } else {
-                (px(496.), dialog_height(w))
+                (px(480.), dialog_height(w))
             };
             let dismissed = page.clone();
             dialog
@@ -329,7 +391,7 @@ impl Picker {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .gap(px(5.));
+            .gap(px(4.));
         for (i, app) in self.draft.apps.iter().enumerate() {
             let name = &app.entry.name;
             let line = app_line()
@@ -377,7 +439,7 @@ impl Picker {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .gap(px(5.));
+            .gap(px(4.));
         let mut count = 0;
         for (i, app) in self.choices.iter().enumerate() {
             let name = &app.entry.name;
@@ -488,13 +550,14 @@ fn app_label(name: &str) -> Div {
 }
 fn app_line() -> Div {
     h_flex()
-        .h(px(56.))
+        .h(px(52.))
         .flex_none()
-        .gap_3()
-        .px_4()
-        .rounded(px(4.))
+        .gap(px(12.))
+        .px(px(12.))
+        .rounded(px(10.))
+        .bg(rgb(WASH))
         .border_1()
-        .border_color(rgb(0xd9e1e9))
+        .border_color(rgba(0x00000000))
 }
 fn message(text: &'static str) -> Div {
     h_flex().flex_1().justify_center().child(hint(text))
@@ -510,10 +573,10 @@ impl Render for Picker {
         };
         let header = h_flex()
             .flex_none()
-            .h(px(if confirm { 56. } else { 72. }))
+            .h(px(if confirm { 56. } else { 64. }))
             .px_6()
             .text_size(px(18.))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::SEMIBOLD)
             .when(!confirm, |r| r.border_b_1().border_color(rgb(LINE)))
             .child(title);
         let body = match self.stage {
@@ -537,25 +600,23 @@ impl Render for Picker {
         };
         let footer = h_flex()
             .flex_none()
-            .h(px(if confirm { 60. } else { 72. }))
-            .rounded_b(px(6.))
+            .h(px(if confirm { 60. } else { 64. }))
+            .rounded_b(px(14.))
             .justify_center()
             .gap_2()
-            .when(!confirm, |r| {
-                r.bg(rgb(0xf8fafc)).border_t_1().border_color(rgb(LINE))
-            })
+            .when(!confirm, |r| r.border_t_1().border_color(rgb(LINE)))
             .child(
                 Button::new("accept")
                     .primary()
                     .label(action)
-                    .w(px(if confirm { 152. } else { 220. }))
+                    .w(px(if confirm { 152. } else { 210. }))
                     .disabled(!self.can_apply())
                     .on_click(cx.listener(|v, _, w, cx| v.apply(w, cx))),
             )
             .child(
                 Button::new("cancel")
                     .label("取消")
-                    .w(px(if confirm { 152. } else { 220. }))
+                    .w(px(if confirm { 152. } else { 210. }))
                     .on_click(cx.listener(|v, _, w, cx| {
                         v.cancel(cx);
                         w.close_dialog(cx)
@@ -565,9 +626,9 @@ impl Render for Picker {
             .flex_none()
             .w_full()
             .h(if confirm { px(230.) } else { dialog_height(w) })
-            .rounded(px(6.))
+            .rounded(px(14.))
             .bg(white())
-            .text_color(rgb(0x172639))
+            .text_color(rgb(INK))
             .text_size(px(14.))
             .child(header)
             .child(body.px_6().py(px(if confirm { 6. } else { 10. })))
@@ -577,7 +638,32 @@ impl Render for Picker {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppEntry, LIMIT, Layout, Listed, available};
+    use super::{
+        AppEntry, Desktop, LIMIT, Layout, Listed, Page, Sortable, Stage, account, available,
+        columns,
+    };
+    use gpui_kit::{
+        AnyWindowHandle, AppContext, Entity, HeadlessAppContext, InputEvent, MouseButton,
+        MouseDownEvent, MouseMoveEvent, MouseUpEvent, component::WindowExt, point, px, size,
+    };
+    use std::sync::Arc;
+
+    #[test]
+    fn shortcut_grid_resizes_by_tile_width_and_empty_state_spans_every_column() {
+        for (width, count) in [
+            (0., 1),
+            (195., 1),
+            (196., 2),
+            (443., 3),
+            (601., 3),
+            (602., 4),
+            (623., 4),
+            (980., 5),
+        ] {
+            assert_eq!(columns(px(width), false), count);
+            assert_eq!(columns(px(width), true), 1);
+        }
+    }
 
     fn sample(i: usize) -> AppEntry {
         AppEntry {
@@ -601,29 +687,30 @@ mod tests {
         assert!(available((0..=LIMIT).map(sample).collect(), &draft).is_err());
     }
 
-    #[test]
-    fn shared_catalog_has_a_disposable_draft_and_late_results_cannot_cross_devices() {
-        use super::{Desktop, Page, Sortable, Stage, account};
-        use gpui_kit::{AppContext, HeadlessAppContext, component::WindowExt, px, size};
-        use std::sync::Arc;
+    fn narrow_desktop() -> (HeadlessAppContext, AnyWindowHandle, Entity<Desktop>) {
         let mut cx = HeadlessAppContext::with_asset_source(
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(gpui_kit_assets::Assets),
         );
         cx.allow_parking();
         cx.update(gpui_kit::init);
+        cx.update(crate::ui::apply_theme);
         let mut owner = None;
-        let window: gpui_kit::AnyWindowHandle = cx
+        let window = cx
             .open_window(size(px(740.), px(560.)), |w, cx| {
                 let app = cx.new(|cx| {
                     let mut v = Desktop::new(w, cx);
+                    v.settings.reduce_motion = true;
                     v.session = Some(account::fixture_session());
+                    v.directory_pending = false;
                     v.directory.replace(vec![
                         account::fixture("100100", "Desk", "Windows", Some(true)),
                         account::fixture("200200", "Laptop", "macOS", Some(true)),
                     ]);
                     v.directory.selected = Some("100100".into());
                     v.page = Page::Device;
+                    let scope = v.detail_scope().unwrap();
+                    v.details.layouts.get_mut().insert(scope, Layout::default());
                     v
                 });
                 owner = Some(app.clone());
@@ -631,7 +718,71 @@ mod tests {
             })
             .unwrap()
             .into();
-        let app = owner.unwrap();
+        (cx, window, owner.unwrap())
+    }
+
+    #[test]
+    fn empty_tile_handles_edge_clicks_only_after_device_comes_online() {
+        let (mut cx, window, app) = narrow_desktop();
+        // At 740x560 the card starts at x=273. Hit the blank region, far
+        // away from the centered plus icon and below the pinned toolbar.
+        let position = point(px(296.), px(473.));
+        let button = MouseButton::Left;
+        for online in [false, true] {
+            app.update(&mut cx, |v, cx| {
+                v.directory.devices[0].online = Some(online);
+                cx.notify();
+            });
+            for event in [
+                MouseMoveEvent {
+                    position,
+                    modifiers: Default::default(),
+                    pressed_button: None,
+                }
+                .to_platform_input(),
+                MouseDownEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    first_mouse: false,
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+                MouseUpEvent {
+                    position,
+                    button,
+                    click_count: 1,
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+            ] {
+                cx.update_window(window, |_, w, cx| {
+                    w.draw(cx).clear(cx);
+                    w.dispatch_event(event, cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            cx.update_window(window, |_, w, cx| {
+                let picker = app
+                    .read(cx)
+                    .details
+                    .picker
+                    .as_ref()
+                    .and_then(|p| p.upgrade());
+                assert_eq!(picker.is_some(), online);
+                if let Some(picker) = picker {
+                    assert!(picker.read(cx).stage == Stage::Confirm);
+                    w.close_dialog(cx);
+                }
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn shared_catalog_has_a_disposable_draft_and_late_results_cannot_cross_devices() {
+        let (mut cx, window, app) = narrow_desktop();
         cx.update_window(window, |_, w, cx| {
             let picker = |cx: &gpui_kit::App| {
                 app.read(cx)

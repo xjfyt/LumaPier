@@ -328,10 +328,11 @@ impl Desktop {
     fn heading(&self, cx: &Context<Self>) -> Div {
         match self.page {
             Page::Directory | Page::Favorites => self.directory_heading(cx),
+            Page::Device => self.device_detail_heading(cx),
             Page::Recent => self.recent_heading(cx),
             Page::Assist => title("远程协助").text_size(px(16.)),
             Page::Displays => self.displays_heading(cx),
-            Page::Login | Page::Settings | Page::Device | Page::Local | Page::Sessions => div(),
+            Page::Login | Page::Settings | Page::Local | Page::Sessions => div(),
         }
     }
 
@@ -499,7 +500,7 @@ impl Render for Desktop {
         }
         let width = w.viewport_size().width;
         let signed_in = self.session.is_some();
-        self.details.fit_height(w.viewport_size().height);
+        self.details.fit_size(page_width(width, signed_in));
         let compact = width < px(960.);
         let content = self.page_surface(width, cx);
         v_flex()
