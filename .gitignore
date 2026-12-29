@@ -1,5 +1,7 @@
 /build
 /target
+/.local-archive/
+/release-packages/
 .vscode
 .idea
 .DS_Store
