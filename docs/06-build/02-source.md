@@ -3,7 +3,7 @@
 > **状态** — CURRENT · 现行 GitHub Actions 测试构建<br>
 > **对应代码** — [源码构建](../../.github/workflows/lumapier-source.yml) · [构建目标与打包](../../.github/scripts/lumapier_source.py) · [独立验收](../../.github/workflows/lumapier-verify.yml) · [来源与摘要验证](../../.github/scripts/verify_source.py)<br>
 > **维护提示** — 调整平台、工具链、上游补丁、安装包格式、签名方式或发布条件时更新本页，按影响范围重跑验证。<br>
-> **最后验证** — 2026-12-29（桌面版 v0.1.4 发行来源与校验，历史记录保留原验证日期）
+> **最后验证** — 2026-12-29（桌面版 v0.1.4 发行来源与移动端独立验收，历史记录保留原验证日期）
 
 ## 一、选一次构建
 
@@ -191,7 +191,7 @@ Apple 平台另用 LLVM 读取 ZIP 或 IPA 内的 Mach-O 头，并对照 `Info.p
 
 ### 1、绑定两次运行记录
 
-先完成第一节的移动端构建，再按第三节推送验收清单。两次运行必须来自本仓 `master`，已结束且成功。保留[历史发布清单](../../.github/lumapier-release.json)用于核对旧版。下一次准备移动端发行时，在新提交内将 `version` 设为新的 `v数字.数字.数字-beta.序号`，`runs` 只包含以下两条记录。
+先完成第一节的移动端构建，再按第三节推送验收清单。两次运行必须来自本仓 `master`，已结束且成功。[本轮发布清单](../../.github/lumapier-release.json)绑定[移动构建 #52488603075](https://github.com/xjfyt/LumaPier/actions/runs/52488603075)和[独立验收 #52496331020](https://github.com/xjfyt/LumaPier/actions/runs/52496331020)。旧版见 [v0.1.0-beta.11 清单](https://github.com/xjfyt/LumaPier/blob/v0.1.0-beta.11/.github/lumapier-release.json)。下一次准备移动端发行时，在新提交内将 `version` 设为新的 `v数字.数字.数字-beta.序号`，`runs` 只包含以下两条记录。
 
 | 记录 | 必填字段 | 来源要求 |
 |---|---|---|

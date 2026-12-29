@@ -1,37 +1,20 @@
 {
-  "version": "v0.1.0-beta.11",
+  "version": "v0.1.4-beta.1",
   "runs": {
     "native": {
-      "id": 50715994806,
-      "commit": "39539b3d63182a446cc353edc10331352b20cdc1",
+      "id": 52488603075,
+      "commit": "886c79f6142d13bf6c74201b66a4013891e49021",
       "artifacts": {
-        "LumaPier-android-arm64": "sha256:318015026422a9cebdafd6468a2aabc551a4af8452b06304c613a4f01d4eacba",
-        "LumaPier-android-armv7": "sha256:6065115423367e76fbc8dab8dba0062595d3fdc4602939ee3e2e5750cd16880d",
-        "LumaPier-android-universal": "sha256:8d223fa7d6c77de58ab250f079d5881bf9196df514280659551908abebe15fb8",
-        "LumaPier-android-x64": "sha256:0b73cd13f2901b339e015f28168627e5e635be4a7a6cfe4bdafa33b42045a45e",
-        "LumaPier-ios-arm64-unsigned": "sha256:79b21e0f463d73bf5d216f68e11a9bbf07195ff6e3c060859960f6fbfb1b9891",
-        "LumaPier-linux-arm64": "sha256:6d84c4c133d0166c7faf795fea311647b74921b094165a597349712a90dc389d",
-        "LumaPier-linux-arm64-appimage": "sha256:ab7b27d797a80110b41f2a52302e636a4d476df4094724f3a3794b521cda9f5a",
-        "LumaPier-linux-x64": "sha256:ca85afb355d267f7ee262258a68c12ff548527469c3851f4180d68b91cdc16f6",
-        "LumaPier-linux-x64-appimage": "sha256:e71daa288f9cbc9f40891649676d6413e7a2e9b57a0dadd90444709373c2b0d4",
-        "LumaPier-macos-arm64": "sha256:79f0e3bf5b2923f0c3b5fefe294654c3dfee243cc0e9c013a0ec710c090c9c76",
-        "LumaPier-macos-x64": "sha256:02264a95ea08cf92afbd2c7b330db5a6a3972b500260ecd4e240993ad89ebc4b",
-        "LumaPier-windows-arm64": "sha256:e22cf5e5775cda39f6710e610623d79140df3eaedaad76e3ccd840bf2f294900",
-        "LumaPier-windows-arm64-installers": "sha256:89a2f53c0b0a58161786f21b2bfcc7e8c1664d655282a7242cf45193f91a3134",
-        "LumaPier-windows-x64": "sha256:991db45bd5508cd82b4829b6d98af09bb76128378d4bc094b4691274c1d1afd6",
-        "LumaPier-windows-x64-installers": "sha256:9e3ba264856b679da0aecb61aa813dbed93c082e1c91587e9004e9ae36f00fc3"
+        "LumaPier-android-arm64": "sha256:ad74742fa377817c8b89695eab224c9599e87a8791e5067e6757c2a948882342",
+        "LumaPier-android-armv7": "sha256:0a369c9e9c088aa91cd5e5197a0ccfe095de193fa40f488b786b5fa6ebb0f9f9",
+        "LumaPier-android-x64": "sha256:434e2b0ae4a79e8254f547ae5a78c44e8a9f26ad9530be79b629ba8e3dfb4a75",
+        "LumaPier-android-universal": "sha256:793860f5f713376f6dfc6c15b2c6abfbd2744240e5b0663723686488359956c9",
+        "LumaPier-ios-arm64-unsigned": "sha256:a083f6818eea6932403cdde1acebcb4a7b5cf8f87523670ff282a9aeed5c8937"
       }
     },
-    "launcher": {
-      "id": 50715994881,
-      "commit": "39539b3d63182a446cc353edc10331352b20cdc1",
-      "artifacts": {
-        "LumaPier-Launcher-Windows-x64": "sha256:202f47f1e0ad912fddbb1b6788fbb0f9103ef2f1d43a83a9727ba10f70594b14"
-      }
-    },
-    "full": {
-      "id": 50722517196,
-      "commit": "89875bd3e599dc2c5d1bad078b613f1672aea1e5"
+    "mobile": {
+      "id": 52496331020,
+      "commit": "5281a451ebeb1b12e440afcf2a1ccde95b470075"
     }
   }
 }
