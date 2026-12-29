@@ -90,6 +90,7 @@ fn render_gallery(width: u32, height: u32) {
         ("favorites", Page::Favorites),
         ("recent", Page::Recent),
         ("assist", Page::Assist),
+        ("assist-android", Page::Assist),
         ("local", Page::Local),
         ("sessions", Page::Sessions),
         ("settings", Page::Settings),
@@ -166,6 +167,11 @@ fn render_gallery(width: u32, height: u32) {
                     v.page = page;
                 } else {
                     v.go(page, cx);
+                }
+                if name == "assist-android" {
+                    v.assist_guide = true;
+                    v.remote
+                        .update(cx, |input, cx| input.set_value("853 102 4679", w, cx));
                 }
                 v.mac_access = name.starts_with("mac-").then_some(permissions::Status {
                     major: 27,

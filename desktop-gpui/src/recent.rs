@@ -198,8 +198,18 @@ impl Recents {
     pub(super) fn len_for_test(&self) -> usize {
         self.entries.len()
     }
-    pub(super) fn cancel_clear(&mut self) {
-        self.clearing = false;
+    pub(super) fn cancel_clear(&mut self) -> bool {
+        std::mem::take(&mut self.clearing)
+    }
+
+    fn can_clear(&self) -> bool {
+        !self.entries.is_empty() || self.warning.is_some() && self.file.is_some()
+    }
+
+    fn confirm_clear(&mut self) {
+        if self.clearing && self.can_clear() {
+            self.update(Change::Clear);
+        }
     }
 
     pub(super) fn sync(&mut self, session: Option<&Session>, directory: &Directory) {
@@ -252,7 +262,7 @@ impl Recents {
                     if matches!(change, Change::Prune(_)) {
                         change.apply(&mut self.entries);
                     }
-                    self.warning = Some("本机记录未能保存，请刷新后重试。");
+                    self.warning = Some("未能保存更改，请重新读取记录后再试。");
                 }
             }
         } else {
@@ -301,6 +311,8 @@ impl Desktop {
     }
 
     pub(super) fn recent_heading(&self, cx: &Context<Self>) -> Div {
+        // A second click in the original clear button must land on Cancel.
+        let clear_width = px(108.);
         let mut header = h_flex()
             .w_full()
             .gap_2()
@@ -309,40 +321,41 @@ impl Desktop {
         if self.recent.clearing {
             header = header
                 .child(
+                    Button::new("erase-history")
+                        .danger()
+                        .rounded(px(16.))
+                        .label("确认清空本机记录")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            if !v.busy() {
+                                v.recent.confirm_clear();
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
                     Button::new("keep-history")
                         .ghost()
+                        .w(clear_width)
                         .label("取消")
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.recent.cancel_clear();
                             cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("erase-history")
-                        .danger()
-                        .rounded(px(16.))
-                        .label("确认清空")
-                        .disabled(self.busy())
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            if v.recent.clearing {
-                                v.recent.update(Change::Clear);
-                                cx.notify();
-                            }
                         })),
                 );
         } else {
             header = header.child(
                 Button::new("clear-history")
                     .ghost()
+                    .w(clear_width)
                     .icon(Glyph::Delete)
                     .label("清空记录")
-                    .disabled(
-                        self.busy()
-                            || self.recent.entries.is_empty() && self.recent.warning.is_none(),
-                    )
+                    .disabled(self.busy() || !self.recent.can_clear())
                     .on_click(cx.listener(|v, _, _, cx| {
-                        v.recent.clearing = true;
-                        cx.notify();
+                        if !v.busy() && v.recent.can_clear() {
+                            v.recent.clearing = true;
+                            cx.notify();
+                        }
                     })),
             );
         }
@@ -387,18 +400,11 @@ impl Desktop {
                 shown += 1;
             }
         }
-        if shown == 0 && self.recent.warning.is_none() {
-            content = content.child(if self.awaiting_directory() {
+        if shown == 0 && (self.recent.warning.is_none() || self.recent.file.is_none()) {
+            content = content.child(if self.directory_pending {
                 self.pending_devices(cx)
             } else if !self.settings.show_offline && !self.recent.entries.is_empty() {
-                list_empty(
-                    Glyph::Inbox,
-                    "最近打开的设备均已离线",
-                    "可在「设置 → 常规」中开启显示离线设备。",
-                    Button::new("show-recent-offline")
-                        .label("打开常规设置")
-                        .on_click(cx.listener(|v, _, _, cx| v.open_general(cx))),
-                )
+                self.hidden_offline_devices(cx)
             } else if !self.settings.remember_devices {
                 list_empty(
                     Glyph::Inbox,
@@ -448,7 +454,7 @@ impl Desktop {
             .cursor_pointer()
             .child(platform_badge(
                 &d.platform,
-                d.online == Some(false),
+                d.online != Some(true),
                 ROW_ICON,
             ))
             .child(
@@ -522,6 +528,7 @@ impl Desktop {
                 .child(
                     Button::new("remove-recent")
                         .ghost()
+                        .disabled(self.recent.clearing)
                         .size(px(36.))
                         .rounded(px(8.))
                         .icon(Glyph::Close)
@@ -604,6 +611,25 @@ mod tests {
     }
 
     #[test]
+    fn dismissed_clear_cannot_erase_a_record_or_leave_a_clear_action_on_an_empty_list() {
+        let session = fixture_session();
+        let directory = devices(1);
+        let mut history = Recents::default();
+        history.load(Some(&session), &directory, None);
+        history.record(Some(&session), &directory, "1", Some(1), Target::Web);
+        history.clearing = true;
+        assert!(history.cancel_clear());
+        assert!(!history.cancel_clear());
+        history.confirm_clear();
+        assert_eq!(history.entries.len(), 1);
+        history.clearing = true;
+        history.confirm_clear();
+        assert!(history.entries.is_empty());
+        history.warning = Some("仅在本次登录期间保留");
+        assert!(!history.can_clear());
+    }
+
+    #[test]
     fn storage_is_scoped_and_prunes_missing_or_rebound_devices() -> io::Result<()> {
         let root = scratch();
         let session = fixture_session();
@@ -670,6 +696,7 @@ mod tests {
         fs::write(&file, vec![0; MAX_BYTES as usize + 1])?;
         second.load(Some(&session), &directory, Some(root.clone()));
         assert!(second.warning.is_some() && second.entries.is_empty());
+        assert!(second.can_clear());
         first.record(Some(&session), &directory, "1", Some(1), Target::Web);
         assert_eq!(fs::metadata(&file)?.len(), MAX_BYTES + 1);
         first.update(Change::Clear);

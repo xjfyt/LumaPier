@@ -546,8 +546,18 @@ mod tests {
                 v.select_device(here.id.clone(), cx);
                 assert!(v.page == Page::Local && v.directory.selected.is_none());
                 v.go(Page::Assist, cx);
+                v.assist_guide = true;
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("x-1234567890".into()));
+                v.paste_assist_id(w, cx);
+                assert!(v.remote.read(cx).value().is_empty());
+                assert!(v.notice.contains("剪贴板"));
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("738-908-4567".into()));
+                v.paste_assist_id(w, cx);
+                assert_eq!(v.remote.read(cx).value().as_str(), "738 908 4567");
+                assert!(v.notice.is_empty() && !v.live.engaged());
                 v.remote
                     .update(cx, |input, cx| input.replace_all(" 1234512345 ", w, cx));
+                v.paste_assist_id(w, cx);
             })
             .unwrap();
         cx.run_until_parked();
@@ -577,6 +587,7 @@ mod tests {
                 v.directory.devices[0].online = Some(true);
                 v.select_device(other.id.clone(), cx);
                 assert!(v.page == Page::Device);
+                assert!(!v.assist_guide);
                 // Registration can complete before the directory refresh.
                 v.local_peer = None;
                 v.live.id = other.id;

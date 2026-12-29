@@ -124,6 +124,7 @@ impl Desktop {
             self.notice.clear();
             self.revoking = None;
             self.recent.cancel_clear();
+            self.assist_guide = false;
             if self.page == Page::Device {
                 self.details.reset();
             }
@@ -353,7 +354,31 @@ impl Desktop {
                 .child(title("登录设备").text_size(px(16.)))
                 .child(self.sessions_actions(cx)),
             Page::Recent => self.recent_heading(cx),
-            Page::Assist => title("远程协助").text_size(px(16.)),
+            Page::Assist => h_flex()
+                .w_full()
+                .justify_between()
+                .child(title("远程协助").text_size(px(16.)))
+                .when(cfg!(windows), |row| {
+                    row.child(
+                        Button::new("assist-phone-guide")
+                            .ghost()
+                            .rounded_full()
+                            .icon(if self.assist_guide {
+                                Glyph::ChevronLeft
+                            } else {
+                                Glyph::Info
+                            })
+                            .label(if self.assist_guide {
+                                "返回本设备"
+                            } else {
+                                "如何连接 Android 手机"
+                            })
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.assist_guide = !v.assist_guide;
+                                cx.notify();
+                            })),
+                    )
+                }),
             Page::Displays => self.displays_heading(cx),
             Page::Login | Page::Settings => div(),
         }
@@ -536,8 +561,16 @@ impl Render for Desktop {
                 if v.chrome.menu_open() {
                     return;
                 }
-                if v.page == Page::Settings && event.keystroke.key == "escape" {
-                    v.close_settings(w, cx);
+                if event.keystroke.key == "escape" {
+                    match v.page {
+                        Page::Settings => v.close_settings(w, cx),
+                        Page::Recent if v.recent.cancel_clear() => cx.notify(),
+                        Page::Assist if v.assist_guide => {
+                            v.assist_guide = false;
+                            cx.notify();
+                        }
+                        _ => return,
+                    }
                     cx.stop_propagation();
                     return;
                 }

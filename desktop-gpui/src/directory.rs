@@ -135,12 +135,31 @@ impl Guide {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Visibility {
+    only_online: bool,
+    show_offline: bool,
+    local_online: bool,
+    pending: bool,
+}
+
+impl Visibility {
+    fn show(self, online: Option<bool>) -> bool {
+        if self.only_online {
+            online == Some(true)
+        } else {
+            self.show_offline || online != Some(false)
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Guide,
     Group(Group, usize),
     Local,
     Remote(usize),
+    HiddenOffline,
     Empty,
 }
 
@@ -151,7 +170,7 @@ impl Row {
             Self::Guide => 120. + ROW_GAP,
             Self::Group(..) => 44.,
             Self::Local | Self::Remote(_) => ROW_HEIGHT + ROW_GAP,
-            Self::Empty => EMPTY_HEIGHT,
+            Self::Empty | Self::HiddenOffline => EMPTY_HEIGHT,
         }
     }
 }
@@ -181,29 +200,46 @@ impl DirectoryView {
         local_name: &str,
         query: &str,
         favorites: bool,
-        only_online: bool,
-        show_offline: bool,
+        visibility: Visibility,
     ) -> Vec<Row> {
-        let q = query.trim().to_lowercase();
+        if visibility.pending && directory.devices.is_empty() {
+            return vec![Row::Empty];
+        }
+        let mut q = query.trim().to_lowercase();
+        // Search also accepts the 3-3-4 display form used by Remote Assistance.
+        if q.len() == 12
+            && matches!(q.as_bytes()[3], b' ' | b'-')
+            && matches!(q.as_bytes()[7], b' ' | b'-')
+        {
+            let id = q.replace([' ', '-'], "");
+            if account::valid_id(&id) {
+                q = id;
+            }
+        }
         let mut groups: [Vec<Row>; 3] = Default::default();
         if !favorites
+            && (!visibility.only_online || visibility.local_online)
             && [local_name, account::local_platform(), "本机"]
                 .iter()
                 .any(|value| value.to_lowercase().contains(&q))
         {
             groups[Group::Computer as usize].push(Row::Local);
         }
+        let mut hidden_offline = false;
         for i in directory.matching(&q, favorites) {
             let device = &directory.devices[i];
-            if (only_online && device.online != Some(true))
-                || (!show_offline && device.online == Some(false))
-            {
+            if !visibility.show(device.online) {
+                hidden_offline |=
+                    !visibility.only_online && !visibility.pending && device.online == Some(false);
                 continue;
             }
             groups[Group::for_platform(&device.platform) as usize].push(Row::Remote(i));
         }
         let mut rows = Vec::new();
-        if !favorites && self.guide.visible(directory, &q, only_online) {
+        if !favorites
+            && !visibility.pending
+            && self.guide.visible(directory, &q, visibility.only_online)
+        {
             rows.push(Row::Guide);
         }
         for (group, mut matches) in Group::ORDER.into_iter().zip(groups) {
@@ -215,7 +251,11 @@ impl DirectoryView {
             }
         }
         if rows.is_empty() {
-            rows.push(Row::Empty);
+            rows.push(if hidden_offline {
+                Row::HiddenOffline
+            } else {
+                Row::Empty
+            });
         }
         rows
     }
@@ -237,9 +277,14 @@ impl Desktop {
 
     fn clear_directory_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.online_only = false;
+        self.close_directory_search(window, cx);
+    }
+
+    fn close_directory_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.listing.searching = false;
         self.listing.reset_scroll();
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -265,15 +310,37 @@ impl Desktop {
                 .flex_none(),
             )
             .child(div().flex_1());
+        if self.awaiting_directory() && !search && !self.online_only {
+            return header;
+        }
         if search {
             header = header.child(
-                div().w(px(202.)).min_w_0().child(
-                    Input::new(&self.search)
-                        .prefix(glyph(Glyph::Search, MUTED))
-                        .cleanable(false),
-                ),
+                div()
+                    .w(px(202.))
+                    .min_w_0()
+                    .capture_key_down(cx.listener(|v, event: &KeyDownEvent, w, cx| {
+                        if event.keystroke.key == "escape" && !v.chrome.menu_open() {
+                            v.close_directory_search(w, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        Input::new(&self.search)
+                            .prefix(glyph(Glyph::Search, MUTED))
+                            .cleanable(false),
+                    ),
             );
         }
+        let search_label = if search {
+            "清空并关闭搜索"
+        } else {
+            "搜索设备"
+        };
+        let online_label = if self.online_only {
+            "显示全部状态"
+        } else {
+            "仅显示在线设备"
+        };
         header = header
             .child(
                 Button::new("search-devices")
@@ -281,22 +348,16 @@ impl Desktop {
                     .size(px(36.))
                     .rounded(px(8.))
                     .icon(if search { Glyph::Close } else { Glyph::Search })
-                    .tooltip(if search {
-                        "清空并关闭搜索"
-                    } else {
-                        "搜索设备"
-                    })
+                    .accessibility_label(search_label)
+                    .tooltip(search_label)
                     .on_click(cx.listener(move |v, _, w, cx| {
-                        v.listing.searching = !search;
-                        v.search.update(cx, |s, cx| {
-                            if search {
-                                s.set_value("", w, cx)
-                            } else {
-                                s.focus(w, cx)
-                            }
-                        });
-                        v.listing.reset_scroll();
-                        cx.notify();
+                        if search {
+                            v.close_directory_search(w, cx);
+                        } else {
+                            v.listing.searching = true;
+                            v.search.update(cx, |s, cx| s.focus(w, cx));
+                            cx.notify();
+                        }
                     })),
             )
             .child(
@@ -306,11 +367,8 @@ impl Desktop {
                     .rounded(px(8.))
                     .when(self.online_only, |b| b.primary())
                     .icon(Glyph::CircleCheck)
-                    .tooltip(if self.online_only {
-                        "显示全部状态"
-                    } else {
-                        "仅显示在线设备"
-                    })
+                    .accessibility_label(online_label)
+                    .tooltip(online_label)
                     .on_click(cx.listener(|v, _, _, cx| {
                         v.online_only = !v.online_only;
                         v.listing.reset_scroll();
@@ -318,7 +376,7 @@ impl Desktop {
                     })),
             );
         if !favorites
-            && !self.awaiting_directory()
+            && !self.directory_pending
             && !self
                 .listing
                 .guide
@@ -330,6 +388,7 @@ impl Desktop {
                     .size(px(36.))
                     .rounded(px(8.))
                     .icon(Glyph::Plus)
+                    .accessibility_label("如何添加设备")
                     .tooltip("如何添加设备")
                     .on_click(cx.listener(|v, _, w, cx| v.add_device_guide(w, cx))),
             );
@@ -386,8 +445,12 @@ impl Desktop {
                     .rounded(px(15.))
                     .primary()
                     .label("刷新设备")
-                    .disabled(self.busy())
-                    .on_click(cx.listener(|v, _, _, cx| v.refresh(cx))),
+                    .disabled(self.busy() || self.refreshing)
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        if !v.refreshing && !v.busy() && !v.directory_pending {
+                            v.refresh(cx);
+                        }
+                    })),
             );
         }
         h_flex()
@@ -519,11 +582,7 @@ impl Desktop {
             )
             .child(details);
 
-        let badge = platform_badge(
-            os,
-            device.is_some_and(|d| d.online == Some(false)),
-            ROW_ICON,
-        );
+        let badge = platform_badge(os, device.is_some_and(|d| d.online != Some(true)), ROW_ICON);
         let mut label = h_flex()
             .id("open-item")
             .role(Role::Button)
@@ -593,26 +652,52 @@ impl Desktop {
         let mut card = list_card(format!("directory-{key}").into())
             .h(px(ROW_HEIGHT))
             .child(label);
-        if device.is_none() {
-            card = card.child(self.access_button("directory-access", cx));
-        } else if device.is_some_and(|d| !d.can_host()) {
-            card = card.child(hint("仅可主控").flex_none());
-        } else if let Some(device) = device.filter(|d| d.online == Some(true)) {
+        if let Some(device) =
+            device.filter(|d| d.online == Some(true) && d.can_host() && d.row_id.is_some())
+        {
             let target = device.id.clone();
+            let row = device.row_id;
+            let blocked = if self.busy() || self.live.engaged() || self.task_busy() {
+                Some("请先结束当前操作")
+            } else if !self.live.ready {
+                Some("本机实时通道尚未连接")
+            } else {
+                None
+            };
             card = card.child(
                 Button::new("directory-connect")
                     .h(px(30.))
                     .px(px(12.))
                     .rounded(px(15.))
                     .label("进入桌面")
-                    .disabled(self.busy())
+                    .disabled(blocked.is_some())
+                    .when_some(blocked, |button, reason| button.tooltip(reason))
                     .on_click(cx.listener(move |v, _, _, cx| {
+                        if !v
+                            .directory
+                            .devices
+                            .iter()
+                            .any(|d| d.id == target && d.row_id == row)
+                        {
+                            v.notice = "设备记录已变化，请重新选择".into();
+                            cx.notify();
+                            return;
+                        }
                         v.select_device(target.clone(), cx);
                         v.launch(crate::Target::Web, cx);
                     })),
             );
+        } else if let Some(d) = device {
+            let availability = if d.online != Some(true) {
+                state
+            } else if d.can_host() {
+                "记录待确认"
+            } else {
+                "仅可主控"
+            };
+            card = card.child(hint(availability).flex_none().pr(px(8.)));
         } else {
-            card = card.child(hint(state).flex_none());
+            card = card.child(self.access_button("directory-access", cx));
         }
         card = card.child(info);
         if let Some(d) = device {
@@ -638,7 +723,18 @@ impl Desktop {
     }
 
     pub(super) fn pending_devices(&self, cx: &Context<Self>) -> Div {
-        let loading = self.busy() || self.refreshing;
+        if !self.awaiting_directory() {
+            // The shared notice already offers a retry while cached rows exist.
+            return list_empty(
+                Glyph::RefreshCw,
+                "设备状态待确认",
+                "同步完成前，可以查看上次同步的设备。",
+                Button::new("cached-devices")
+                    .label("查看全部设备")
+                    .on_click(cx.listener(|v, _, w, cx| v.show_all_devices(w, cx))),
+            );
+        }
+        let loading = self.requests.label == Some("正在同步设备") || self.refreshing;
         list_empty(
             Glyph::RefreshCw,
             if loading {
@@ -653,25 +749,33 @@ impl Desktop {
             },
             Button::new("retry-empty-directory")
                 .label("重新同步")
-                .disabled(loading)
-                .on_click(cx.listener(|v, _, _, cx| v.refresh(cx))),
+                .disabled(self.busy() || self.refreshing)
+                .on_click(cx.listener(|v, _, _, cx| {
+                    if !v.refreshing && !v.busy() {
+                        v.refresh(cx);
+                    }
+                })),
         )
     }
 
     fn directory_empty(&self, cx: &Context<Self>) -> Div {
-        if self.awaiting_directory() {
+        let searched = !self.search.read(cx).value().trim().is_empty();
+        if self.awaiting_directory() || self.directory_pending && !searched && !self.online_only {
             return self.pending_devices(cx);
         }
-        let searched = !self.search.read(cx).value().trim().is_empty();
         if searched || self.online_only {
             return list_empty(
                 Glyph::Search,
-                if searched {
+                if self.directory_pending {
+                    "设备状态待确认"
+                } else if searched {
                     "未找到匹配的设备"
                 } else {
                     "当前没有在线设备"
                 },
-                if searched {
+                if self.directory_pending {
+                    "清除筛选后，可以查看上次同步的设备。"
+                } else if searched {
                     "请核对设备名称、编号或系统，也可以清除筛选。"
                 } else {
                     "清除筛选后可查看其他状态的设备。"
@@ -679,22 +783,6 @@ impl Desktop {
                 Button::new("reset-directory")
                     .label("清除筛选")
                     .on_click(cx.listener(|v, _, w, cx| v.clear_directory_filters(w, cx))),
-            );
-        }
-        if !self.settings.show_offline
-            && self
-                .directory
-                .devices
-                .iter()
-                .any(|d| self.directory.star(d))
-        {
-            return list_empty(
-                Glyph::Star,
-                "收藏的设备均已离线",
-                "可在「设置 → 常规」中开启显示离线设备。",
-                Button::new("show-offline-settings")
-                    .label("打开常规设置")
-                    .on_click(cx.listener(|v, _, _, cx| v.open_general(cx))),
             );
         }
         list_empty(
@@ -707,24 +795,42 @@ impl Desktop {
         )
     }
 
+    pub(super) fn hidden_offline_devices(&self, cx: &Context<Self>) -> Div {
+        let (icon, title) = match self.page {
+            Page::Recent => (Glyph::Inbox, "最近打开的设备均已离线"),
+            Page::Favorites if self.search.read(cx).value().trim().is_empty() => {
+                (Glyph::Star, "收藏的设备均已离线")
+            }
+            _ => (Glyph::Search, "匹配的离线设备已隐藏"),
+        };
+        list_empty(
+            icon,
+            title,
+            "可在「设置 → 常规」中开启显示离线设备。",
+            Button::new("show-offline-settings")
+                .label("打开常规设置")
+                .on_click(cx.listener(|v, _, _, cx| v.open_general(cx))),
+        )
+    }
+
     pub(super) fn directory(&self, cx: &Context<Self>) -> Div {
         let favorites = self.page == Page::Favorites;
-        let rows = if self.awaiting_directory() {
-            vec![Row::Empty]
-        } else {
-            self.listing.rows(
-                &self.directory,
-                &format!(
-                    "{} {}",
-                    self.local_name,
-                    self.local_device_id().unwrap_or_default()
-                ),
-                &self.search.read(cx).value(),
-                favorites,
-                self.online_only,
-                self.settings.show_offline,
-            )
-        };
+        let rows = self.listing.rows(
+            &self.directory,
+            &format!(
+                "{} {}",
+                self.local_name,
+                self.local_device_id().unwrap_or_default()
+            ),
+            &self.search.read(cx).value(),
+            favorites,
+            Visibility {
+                only_online: self.online_only,
+                show_offline: self.settings.show_offline,
+                local_online: self.live.ready,
+                pending: self.directory_pending,
+            },
+        );
         let guide = self.listing.guide;
         let sizes = rows
             .iter()
@@ -752,6 +858,7 @@ impl Desktop {
                                 .devices
                                 .get(index)
                                 .map_or_else(div, |d| v.directory_entry(Some(d), cx)),
+                            Row::HiddenOffline => v.hidden_offline_devices(cx),
                             Row::Empty => v.directory_empty(cx),
                         };
                         div().h(px(row.height(guide))).w_full().child(content)
@@ -773,8 +880,19 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Directory, DirectoryView, Group, Guide, Row};
+    use super::{Directory, DirectoryView, Group, Guide, Row, Visibility};
     use crate::account::fixture;
+
+    const ALL: Visibility = Visibility {
+        only_online: false,
+        show_offline: true,
+        local_online: true,
+        pending: false,
+    };
+    const ONLINE: Visibility = Visibility {
+        only_online: true,
+        ..ALL
+    };
 
     fn directory() -> Directory {
         let mut d = Directory::default();
@@ -792,7 +910,7 @@ mod tests {
     fn local_first_without_conflating_same_names_or_unknown_platforms() {
         let view = DirectoryView::default();
         assert_eq!(
-            view.rows(&directory(), "本机同名", "", false, false, true),
+            view.rows(&directory(), "本机同名", "", false, ALL),
             [
                 Row::Group(Group::Computer, 3),
                 Row::Local,
@@ -805,7 +923,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            view.rows(&Directory::default(), "电脑", "", false, false, true),
+            view.rows(&Directory::default(), "电脑", "", false, ALL),
             [Row::Guide, Row::Group(Group::Computer, 1), Row::Local]
         );
     }
@@ -817,19 +935,71 @@ mod tests {
             ..Default::default()
         };
         let devices = directory();
-        assert_eq!(
-            view.rows(&devices, "本机", "", false, false, true)[0],
-            Row::Guide
-        );
-        for (query, favorites, online) in
-            [("平板", false, false), ("", true, false), ("", false, true)]
+        assert_eq!(view.rows(&devices, "本机", "", false, ALL)[0], Row::Guide);
+        for (query, favorites, filter) in
+            [("平板", false, ALL), ("", true, ALL), ("", false, ONLINE)]
         {
             assert!(
                 !view
-                    .rows(&devices, "本机", query, favorites, online, true)
+                    .rows(&devices, "本机", query, favorites, filter)
                     .contains(&Row::Guide)
             );
         }
+    }
+
+    #[test]
+    fn failed_sync_hides_the_guide_and_never_counts_unknown_or_disconnected_as_online() {
+        let view = DirectoryView {
+            guide: Guide::Steps,
+            ..Default::default()
+        };
+        let stale = Visibility {
+            pending: true,
+            local_online: false,
+            ..ALL
+        };
+        let mut devices = Directory::default();
+        assert_eq!(view.rows(&devices, "本机", "", false, stale), [Row::Empty]);
+        devices.replace(vec![fixture("1234567890", "电脑", "Windows", None)]);
+        assert_eq!(
+            view.rows(&devices, "本机", "", false, stale),
+            [Row::Group(Group::Computer, 2), Row::Local, Row::Remote(0)]
+        );
+        assert_eq!(
+            view.rows(
+                &devices,
+                "本机",
+                "",
+                false,
+                Visibility {
+                    only_online: true,
+                    ..stale
+                }
+            ),
+            [Row::Empty]
+        );
+    }
+
+    #[test]
+    fn search_accepts_grouped_device_ids_and_keeps_names_intact() {
+        let view = DirectoryView::default();
+        let mut devices = Directory::default();
+        devices.replace(vec![fixture(
+            "1234567890",
+            "Lab-Mac-Book",
+            "macOS",
+            Some(true),
+        )]);
+        for query in ["123 456 7890", "123-456-7890", "Lab-Mac-Book"] {
+            assert_eq!(
+                view.rows(&devices, "本机", query, false, ALL),
+                [Row::Group(Group::Computer, 1), Row::Remote(0)]
+            );
+        }
+        assert_eq!(
+            view.rows(&devices, "本机 9876543210", "987 654 3210", false, ALL),
+            [Row::Group(Group::Computer, 1), Row::Local]
+        );
     }
 
     #[test]
@@ -841,7 +1011,7 @@ mod tests {
         view.collapsed[0][0] = true;
         let d = directory();
         assert_eq!(
-            view.rows(&d, "本机同名", "", false, true, true),
+            view.rows(&d, "本机同名", "", false, ONLINE),
             [
                 Row::Group(Group::Computer, 2),
                 Row::Group(Group::Mobile, 1),
@@ -849,7 +1019,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            view.rows(&d, "本机同名", "", true, false, true),
+            view.rows(&d, "本机同名", "", true, ALL),
             [
                 Row::Group(Group::Computer, 1),
                 Row::Remote(3),
@@ -858,15 +1028,24 @@ mod tests {
             ]
         );
         assert_eq!(
-            view.rows(&d, "本机同名", " Linux ", true, false, false),
+            view.rows(
+                &d,
+                "本机同名",
+                " Linux ",
+                true,
+                Visibility {
+                    show_offline: false,
+                    ..ALL
+                }
+            ),
+            [Row::HiddenOffline]
+        );
+        assert_eq!(
+            view.rows(&d, "本机同名", "Linux", true, ONLINE),
             [Row::Empty]
         );
         assert_eq!(
-            view.rows(&d, "本机同名", "Linux", true, true, true),
-            [Row::Empty]
-        );
-        assert_eq!(
-            view.rows(&d, "本机同名", "平板", true, true, true),
+            view.rows(&d, "本机同名", "平板", true, ONLINE),
             [Row::Group(Group::Mobile, 1), Row::Remote(0)]
         );
     }

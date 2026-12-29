@@ -627,6 +627,73 @@ mod click_tests {
     }
 
     #[test]
+    fn repeated_clicks_and_escape_leave_recent_records_until_explicit_confirmation() {
+        for width in [740., 920.] {
+            let (mut cx, h, app) = desktop_window(width, 560.);
+            cx.update(|cx| {
+                app.update(cx, |v, cx| {
+                    v.session = Some(account::fixture_session());
+                    v.settings.reduce_motion = true;
+                    v.settings.remember_devices = true;
+                    v.directory_pending = false;
+                    v.directory.replace(vec![account::fixture(
+                        "1234567890",
+                        "工作站",
+                        "Windows",
+                        Some(true),
+                    )]);
+                    v.recent.sync(v.session.as_ref(), &v.directory);
+                    v.note_opened("1234567890", Some(1), crate::Target::Watch);
+                    v.go(Page::Recent, cx);
+                });
+            });
+            draw(&mut cx, h);
+            let clear = width - 60.;
+            let confirm = width - 200.;
+            click(&mut cx, h, clear, 74.);
+            click(&mut cx, h, clear, 74.);
+            cx.update(|cx| assert_eq!(app.read(cx).recent.len_for_test(), 1));
+            click(&mut cx, h, clear, 74.);
+            press(&mut cx, h, "escape");
+            click(&mut cx, h, confirm, 74.);
+            cx.update(|cx| assert_eq!(app.read(cx).recent.len_for_test(), 1));
+            click(&mut cx, h, clear, 74.);
+            click(&mut cx, h, confirm, 74.);
+            cx.update(|cx| assert_eq!(app.read(cx).recent.len_for_test(), 0));
+        }
+    }
+
+    #[test]
+    fn escape_closes_compact_directory_search_without_resetting_online_filter() {
+        let (mut cx, h, app) = desktop_window(740., 560.);
+        cx.update(|cx| {
+            app.update(cx, |v, cx| {
+                v.session = Some(account::fixture_session());
+                v.settings.reduce_motion = true;
+                v.directory_pending = false;
+                v.online_only = true;
+                v.go(Page::Directory, cx);
+            });
+        });
+        draw(&mut cx, h);
+        click(&mut cx, h, 618., 74.);
+        cx.update_window(h, |_, w, cx| {
+            app.update(cx, |v, cx| {
+                v.search
+                    .update(cx, |input, cx| input.set_value("查找设备", w, cx));
+            });
+        })
+        .unwrap();
+        draw(&mut cx, h);
+        press(&mut cx, h, "escape");
+        cx.update(|cx| {
+            let view = app.read(cx);
+            assert!(view.search.read(cx).value().is_empty());
+            assert!(view.online_only && view.page == Page::Directory);
+        });
+    }
+
+    #[test]
     fn rail_keeps_its_hit_area_and_footer_while_the_device_list_scrolls() {
         for width in [740., 1000.] {
             let (mut cx, h, app) = desktop_window(width, 560.);

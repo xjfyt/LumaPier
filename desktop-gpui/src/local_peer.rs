@@ -81,7 +81,7 @@ impl Desktop {
             );
         }
         let enabled = self.settings.allow_account;
-        let name = "允许同账号免确认连接本机";
+        let name = "允许同账号电脑免确认连接本机";
         let control = Switch::new("allow-account-control")
             .large()
             .accessibility_label(name)
@@ -94,6 +94,11 @@ impl Desktop {
                     v.change_preference(cx, |s| s.allow_account = *checked);
                 }
             }));
-        settings::item(name, "自己的设备可直接连接，其他账号仍需你同意。", control)
+        let description = if cfg!(windows) {
+            "手机连接、无线副屏和其他账号的请求仍需逐次确认。"
+        } else {
+            "其他账号的请求仍需逐次确认。"
+        };
+        settings::item(name, description, control)
     }
 }

@@ -6,6 +6,7 @@ const INCOMPLETE: &str = "请输入对方的 10 位设备 ID";
 const INVALID: &str = "设备 ID 应为 10 位数字，首位不能是 0";
 const CONTROLLER: &str = "该设备目前只能发起连接，无法接受协助";
 const OFFLINE: &str = "对方设备已离线，请在「全部设备」中刷新状态";
+const NO_ID: &str = "剪贴板中没有有效的 10 位设备 ID";
 
 // Preserve an invalid paste verbatim. Silently dropping letters or truncating
 // extra digits could turn an unrelated string into another device's ID.
@@ -64,7 +65,7 @@ impl Desktop {
             if matches!(event, InputEvent::Change)
                 && matches!(
                     v.notice.as_str(),
-                    INVALID | INCOMPLETE | LOCAL_TARGET | CONTROLLER | OFFLINE
+                    INVALID | INCOMPLETE | LOCAL_TARGET | CONTROLLER | OFFLINE | NO_ID
                 )
             {
                 v.notice.clear();
@@ -99,6 +100,66 @@ impl Desktop {
         Ok(id)
     }
 
+    pub(super) fn paste_assist_id(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Assist || self.busy() || !self.remote.read(cx).value().is_empty() {
+            return;
+        }
+        // Only inspect clipboard text on an explicit click. Never display a
+        // fragment of an unrelated clipboard entry or initiate a connection.
+        let id = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|raw| raw.len() <= 64)
+            .and_then(|raw| digits(&raw).ok())
+            .filter(|raw| account::valid_id(raw));
+        if let Some(id) = id {
+            self.remote.update(cx, |input, cx| {
+                input.set_value(grouped(&id), w, cx);
+                input.focus(w, cx);
+            });
+            self.notice.clear();
+        } else {
+            self.notice = NO_ID.into();
+        }
+        cx.notify();
+    }
+
+    fn phone_guide(&self) -> Div {
+        let steps = [
+            "在 Android 手机上登录与本机相同的账号。",
+            "打开「连接电脑」→「允许电脑连接」，保持页面打开。",
+            "在下方输入手机 ID，发起请求后在手机上确认。",
+        ];
+        panel()
+            .flex_none()
+            .px_6()
+            .py_5()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(platform_icon("Android", false))
+                    .child(title("连接 Android 手机")),
+            )
+            .children(steps.into_iter().enumerate().map(|(i, step)| {
+                h_flex()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .justify_center()
+                            .size(px(22.))
+                            .rounded_full()
+                            .flex_none()
+                            .bg(rgb(0xedf4ff))
+                            .text_color(rgb(0x225cca))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child((i + 1).to_string()),
+                    )
+                    .child(div().flex_1().min_w_0().text_size(px(13.)).child(step))
+            }))
+    }
+
     fn identity_card(&self, cx: &Context<Self>) -> Div {
         let id = self.local_device_id().map(grouped);
         let accepts = cfg!(any(windows, target_os = "macos"));
@@ -122,7 +183,7 @@ impl Desktop {
         } else if missing.is_some() {
             "请在「访问设置」中检查屏幕录制和键鼠控制权限。"
         } else if self.live.allow {
-            "仅向信任的人分享 ID。同账号可直接连接，其他账号需你确认。"
+            "同账号电脑可直接连接。手机和其他账号的请求需你确认。"
         } else {
             "仅向信任的人分享 ID。每次连接都需你确认。"
         };
@@ -163,10 +224,12 @@ impl Desktop {
         let target = self.assist_target(cx);
         let disabled = self.busy() || target.is_err();
         let feedback = match target {
-            Ok(_) => hint("观看模式只能查看画面，发起协助可操作对方的键鼠。"),
-            Err(INCOMPLETE) if self.remote.read(cx).value().is_empty() => {
-                hint("输入对方的 10 位设备 ID，等待对方确认。")
-            }
+            Ok(_) => hint("发起协助可操作对方设备，观看模式只能查看画面。"),
+            Err(INCOMPLETE) if self.remote.read(cx).value().is_empty() => hint(if cfg!(windows) {
+                "可连接电脑或同账号的 Android 手机。"
+            } else {
+                "输入对方的 10 位设备 ID，等待对方确认。"
+            }),
             Err(INCOMPLETE) => hint(INCOMPLETE),
             Err(reason) => hint(reason).text_color(rgb(0xaf4828)),
         };
@@ -186,7 +249,7 @@ impl Desktop {
                     .px_4()
                     .rounded_full()
                     .label("发起协助")
-                    .tooltip("请求查看画面和控制键鼠")
+                    .tooltip("请求查看画面并操作对方设备")
                     .disabled(disabled)
                     .on_click(cx.listener(|v, _, _, cx| v.launch(Target::Web, cx))),
             )
@@ -202,16 +265,36 @@ impl Desktop {
                     .on_click(cx.listener(|v, _, _, cx| v.launch(Target::Watch, cx))),
             );
         v_flex()
-            .gap_6()
+            .gap_4()
             .flex_none()
-            .child(self.identity_card(cx))
+            .child(if self.assist_guide {
+                self.phone_guide()
+            } else {
+                self.identity_card(cx)
+            })
             .child(
                 panel()
                     .flex_none()
                     .px_6()
                     .py_5()
                     .gap_3()
-                    .child(title("连接其他设备"))
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(title("连接其他设备"))
+                            .child(
+                                Button::new("assist-paste")
+                                    .ghost()
+                                    .h(px(30.))
+                                    .rounded_full()
+                                    .label("粘贴 ID")
+                                    .disabled(
+                                        self.busy() || !self.remote.read(cx).value().is_empty(),
+                                    )
+                                    .tooltip("在空输入框中粘贴完整的设备编号")
+                                    .on_click(cx.listener(|v, _, w, cx| v.paste_assist_id(w, cx))),
+                            ),
+                    )
                     .child(feedback)
                     .child(div().w_full().h(px(1.)).bg(rgb(DIVIDER)))
                     .child(input)
