@@ -76,6 +76,84 @@ class _Viewer extends DesktopViewerService {
 }
 
 void main() {
+  testWidgets(
+      'search reveals folded matches without changing the group or inviting',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final viewer = _Viewer()..phase = ViewerPhase.directory;
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData.dark(),
+      home: DesktopViewerPage(createService: () => viewer),
+    ));
+    await tester.tap(find.text('离线设备  1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Office'), findsNothing);
+    await tester.tap(find.byTooltip('搜索设备'));
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    await tester.enterText(field, '  OFFi  ');
+    await tester.pumpAndSettle();
+    expect(find.text('Office'), findsOneWidget);
+    expect(find.text('Studio'), findsNothing);
+    await tester.enterText(field, '000-000 0002');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.text('Studio'), findsOneWidget);
+    expect(find.text('Office'), findsNothing);
+    await tester.enterText(field, 'other-0002');
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的电脑'), findsOneWidget);
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pumpAndSettle();
+    expect(find.text('Studio'), findsOneWidget);
+    expect(find.text('Office'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('我的电脑'), findsOneWidget);
+    expect(viewer.target, isNull);
+    await tester.tap(find.text('离线设备  1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Office'), findsOneWidget);
+  });
+
+  testWidgets(
+      'tablet columns reflow by available width and discard old account filters',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final viewer = _Viewer()
+      ..phase = ViewerPhase.directory
+      ..devices = List.generate(4,
+          (i) => ViewerDevice(id: '000000000$i', name: '电脑 $i', online: true));
+    await tester.pumpWidget(MaterialApp(
+      home: DesktopViewerPage(createService: () => viewer),
+    ));
+    for (final (width, columns) in [(1100.0, 3), (720.0, 2), (390.0, 1)]) {
+      tester.view.physicalSize = Size(width, 720);
+      await tester.pumpAndSettle();
+      final y = tester.getTopLeft(find.text('电脑 0')).dy;
+      for (var i = 1; i < 4; i++) {
+        expect(tester.getTopLeft(find.text('电脑 $i')).dy == y, i < columns);
+      }
+      expect(tester.takeException(), isNull);
+    }
+    await tester.tap(find.byTooltip('搜索设备'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '电脑 2');
+    await tester.pumpAndSettle();
+    expect(find.text('电脑 0'), findsNothing);
+    viewer.show(ViewerPhase.signedOut);
+    await tester.pumpAndSettle();
+    viewer.show(ViewerPhase.directory);
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('电脑 0'), findsOneWidget);
+  });
+
   testWidgets('the display holds one wake lock only while presenting frames',
       (tester) async {
     final viewer = _Viewer()..phase = ViewerPhase.directory;

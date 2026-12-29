@@ -11,7 +11,17 @@ typedef _Request = Future<void> Function(ViewerDevice);
 
 class ViewerComputer extends StatelessWidget {
   const ViewerComputer(
-      {super.key, required this.device, required this.service});
+      {super.key,
+      required this.device,
+      required this.service,
+      required this.compact});
+
+  final bool compact;
+  static double height(BuildContext context) =>
+      76 +
+      (MediaQuery.textScalerOf(context).scale(15) - 15)
+              .clamp(0, double.infinity) *
+          2.5;
 
   final ViewerDevice device;
   final DesktopViewerService service;
@@ -22,6 +32,7 @@ class ViewerComputer extends StatelessWidget {
   }
 
   Future<void> _details(BuildContext context) async {
+    FocusScope.of(context).unfocus();
     final request = await showModalBottomSheet<_Request>(
       context: context,
       useSafeArea: true,
@@ -41,8 +52,7 @@ class ViewerComputer extends StatelessWidget {
     final available = !service.busy && !service.hosting;
     final shortcut =
         device.online && !device.busy && device.mobileControl != false;
-    final compact =
-        MediaQuery.sizeOf(context).width < 360 || scaler.scale(15) > 18;
+    final compact = this.compact || scaler.scale(15) > 18;
     final status = !device.online
         ? '离线'
         : device.busy
@@ -50,13 +60,13 @@ class ViewerComputer extends StatelessWidget {
             : '在线';
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      padding: const EdgeInsets.only(bottom: 10),
       child: Material(
         color: colors.surface,
         borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: SizedBox(
-          height: 76 + (scaler.scale(15) - 15).clamp(0, double.infinity) * 2.5,
+          height: height(context),
           child: Row(children: [
             Expanded(
               child: InkWell(

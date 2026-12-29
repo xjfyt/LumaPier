@@ -1,11 +1,8 @@
-import 'dart:io' show Platform;
-
 import 'package:flutter/material.dart';
 
 import '../widgets/mobile_palette.dart';
-import 'android_host/android_host_page.dart';
 import 'desktop_viewer_service.dart';
-import 'viewer_computer.dart';
+import 'viewer_directory.dart';
 import 'viewer_session.dart';
 
 /// Desktop registration is separate from the legacy mobile account.
@@ -100,10 +97,11 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
         builder: (context, _) {
           final colors = MobilePalette.of(context);
           final verify = _service.phase == ViewerPhase.verification;
-          final directory = _service.phase == ViewerPhase.directory;
-          if (!verify &&
-              !directory &&
-              _service.phase != ViewerPhase.signedOut) {
+          if (_service.phase == ViewerPhase.directory) {
+            return ViewerDirectory(
+                service: _service, allowHost: widget.allowHost);
+          }
+          if (!verify && _service.phase != ViewerPhase.signedOut) {
             return ViewerSession(
               key: ValueKey(_service.generation),
               service: _service,
@@ -123,35 +121,15 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
                 elevation: 0,
                 leading:
                     verify ? BackButton(onPressed: _cancelVerification) : null,
-                title: Text(
-                    verify
-                        ? '两步验证'
-                        : directory
-                            ? '我的电脑'
-                            : '连接电脑',
+                title: Text(verify ? '两步验证' : '连接电脑',
                     style: TextStyle(color: colors.ink, fontSize: 18)),
-                actions: directory
-                    ? [
-                        IconButton(
-                          tooltip: '刷新设备',
-                          onPressed: _service.busy ? null : _service.refresh,
-                          icon: const Icon(Icons.refresh_rounded),
-                        ),
-                        IconButton(
-                          tooltip: '退出登录',
-                          onPressed: _service.signOut,
-                          icon: const Icon(Icons.logout_rounded),
-                        ),
-                      ]
-                    : null,
               ),
               body: SafeArea(
                 child: Align(
                   alignment: Alignment.topCenter,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 560),
-                    child:
-                        directory ? _directory(colors) : _login(colors, verify),
+                    child: _login(colors, verify),
                   ),
                 ),
               ),
@@ -251,125 +229,6 @@ class _DesktopViewerPageState extends State<DesktopViewerPage>
           child: Text(enabled ? (verify ? '验证' : '登录') : '正在验证…'),
         ),
       ],
-    );
-  }
-
-  Widget _directory(MobilePalette colors) {
-    final online = _service.devices.where((d) => d.online).toList();
-    final offline = _service.devices.where((d) => !d.online).toList();
-    return RefreshIndicator(
-      onRefresh: _service.refresh,
-      child: CustomScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-            sliver: SliverList.list(children: [
-              Row(children: [
-                Icon(Icons.account_circle_outlined,
-                    size: 18, color: colors.muted),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(_service.account,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          color: colors.ink, fontWeight: FontWeight.w600)),
-                ),
-                const SizedBox(width: 10),
-                Flexible(
-                  child: Text(_service.site,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: colors.muted, fontSize: 13)),
-                ),
-              ]),
-              const SizedBox(height: 12),
-              if (Platform.isAndroid && widget.allowHost)
-                Material(
-                  color: colors.surface,
-                  borderRadius: BorderRadius.circular(16),
-                  clipBehavior: Clip.antiAlias,
-                  child: ListTile(
-                    enabled: !_service.busy && !_service.hosting,
-                    leading: Icon(Icons.phone_android_rounded,
-                        color: colors.primary),
-                    minLeadingWidth: 24,
-                    horizontalTitleGap: 12,
-                    title: const Text('允许电脑连接'),
-                    subtitle: const Text('同账号电脑可请求观看或操作此手机，每次都需你确认。'),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => AndroidHostPage(service: _service),
-                      ),
-                    ),
-                  ),
-                ),
-              if (_service.busy) const LinearProgressIndicator(),
-              if (_service.error != null)
-                Row(children: [
-                  Expanded(child: _error()),
-                  TextButton(
-                    onPressed: _service.busy ? null : _service.refresh,
-                    child: const Text('刷新'),
-                  ),
-                ])
-              else if (!_service.busy && _service.devices.isEmpty) ...[
-                const SizedBox(height: 36),
-                Icon(Icons.desktop_windows_rounded,
-                    size: 46, color: colors.muted),
-                const SizedBox(height: 12),
-                Text('还没有 Windows 电脑',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                        fontWeight: FontWeight.w600, color: colors.ink)),
-                const SizedBox(height: 6),
-                Text('请先在电脑上登录相同的站点和账号。',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: colors.muted)),
-                TextButton(
-                    onPressed: _service.refresh, child: const Text('重新加载')),
-              ],
-              if (online.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Text(viewerRouteNotice,
-                      style: TextStyle(color: colors.muted, fontSize: 12)),
-                ),
-            ]),
-          ),
-          for (final group in [online, offline])
-            if (group.isNotEmpty) ...[
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  child: Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                          '${group.first.online ? '在线' : '离线'}设备  ${group.length}',
-                          style: TextStyle(color: colors.muted)),
-                      if (group.first.online)
-                        Text('点设备查看连接方式',
-                            style:
-                                TextStyle(color: colors.muted, fontSize: 12)),
-                    ],
-                  ),
-                ),
-              ),
-              SliverList.builder(
-                itemCount: group.length,
-                itemBuilder: (_, index) => ViewerComputer(
-                  device: group[index],
-                  service: _service,
-                ),
-              ),
-            ],
-        ],
-      ),
     );
   }
 }
