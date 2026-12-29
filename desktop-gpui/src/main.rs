@@ -20,6 +20,7 @@ mod rail;
 mod recent;
 #[cfg(windows)]
 mod resident;
+mod second_display;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -109,6 +110,8 @@ fn main() {
             }
         }
     });
+    #[cfg(windows)]
+    second_display::shutdown();
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,6 +222,7 @@ struct Desktop {
     window: AnyWindowHandle,
     devices_expanded: bool,
     assist_expanded: bool,
+    assist_guide: bool,
     focus: FocusHandle,
     active: bool,
     incoming: Option<launch::Handoff>,
@@ -308,7 +312,7 @@ impl Desktop {
         let password = cx.new(|cx| InputState::new(window, cx).placeholder("密码").masked(true));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("验证码"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、编号或系统"));
-        let remote = cx.new(|cx| InputState::new(window, cx).placeholder("输入对方的设备 ID"));
+        let remote = cx.new(|cx| InputState::new(window, cx).placeholder("输入 10 位设备 ID"));
         cx.subscribe(&search, |v, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 v.listing.reset_scroll();
@@ -370,6 +374,7 @@ impl Desktop {
             window: window.window_handle(),
             devices_expanded: true,
             assist_expanded: true,
+            assist_guide: false,
             incoming,
             sessions: Vec::new(),
             revoking: None,
@@ -707,6 +712,7 @@ impl Desktop {
         self.directory_pending = true;
         self.directory_error = None;
         self.recent = Default::default();
+        self.assist_guide = false;
         #[cfg(windows)]
         {
             if let Some(tray) = &self.tray {

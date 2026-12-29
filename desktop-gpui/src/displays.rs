@@ -1,5 +1,4 @@
-//! Local display inventory and system-assisted wireless projection.
-//! A display is not a remote device. No account or discovery request is involved.
+//! Local display inventory, phone display preflight and system projection.
 mod layout;
 
 use super::{
@@ -59,6 +58,53 @@ fn shortcut(letter: &'static str, description: &'static str) -> Div {
                 .child(key(letter)),
         )
         .child(div().min_w_0().flex_1().child(description))
+}
+
+#[cfg(target_os = "windows")]
+#[derive(IntoElement)]
+struct PhoneDisplay;
+
+#[cfg(target_os = "windows")]
+impl RenderOnce for PhoneDisplay {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state("phone-display-check", cx, |_, _| None::<String>);
+        let check = Button::new("check-phone-display")
+            .h(px(30.))
+            .rounded(px(15.))
+            .label("检查副屏")
+            .on_click(window.listener_for(&state, |result, _, _, cx| {
+                *result = Some(match crate::second_display::choices() {
+                    Ok(choices) => {
+                        let labels = choices.iter().map(|s| s.label()).collect::<Vec<_>>();
+                        format!("检查结果　{}", labels.join("、"))
+                    }
+                    Err(message) => message,
+                });
+                cx.notify();
+            }));
+        card()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(heading("把手机或平板用作副屏"))
+                    .child(div().flex_1())
+                    .child(check)
+                    .child(
+                        Button::new("phone-display-settings")
+                            .h(px(30.))
+                            .rounded(px(15.))
+                            .icon(Glyph::ExternalLink)
+                            .label("显示设置")
+                            .on_click(|_, _, cx| cx.open_url("ms-settings:display")),
+                    ),
+            )
+            .child("在手机「连接电脑」中登录同一站点和账号，找到这台电脑，点「副屏」。")
+            .child("在电脑上核对请求，选择扩展屏并点「仅允许本次」。把窗口拖到所选屏幕，手机即可查看。")
+            .child(hint("新建虚拟副屏需要已启用的 RustDeskIddDriver。LumaPier 不会安装驱动，连接结束后只移除本次新建的屏幕。"))
+            .when_some(state.read(cx).clone(), |panel, result| {
+                panel.child(hint(result).text_color(rgb(INK)))
+            })
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -147,11 +193,14 @@ impl Desktop {
     }
 
     pub(super) fn displays_page(&self, _cx: &Context<Self>) -> Div {
-        v_flex()
+        let panel = v_flex()
             .flex_none()
             .gap(px(16.))
             .text_color(rgb(INK))
-            .child(layout::DisplayMap)
+            .child(layout::DisplayMap);
+        #[cfg(windows)]
+        let panel = panel.child(PhoneDisplay);
+        panel
             .child(
                 v_flex()
                     .gap(px(8.))
@@ -159,7 +208,7 @@ impl Desktop {
                     .child(heading("系统投影"))
                     .child(
                         h_flex().gap_2().child(glyph(Glyph::Info, MUTED)).child(
-                            hint("以下操作由系统完成。LumaPier 暂不提供手机或平板副屏。")
+                            hint("以下投影功能由操作系统提供，取决于两端的设备支持。")
                                 .flex_1()
                                 .min_w_0(),
                         ),
