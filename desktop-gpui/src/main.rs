@@ -532,7 +532,7 @@ impl Desktop {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() {
+        if self.busy() || self.waiting_browser || self.page != Page::Login {
             return;
         }
         if !self.site_ready(cx) {
@@ -540,6 +540,11 @@ impl Desktop {
         }
         if let Some(challenge) = self.challenge.clone() {
             let code = self.code.read(cx).value().trim().to_owned();
+            if code.is_empty() {
+                self.notice = "请输入验证码".into();
+                cx.notify();
+                return;
+            }
             self.code
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.action(

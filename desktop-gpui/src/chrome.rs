@@ -1,6 +1,6 @@
 //! One draggable title bar. Only activity from the current account lives here.
 use super::{Desktop, Device, Page};
-use crate::ui::{BLUE, INK, LINE, RAIL, hint};
+use crate::ui::{BLUE, DIVIDER, INK, RAIL, hint};
 use gpui_kit::{
     component::{
         Disableable, Icon,
@@ -18,6 +18,10 @@ use std::collections::{HashMap, VecDeque};
 #[cfg(not(windows))]
 use gpui_kit::component::TitleBar;
 
+const TITLE_HEIGHT: f32 = 48.;
+const TOOL_SIZE: f32 = 36.;
+const TOOL_ICON: f32 = 20.;
+
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
 enum Menu {
     Changes,
@@ -34,6 +38,10 @@ pub(super) struct Chrome {
 }
 
 impl Chrome {
+    pub(super) fn menu_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     pub(super) fn dismiss(&mut self) {
         self.open = None;
     }
@@ -96,6 +104,7 @@ gpui_kit_assets::icon_assets!(
     MenuAssets,
     [
         Clock,
+        UsersRound,
         LogOut,
         Monitor,
         CircleUserRound,
@@ -121,22 +130,22 @@ pub(super) fn action(id: &'static str, label: &'static str, icon: impl Into<Icon
         .ghost()
         .w_full()
         .h(px(32.))
-        .px(px(10.))
-        .rounded(px(5.))
+        .px(px(8.))
+        .rounded(px(6.))
         .accessibility_label(label)
         .child(
             h_flex()
                 .w_full()
                 .min_w_0()
-                .gap(px(12.))
+                .gap(px(8.))
                 .text_size(px(14.))
-                .child(icon.into().size(px(16.)))
-                .child(div().flex_1().truncate().child(label)),
+                .child(icon.into().size(px(17.)))
+                .child(div().flex_1().min_w_0().truncate().child(label)),
         )
 }
 
 pub(super) fn divider() -> Div {
-    div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(rgb(LINE))
+    div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(rgb(DIVIDER))
 }
 
 pub(super) const TWO_SCREENS: &[u8] =
@@ -151,11 +160,12 @@ impl Desktop {
     fn title_tool(&self, id: &'static str, label: &'static str) -> Button {
         Button::new(id)
             .ghost()
-            .size(px(36.))
-            .rounded(px(5.))
+            .size(px(TOOL_SIZE))
+            .p_0()
+            .rounded(px(10.))
             .accessibility_label(label)
             // Avoid overlapping the expanded menu with a delayed tooltip.
-            .when(self.chrome.open.is_none(), |button| button.tooltip(label))
+            .when(!self.chrome.menu_open(), |button| button.tooltip(label))
     }
 
     fn external_action(
@@ -179,19 +189,19 @@ impl Desktop {
             Menu::Changes => {
                 items = items.w(px(280.)).child(
                     div()
-                        .px(px(10.))
+                        .px(px(8.))
                         .py_2()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("设备动态"),
                 );
                 if self.chrome.changes.is_empty() {
-                    items = items.child(hint("暂无设备变动").px(px(10.)).pb_2());
+                    items = items.child(hint("暂无设备变动").px(px(8.)).pb_2());
                 } else {
                     items = items.children(
                         self.chrome
                             .changes
                             .iter()
-                            .map(|text| hint(text.clone()).px(px(10.)).py_1()),
+                            .map(|text| hint(text.clone()).px(px(8.)).py_1()),
                     );
                 }
                 items = items.child(divider()).child(
@@ -205,19 +215,29 @@ impl Desktop {
                             v.refresh(cx);
                         })),
                 );
-                self.title_tool("change-log", "设备动态").child(
-                    div()
+                self.title_tool(
+                    "change-log",
+                    if self.chrome.unread {
+                        "设备动态，有新动态"
+                    } else {
+                        "设备动态"
+                    },
+                )
+                .child(
+                    h_flex()
+                        .size(px(TOOL_SIZE))
+                        .justify_center()
                         .relative()
-                        .child(Icon::new(Glyph::Bell).size(px(17.)))
+                        .child(Icon::new(Glyph::Bell).size(px(TOOL_ICON)))
                         .when(self.chrome.unread, |s| {
                             s.child(
                                 div()
                                     .absolute()
                                     .size(px(7.))
-                                    .right_0()
-                                    .top_0()
+                                    .right(px(5.))
+                                    .top(px(5.))
                                     .rounded_full()
-                                    .bg(rgb(BLUE)),
+                                    .bg(rgb(0xe5484d)),
                             )
                         }),
                 )
@@ -227,7 +247,7 @@ impl Desktop {
                     items = items
                         .child(
                             div()
-                                .px(px(10.))
+                                .px(px(8.))
                                 .py_2()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
@@ -250,7 +270,7 @@ impl Desktop {
                         );
                 }
                 self.title_tool("user-menu", "我的账号")
-                    .child(extra_icon(Glyph::UserRound).size(px(17.)))
+                    .child(extra_icon(Glyph::UserRound).size(px(TOOL_ICON)))
             }
             Menu::More => {
                 if self.session.is_some() {
@@ -322,7 +342,7 @@ impl Desktop {
                         cx,
                     ));
                 self.title_tool("main-menu", "菜单")
-                    .child(Icon::new(Glyph::Menu).size(px(18.)))
+                    .child(Icon::new(Glyph::Menu).size(px(TOOL_ICON)))
             }
         };
         let id = match menu {
@@ -334,9 +354,9 @@ impl Desktop {
         // app reduce-motion flag. Keep the menu contents on that same clock.
         Popover::new(id)
             .anchor(Anchor::TopRight)
-            .p(px(4.))
+            .p(px(5.))
             .offset(px(6.))
-            .rounded(px(8.))
+            .rounded(px(10.))
             .trigger(trigger)
             .open(self.chrome.open == Some(menu))
             .on_open_change(cx.listener(move |v, open: &bool, _, cx| {
@@ -349,7 +369,8 @@ impl Desktop {
         let controls = h_flex()
             .id("title-tools")
             .h_full()
-            .gap(px(10.))
+            .flex_none()
+            .tab_group()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(self.session.is_none() && self.page != Page::Login, |s| {
@@ -363,7 +384,7 @@ impl Desktop {
             })
             .child(
                 self.title_tool("displays", "显示器布局")
-                    .child(svg().data(TWO_SCREENS).size(px(19.)).text_color(rgb(
+                    .child(svg().data(TWO_SCREENS).size(px(TOOL_ICON)).text_color(rgb(
                         if self.page == Page::Displays {
                             BLUE
                         } else {
@@ -377,22 +398,28 @@ impl Desktop {
                     .child(self.tools_menu(Menu::User, cx))
             })
             .child(self.tools_menu(Menu::More, cx))
-            .child(div().w(px(1.)).h(px(20.)).mr_2().bg(rgb(0xd9e1e7)));
+            .when(!cfg!(target_os = "macos"), |s| {
+                s.child(div().w(px(1.)).h(px(18.)).mx(px(8.)).bg(rgb(DIVIDER)))
+            });
         let identity = h_flex()
-            .gap_2()
-            .child(img(self.logo.clone()).size(px(19.)))
+            .min_w_0()
+            .gap(px(8.))
+            .child(img(self.logo.clone()).size(px(20.)).flex_none())
             .child(
                 div()
                     .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
                     .child("LumaPier"),
             );
         #[cfg(windows)]
         {
             h_flex()
                 .flex_none()
-                .h(px(48.))
+                .h(px(TITLE_HEIGHT))
                 .bg(rgb(RAIL))
+                .border_b_1()
+                .border_color(rgb(DIVIDER))
                 .pl(px(16.))
                 .child(
                     h_flex()
@@ -408,9 +435,10 @@ impl Desktop {
         }
         #[cfg(not(windows))]
         TitleBar::new()
-            .h(px(48.))
+            .h(px(TITLE_HEIGHT))
             .bg(rgb(RAIL))
-            .border_color(rgb(RAIL))
+            .border_b_1()
+            .border_color(rgb(DIVIDER))
             .pl(px(if cfg!(target_os = "macos") { 82. } else { 16. }))
             .child(identity)
             .child(controls)
@@ -519,8 +547,9 @@ mod click_tests {
     use super::Menu;
     use crate::{Desktop, Page, account};
     use gpui_kit::{
-        AnyWindowHandle, AppContext, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent,
-        MouseMoveEvent, MouseUpEvent, point, px, size,
+        AnyWindowHandle, AppContext, Entity, HeadlessAppContext, InputEvent, KeyUpEvent, Keystroke,
+        MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollWheelEvent,
+        point, px, size,
     };
     use std::sync::Arc;
 
@@ -564,8 +593,20 @@ mod click_tests {
         }
     }
 
-    #[test]
-    fn tools_and_aligned_navigation_respond_to_pointer_input() {
+    fn press(cx: &mut HeadlessAppContext, h: AnyWindowHandle, key: &str) {
+        cx.update_window(h, |_, window, cx| {
+            let keystroke = Keystroke::parse(key).unwrap();
+            window.dispatch_keystroke(keystroke.clone(), cx);
+            window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+        })
+        .unwrap();
+        draw(cx, h);
+    }
+
+    fn desktop_window(
+        width: f32,
+        height: f32,
+    ) -> (HeadlessAppContext, AnyWindowHandle, Entity<Desktop>) {
         let mut cx = HeadlessAppContext::with_asset_source(
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(gpui_kit_assets::Assets),
@@ -575,16 +616,69 @@ mod click_tests {
         cx.update(crate::ui::apply_theme);
         let mut desktop = None;
         let h: AnyWindowHandle = cx
-            .open_window(size(px(920.), px(680.)), |w, cx| {
+            .open_window(size(px(width), px(height)), |w, cx| {
                 let app = cx.new(|cx| Desktop::new(w, cx));
                 desktop = Some(app.clone());
                 cx.new(|cx| gpui_base::Root::new(app, w, cx))
             })
             .unwrap()
             .into();
-        let app = desktop.unwrap();
+        (cx, h, desktop.unwrap())
+    }
+
+    #[test]
+    fn rail_keeps_its_hit_area_and_footer_while_the_device_list_scrolls() {
+        for width in [740., 1000.] {
+            let (mut cx, h, app) = desktop_window(width, 560.);
+            cx.update(|cx| {
+                app.update(cx, |v, cx| {
+                    v.session = Some(account::fixture_session());
+                    v.local_name = "工作站名称很长需要省略".repeat(8);
+                    v.settings.reduce_motion = true;
+                    v.directory.devices = (1..=8)
+                        .map(|id| {
+                            account::fixture(&id.to_string(), "工作站", "Windows", Some(true))
+                        })
+                        .collect();
+                    v.go(Page::Directory, cx);
+                });
+            });
+            draw(&mut cx, h);
+            // The 8px gutter lies outside the clickable area on both widths.
+            click(&mut cx, h, 244., 111.);
+            cx.update(|cx| assert!(app.read(cx).page == Page::Directory));
+            click(&mut cx, h, 236., 111.);
+            cx.update(|cx| assert!(app.read(cx).page == Page::Local));
+            click(&mut cx, h, 220., 76.);
+            cx.update(|cx| assert!(!app.read(cx).devices_expanded));
+            // Keyboard activation must preserve focus across collapse.
+            press(&mut cx, h, "space");
+            cx.update(|cx| assert!(app.read(cx).devices_expanded));
+            cx.update_window(h, |_, window, cx| {
+                window.dispatch_event(
+                    ScrollWheelEvent {
+                        position: point(px(100.), px(220.)),
+                        delta: ScrollDelta::Pixels(point(px(0.), px(-800.))),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+            draw(&mut cx, h);
+            click(&mut cx, h, 100., 476.);
+            cx.update(|cx| assert!(app.read(cx).page == Page::Recent));
+            click(&mut cx, h, 236., 531.);
+            cx.update(|cx| assert!(app.read(cx).page == Page::Settings));
+        }
+    }
+
+    #[test]
+    fn tools_and_aligned_navigation_respond_to_pointer_input() {
+        let (mut cx, h, app) = desktop_window(920., 680.);
         draw(&mut cx, h);
-        click(&mut cx, h, 781., 24.);
+        click(&mut cx, h, 783., 24.);
         cx.update(|cx| assert_eq!(app.read(cx).chrome.open, Some(Menu::More)));
         click(&mut cx, h, 200., 200.);
         cx.update(|cx| {
@@ -595,11 +689,11 @@ mod click_tests {
             })
         });
         draw(&mut cx, h);
-        click(&mut cx, h, 688., 24.);
+        click(&mut cx, h, 711., 24.);
         cx.update(|cx| assert_eq!(app.read(cx).chrome.open, Some(Menu::Changes)));
-        click(&mut cx, h, 740., 24.);
+        click(&mut cx, h, 747., 24.);
         cx.update(|cx| assert_eq!(app.read(cx).chrome.open, Some(Menu::User)));
-        click(&mut cx, h, 644., 24.);
+        click(&mut cx, h, 675., 24.);
         cx.update(|cx| assert!(app.read(cx).page == Page::Displays));
         for (y, page) in [
             (114., Page::Local),
@@ -612,15 +706,22 @@ mod click_tests {
             click(&mut cx, h, 52., y);
             cx.update(|cx| assert!(app.read(cx).page == page, "row at {y}"));
         }
-        click(&mut cx, h, 781., 24.);
+        click(&mut cx, h, 783., 24.);
         cx.update(|cx| assert_eq!(app.read(cx).chrome.open, Some(Menu::More)));
+        // Escape dismisses the menu before the settings page underneath.
+        press(&mut cx, h, "escape");
+        cx.update(|cx| {
+            assert!(!app.read(cx).chrome.menu_open());
+            assert!(app.read(cx).page == Page::Settings);
+        });
+        click(&mut cx, h, 783., 24.);
         // The icon and the far edge of a menu row have the same click target.
         click(&mut cx, h, 620., 133.);
         cx.update(|cx| {
             assert!(app.read(cx).page == Page::Directory);
             assert!(app.read(cx).chrome.open.is_none());
         });
-        click(&mut cx, h, 740., 24.);
+        click(&mut cx, h, 747., 24.);
         click(&mut cx, h, 745., 112.);
         cx.update(|cx| {
             assert!(app.read(cx).page == Page::Local);
@@ -628,7 +729,7 @@ mod click_tests {
         });
         click(&mut cx, h, 580., 314.);
         cx.update(|cx| assert!(app.read(cx).page == Page::Local));
-        click(&mut cx, h, 505., 389.);
+        click(&mut cx, h, 507., 405.);
         cx.update(|cx| assert!(app.read(cx).page == Page::Recent));
 
         // Changing the preference also stops the kit's own popup animation.
@@ -687,7 +788,7 @@ mod click_tests {
         std::fs::create_dir(&out).unwrap();
         println!("工具栏预览 {}", out.display());
         draw(&mut cx, h);
-        for (x, name) in [(781., "menu"), (740., "user"), (688., "activity")] {
+        for (x, name) in [(783., "menu"), (747., "user"), (711., "activity")] {
             click(&mut cx, h, x, 24.);
             for _ in 0..6 {
                 cx.advance_clock(std::time::Duration::from_millis(100));
@@ -699,12 +800,12 @@ mod click_tests {
             // Exercise the actual asset bundle and layout. Blank icons or centered
             // button labels leave one of these two left-aligned columns empty.
             let (icon_x, rows): (u32, &[u32]) = match name {
-                "menu" => (621, &[68, 100, 132, 164, 205, 237, 278, 310]),
-                "user" => (575, &[115, 147, 188]),
-                _ => (441, &[145]),
+                "menu" => (620, &[70, 102, 134, 166, 207, 239, 280, 312]),
+                "user" => (584, &[116, 148, 189]),
+                _ => (460, &[146]),
             };
             for &y in rows {
-                for x in [icon_x, icon_x + 27] {
+                for x in [icon_x, icon_x + 25] {
                     let ink = (x - 9..x + 9).any(|u| {
                         (y - 10..y + 10).any(|v| {
                             let pixel = preview.get_pixel(u, v);

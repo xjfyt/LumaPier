@@ -1,6 +1,6 @@
 use super::*;
 use component::{
-    Disableable, Icon, IconName as Glyph,
+    Disableable, Icon, IconName as Glyph, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     input::Input,
@@ -8,20 +8,31 @@ use component::{
 };
 use gpui_kit::prelude::*;
 
-pub(super) const INK: u32 = 0x141f2e;
-pub(super) const MUTED: u32 = 0x526983;
-pub(super) const BLUE: u32 = 0x3277f6;
-pub(super) const PAPER: u32 = 0xf7fafd;
-pub(super) const RAIL: u32 = 0xeff5f8;
-pub(super) const LINE: u32 = 0xe2e7ec;
+pub(super) const INK: u32 = 0x16181d;
+pub(super) const MUTED: u32 = 0x5c6370;
+pub(super) const BLUE: u32 = 0x3378f6;
+pub(super) const PAPER: u32 = 0xffffff;
+pub(super) const RAIL: u32 = 0xe8eaee;
+pub(super) const LINE: u32 = 0xe2e5ea;
+pub(super) const WASH: u32 = 0xf5f6f8;
+pub(super) const DIVIDER: u32 = 0xeceef1;
 
 pub(super) fn apply_theme(cx: &mut App) {
     component::Theme::change(component::ThemeMode::Light, None, cx);
     component::Theme::update(cx, |theme| {
+        theme.radius = px(8.);
+        theme.radius_lg = px(14.);
+        #[cfg(windows)]
+        {
+            theme.font_family = "Microsoft YaHei UI".into();
+        }
         let colors = &mut theme.colors;
         colors.primary = rgb(BLUE).into();
+        colors.ring = colors.primary;
+        colors.input = rgb(LINE).into();
+        colors.foreground = rgb(INK).into();
         colors.button_primary = colors.primary;
-        colors.button_primary_hover = rgb(0x347beb).into();
+        colors.button_primary_hover = rgb(0x286de9).into();
         colors.button_primary_active = rgb(0x1855bf).into();
     });
 }
@@ -50,8 +61,9 @@ pub(super) fn reveal(panel: Div, key: (&'static str, usize), reduced: bool) -> A
 
 pub(super) fn title(text: impl Into<SharedString>) -> Div {
     v_flex()
-        .text_size(px(22.))
-        .font_weight(FontWeight::BOLD)
+        .text_size(px(20.))
+        .line_height(px(25.))
+        .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
 }
 pub(super) fn hint(text: impl Into<SharedString>) -> Div {
@@ -66,8 +78,11 @@ pub(super) fn panel() -> Div {
         .bg(white())
         .border_1()
         .border_color(rgb(LINE))
-        .rounded_lg()
-        .p_6()
+        .rounded(px(14.))
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(2.), rgba(0x1018280a).into()).blur_radius(px(12.)),
+        ])
+        .p_5()
 }
 pub(super) fn glyph(name: Glyph, color: u32) -> Icon {
     Icon::new(name).size(px(17.)).text_color(rgb(color))
@@ -127,7 +142,30 @@ impl Desktop {
                 .justify_center()
                 .child(hint("正在连接你的设备…"));
         }
-        let mut card = panel().w_full().max_w(px(372.)).p(px(24.)).gap_3();
+        let verifying = self.challenge.is_some();
+        let site = self.site.read(cx).value();
+        let origin = account::normalize_site(&site).ok();
+        let mut card = v_flex()
+            .w_full()
+            .max_w(px(if verifying { 380. } else { 420. }))
+            .flex_none()
+            .px(px(44.))
+            .pt(px(52.))
+            .pb(px(24.))
+            .gap_3()
+            .rounded(px(20.))
+            .border_1()
+            .border_color(rgb(LINE))
+            .bg(white())
+            .child(
+                h_flex()
+                    .justify_center()
+                    .child(img(self.logo.clone()).size(px(40.))),
+            );
+        let feedback = h_flex().min_h(px(24.)).justify_center().child(
+            hint(self.requests.label.unwrap_or(&self.notice).to_owned())
+                .text_color(rgb(if self.busy() { MUTED } else { INK })),
+        );
         if let Some(challenge) = &self.challenge {
             card = card
                 .child(title("验证身份"))
@@ -136,10 +174,13 @@ impl Desktop {
                 } else {
                     "输入邮箱中收到的验证码"
                 }))
-                .child(Input::new(&self.code).disabled(self.busy()))
+                .child(Input::new(&self.code).large().disabled(self.busy()))
+                .child(feedback)
                 .child(
                     Button::new("verify")
                         .primary()
+                        .h(px(48.))
+                        .rounded(px(14.))
                         .label("验证")
                         .disabled(self.busy())
                         .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
@@ -150,14 +191,34 @@ impl Desktop {
                 .child(hint("请核对站点与当前账号。授权成功后会自动返回设备列表。"));
         } else {
             card = card
-                .child(h_flex().justify_center().mb_2().child(title("账号登录")))
+                .child(h_flex().justify_center().child(title("登录 LumaPier")))
+                .child(
+                    Button::new("login-site")
+                        .ghost()
+                        .w_full()
+                        .h(px(30.))
+                        .icon(Glyph::Settings)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .text_color(rgb(BLUE))
+                                .child(origin.as_deref().unwrap_or("设置登录站点").to_owned()),
+                        )
+                        .accessibility_label("设置登录站点")
+                        .disabled(self.busy())
+                        .on_click(cx.listener(|v, _, _, cx| v.open_network(cx))),
+                )
                 .child(
                     Input::new(&self.username)
+                        .large()
                         .prefix(glyph(Glyph::User, MUTED))
                         .disabled(self.busy()),
                 )
                 .child(
                     Input::new(&self.password)
+                        .large()
                         .prefix(svg().data(LOCK).size(px(17.)).text_color(rgb(MUTED)))
                         .mask_toggle()
                         .disabled(self.busy()),
@@ -185,11 +246,18 @@ impl Desktop {
                             ),
                     )
                 })
+                .child(feedback)
                 .child(
                     Button::new("submit")
                         .primary()
-                        .h(px(38.))
-                        .label("登录")
+                        .h(px(50.))
+                        .rounded(px(14.))
+                        .text_size(px(16.))
+                        .label(if origin.is_some() {
+                            "登录"
+                        } else {
+                            "设置登录站点"
+                        })
                         .disabled(self.busy())
                         .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
                 );
@@ -204,6 +272,8 @@ impl Desktop {
             if self.providers.is_empty() {
                 card = card.child(
                     Button::new("discover")
+                        .ghost()
+                        .h(px(34.))
                         .icon(Glyph::ExternalLink)
                         .label("浏览器或 SSO 登录")
                         .disabled(self.busy())
@@ -231,10 +301,17 @@ impl Desktop {
         v_flex()
             .items_center()
             .justify_center()
-            .size_full()
+            .w_full()
+            .min_h_full()
+            .flex_none()
+            .py_4()
             .child(card)
     }
 }
+
+// Logical pixels. Keep the 1 px rail separator in the rail itself so the
+// header, virtualized rows and hero all share the same horizontal origin.
+pub(super) const RAIL_WIDTH: f32 = 249.;
 
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -248,7 +325,7 @@ impl Render for Desktop {
                 .child(self.live_screen(w, cx));
         }
         self.details.fit_height(w.viewport_size().height);
-        let compact = w.viewport_size().width < px(900.);
+        let compact = w.viewport_size().width < px(960.);
         let mut content = v_flex().bg(rgb(PAPER)).flex_1().min_w_0().h_full();
         let signed_in = self.session.is_some();
         let inset = if compact { 22. } else { 40. };
@@ -337,7 +414,7 @@ impl Render for Desktop {
                 }
             }))
             .child(self.title_bar(w, cx))
-            .when(self.live.engaged(), |root| root.child(self.live_banner(cx)))
+            .when(self.live.banner_visible(), |root| root.child(self.live_banner(cx)))
             .when(self.transfer.busy(), |root| {
                 root.child(self.transfer_banner(cx))
             })
